@@ -137,6 +137,8 @@ export function buildCompletedWorkout(active, { end = Date.now(), prs = [], snap
       // The superset the exercise was done in, so the history can show the pairing. Without it
       // the workout forgot at finish what it had been all session.
       ...(entry.sg ? { sg: entry.sg } : {}),
+      // Photos of the machine it was done on (this fork, lib/entry-photos.js).
+      ...(Array.isArray(entry.media) && entry.media.length ? { media: entry.media.map(m => ({ ...m })) } : {}),
     }
     // Which machine brand it was done on, for an exercise kept per gym (#988): what tells the
     // next session at another gym with the same brand that these numbers are its numbers too.

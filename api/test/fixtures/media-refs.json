@@ -1,5 +1,5 @@
 {
-  "about": "Which blob hashes a state references. api/media.js referencedHashes() and frontend/src/lib/media-refs.js referencedHashes() must both give `expect` (compared as sorted lists) for every `state` here: the server keeps and the client keeps exactly this set. Each of customEx[].media.hash, customEx[].media.poster.hash the same two of every entry of workouts[].media, of every set's own workouts[].entries[].sets[].media (a form video, v1.4.4) of every dayPhotos entry's `m` of every sounds[] entry's `m` (a sound of one's own, v1.4.5) avatar.m (the profile picture, v1.4.5) and every exMedia entry's `m` with its poster (your own photo or video on a built-in exercise, v1.4.5) count on its own when it matches /^[0-9a-f]{64}$/ — deliberately looser than normalizeMediaRef, because this set decides what is kept.",
+  "about": "Which blob hashes a state references. api/media.js referencedHashes() and frontend/src/lib/media-refs.js referencedHashes() must both give `expect` (compared as sorted lists) for every `state` here: the server keeps and the client keeps exactly this set. Each of customEx[].media.hash, customEx[].media.poster.hash the same two of every entry of workouts[].media, of every set's own workouts[].entries[].sets[].media (a form video, v1.4.4) of every dayPhotos entry's `m` of every sounds[] entry's `m` (a sound of one's own, v1.4.5) avatar.m (the profile picture, v1.4.5) and every exMedia entry's `m` with its poster (your own photo or video on a built-in exercise, v1.4.5) and every workouts[].entries[].media entry (a machine photo of the exercise, this fork) count on its own when it matches /^[0-9a-f]{64}$/ — deliberately looser than normalizeMediaRef, because this set decides what is kept.",
   "referencedHashes": [
     {
       "name": "no state at all",
@@ -1201,6 +1201,62 @@
       "expect": [
         "1111111111111111111111111111111111111111111111111111111111111111",
         "2222222222222222222222222222222222222222222222222222222222222222"
+      ]
+    },
+    {
+      "name": "a machine photo on an exercise of a logged workout (this fork)",
+      "state": {
+        "workouts": [
+          {
+            "id": "w1",
+            "d": "2026-11-30",
+            "start": 1,
+            "entries": [
+              {
+                "id": "0743",
+                "media": [
+                  {
+                    "kind": "image",
+                    "hash": "7777777777777777777777777777777777777777777777777777777777777777",
+                    "mime": "image/webp",
+                    "size": 1000,
+                    "width": 800,
+                    "height": 600,
+                    "at": 1,
+                    "poster": {
+                      "hash": "8888888888888888888888888888888888888888888888888888888888888888",
+                      "mime": "image/webp",
+                      "size": 100,
+                      "width": 80,
+                      "height": 60
+                    }
+                  },
+                  null,
+                  "x",
+                  {
+                    "hash": "nope"
+                  }
+                ],
+                "sets": [
+                  {
+                    "w": 100,
+                    "r": 8
+                  }
+                ]
+              },
+              {
+                "id": "0025",
+                "media": "not a list",
+                "sets": []
+              },
+              null
+            ]
+          }
+        ]
+      },
+      "expect": [
+        "7777777777777777777777777777777777777777777777777777777777777777",
+        "8888888888888888888888888888888888888888888888888888888888888888"
       ]
     }
   ]

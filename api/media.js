@@ -328,6 +328,12 @@ export function referencedHashes(state) {
       for (const st of e.sets) if (isObj(st) && Array.isArray(st.media)) for (const m of st.media) if (isObj(m)) ref(m);
     }
   }
+  // A photo of the machine an exercise was done on (this fork, frontend lib/entry-photos.js):
+  // workouts[].entries[].media, by the same rule.
+  for (const w of Array.isArray(state.workouts) ? state.workouts : []) {
+    if (!isObj(w) || !Array.isArray(w.entries)) continue;
+    for (const e of w.entries) if (isObj(e) && Array.isArray(e.media)) for (const m of e.media) if (isObj(m)) ref(m);
+  }
   // Progress photos filed under a day rather than a workout (frontend lib/day-photos.js):
   // dayPhotos[<hash>] = { d, m, _ts }, a cleared one only { _ts }.
   if (isObj(state.dayPhotos)) for (const e of Object.values(state.dayPhotos)) if (isObj(e) && isObj(e.m)) ref(e.m);

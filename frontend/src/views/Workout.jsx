@@ -28,6 +28,8 @@ import WorkoutScrollAnchor from '../components/WorkoutScrollAnchor.jsx'
 import WorkoutChips from '../components/WorkoutChips.jsx'
 import { filmSetSheet, SetVideoBadge, ActiveSetVideo } from '../components/SetVideo.jsx'
 import { setVideoOf, filmTarget } from '../lib/set-videos.js'
+import { entryPhotosOf } from '../lib/entry-photos.js'
+import { entryPhotoSheet, EntryPhotoStrip } from '../components/EntryPhotos.jsx'
 import { fmtClip } from '../lib/media-refs.js'
 import { supersetMeta } from '../lib/superset-meta.js'
 import { circuitOf } from '../lib/circuit.js'
@@ -611,6 +613,8 @@ function ExerciseBlock({ entryIdx, compact, listed, dense, editing, onToggle, on
         onKeepWarmups && { icon: 'sunrise', label: t('Keep these warm-ups'), sub: t('Saved in the routine, scaled to your work weight'), onClick: onKeepWarmups },
         onRest && { icon: 'timer', label: t('Rest timer'), sub: restSub, onClick: onRest },
         { icon: 'history', label: t('History'), sub: last ? t('Last time') + ' ' + fmtDate(last.d) : undefined, onClick: () => exerciseHistorySheet(entry.id) },
+        // A photo of the machine (this fork, lib/entry-photos.js): gyms of one chain differ.
+        !editing && { icon: 'camera', label: t('Machine photo'), sub: entryPhotosOf(entry).length ? t('Photos: {0}', entryPhotosOf(entry).length) : t('So we can check it later'), onClick: () => entryPhotoSheet({ entry: entryIdx, title: exerciseNameText(ex) }) },
       ] },
       { more: [
         { title: t('Exercise'), items: [
@@ -993,6 +997,7 @@ function ExerciseBlock({ entryIdx, compact, listed, dense, editing, onToggle, on
       {t('From {0}:', fmtDate(pinnedNote.d, true))} {pinnedNote.note}
     </div>}
     <MyNote note={entry.note} onOpen={() => exerciseNoteSheet(entryIdx)} />
+    {!editing && <EntryPhotoStrip photos={entryPhotosOf(entry)} onOpen={() => entryPhotoSheet({ entry: entryIdx, title: exerciseNameText(ex) })} />}
     {!editing && <VoiceNoteStatus exId={entry.id} entryIdx={entryIdx} />}
     {/* Rows set for this one workout by a coach or planner (#972, lib/session-targets.js). */}
     {entry.sessionTarget && <div className="exnote" style={{ display: 'flex', gap: 6, alignItems: 'baseline' }}><Icon name="calendar" style={{ fontSize: 'var(--fs-footnote)', flex: 'none', transform: 'translateY(1px)' }} />

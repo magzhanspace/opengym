@@ -1,5 +1,16 @@
 // Russian UI strings. Keys are the English source strings (see lib/i18n.js).
 export default {
+  // --- machine photo of an exercise (components/EntryPhotos.jsx) ---
+  'Machine photo': 'Фото тренажёра',
+  'Photos: {0}': 'Фото: {0}',
+  'So we can check it later': 'Чтобы потом разобрать',
+  'That’s a video. Take a photo of the machine.': 'Это видео. Сфотографируй тренажёр.',
+  'Photo saved with this exercise': 'Фото сохранено с упражнением',
+  'Up to {0} photos per exercise.': 'До {0} фото на упражнение.',
+  'That exercise is gone.': 'Этого упражнения уже нет.',
+  'The machine, its settings or the weight stack. Different gyms have different machines, so we can check the weights later.': 'Тренажёр, его настройки или стопку весов. В разных залах тренажёры разные, по фото потом сверим веса.',
+  'Take a photo': 'Сфотографировать',
+  'Choose from your photos': 'Выбрать из фото',
   // --- exercises from the server (lib/catalogue-extra.js) ---
   'Update exercises': 'Обновить упражнения',
   'New exercises from the server arrive on their own. This checks right now.': 'Новые упражнения с сервера приходят сами. Эта кнопка проверяет прямо сейчас.',

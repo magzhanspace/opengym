@@ -138,6 +138,8 @@ export function stateMediaRefs(state) {
     for (const m of w.media) if (isObj(m)) out.push(m)
   }
   for (const w of Array.isArray(state.workouts) ? state.workouts : []) out.push(...setRefsOf(w))
+  // A photo of the machine an exercise was done on (this fork, lib/entry-photos.js): entries[].media.
+  for (const w of Array.isArray(state.workouts) ? state.workouts : []) out.push(...entryRefsOf(w))
   // Progress photos filed under a day rather than a workout (lib/day-photos.js, #557).
   if (isObj(state.dayPhotos)) for (const e of Object.values(state.dayPhotos)) if (isObj(e) && isObj(e.m)) out.push(e.m)
   // Sounds of one's own (lib/user-sounds.js): sounds[] = { id, name, m, _ts }.
@@ -146,6 +148,16 @@ export function stateMediaRefs(state) {
   if (isObj(state.exMedia)) for (const e of Object.values(state.exMedia)) if (isObj(e) && isObj(e.m)) out.push(e.m)
   // The profile picture (lib/avatar.js): avatar = { m } (a preset has no file).
   if (isObj(state.avatar) && isObj(state.avatar.m)) out.push(state.avatar.m)
+  return out
+}
+
+// The refs on the entries of one workout (saved or in progress), as they stand: the machine
+// photos of lib/entry-photos.js.
+function entryRefsOf(w) {
+  const out = []
+  const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v)
+  if (!isObj(w) || !Array.isArray(w.entries)) return out
+  for (const e of w.entries) if (isObj(e) && Array.isArray(e.media)) for (const m of e.media) if (isObj(m)) out.push(m)
   return out
 }
 
@@ -187,7 +199,7 @@ export function referencedHashes(state) {
 export function keptHashes(state) {
   const out = referencedHashes(state)
   const add = r => { if (r && typeof r === 'object' && typeof r.hash === 'string' && HASH_RE.test(r.hash)) out.add(r.hash) }
-  if (state && typeof state === 'object') for (const m of setRefsOf(state.active)) { add(m); add(m.poster) }
+  if (state && typeof state === 'object') for (const m of [...setRefsOf(state.active), ...entryRefsOf(state.active)]) { add(m); add(m.poster) }
   return out
 }
 

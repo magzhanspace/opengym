@@ -30,6 +30,8 @@ import CustomMediaField from './components/CustomMediaField.jsx'
 import WorkoutMediaSection, { workoutMediaCount } from './components/WorkoutMedia.jsx'
 import { FormVideosSection } from './components/SetVideo.jsx'
 import { workoutSetVideos } from './lib/set-videos.js'
+import { entryPhotosOf } from './lib/entry-photos.js'
+import { entryPhotoSheet, EntryPhotoStrip } from './components/EntryPhotos.jsx'
 import { mediaOf, normalizeMediaRef, cleanUrl, workoutMediaOf } from './lib/media-refs.js'
 import { syncMedia } from './lib/media-sync.js'
 import { voiceOnlyNow } from './components/VoiceNoteButton.jsx'
@@ -3707,6 +3709,10 @@ function WorkoutDetail({ w, close }) {
         </span>}
         {/* Each set's own note (lib/set-notes.js), under the sets: "Set 2: grip slipped". */}
         {setNotesOf(e).map(n => <span key={n.i} className="small dim setnote-hist"><Icon name="note" />{n.label}: {n.note}</span>)}</button>
+      {/* The machine it was done on (this fork, lib/entry-photos.js): its photos, or a camera to add one afterwards. */}
+      {entryPhotosOf(e).length > 0
+        ? <div style={{ alignSelf: 'center', position: 'relative', zIndex: 1 }}><EntryPhotoStrip photos={entryPhotosOf(e).slice(0, 1)} onOpen={() => entryPhotoSheet({ entry: i, w, title: nameOf(e) })} /></div>
+        : <button type="button" className="iconbtn" style={{ alignSelf: 'center', position: 'relative', zIndex: 1, color: 'var(--label-3)' }} aria-label={t('Machine photo')} title={t('Machine photo')} onClick={() => entryPhotoSheet({ entry: i, w, title: nameOf(e) })}><Icon name="camera" /></button>}
       <Icon name="chevronRight" className="chev" style={{ alignSelf: 'center' }} />
     </div>
   }

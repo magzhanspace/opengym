@@ -1509,6 +1509,15 @@ button.whdr-gym{color:var(--acc-ink);cursor:pointer}
    (inline under the row, or in a sheet), an exercise's strip of videos and two dates side by side. */
 .fv-film{display:flex;flex-direction:column;gap:8px}
 .fv-note{margin:10px 2px 0;line-height:1.35}
+/* Machine photos of an exercise (EntryPhotos.jsx, this fork): a row of thumbnails under the
+   exercise, and the photos large in their sheet. */
+.ephoto-strip{display:flex;align-items:center;gap:6px;margin:6px 0 2px;padding:0;border:0;background:none;color:var(--label-2);cursor:pointer;font:inherit}
+.ephoto-thumb .thumb{width:44px;height:44px;border-radius:8px;display:block}
+.ephoto-thumb .thumb-x{font-size:var(--fs-callout)}
+.ephoto-strip > .icn{font-size:var(--fs-footnote);margin-inline-start:2px}
+.ephoto-item{margin-bottom:12px}
+.ephoto-item .exmedia{border-radius:12px;overflow:hidden}
+.ephoto-item .exmedia img{width:100%;height:auto;max-height:60vh;object-fit:contain;display:block}
 .fv-private{display:flex;gap:6px;align-items:flex-start}
 .fv-private .icn{flex:none;margin-top:2px}
 .fv-badge{

@@ -24,6 +24,7 @@ import { sniffKind } from './media-sniff.js'
 import { sha256Hex } from './sha256.js'
 import { mediaStore } from './media-store.js'
 import { setVideosOf } from './set-videos.js'
+import { entryPhotosOf } from './entry-photos.js'
 import { DEFAULT_LIMITS, MB } from './media-limits.js'
 import { t } from './i18n-core.js'
 import { sanitizeAvatar } from './avatar.js'
@@ -61,6 +62,8 @@ export function sanitizeCustomMedia(state) {
     if (!w || typeof w !== 'object') continue
     // A set's form video (lib/set-videos.js): the same checks, one video per set.
     for (const e of Array.isArray(w.entries) ? w.entries : []) {
+      // A machine photo of the exercise (lib/entry-photos.js): photos only, each once, capped.
+      if (e && typeof e === 'object' && 'media' in e) { const p = entryPhotosOf(e); if (p.length) e.media = p; else delete e.media }
       for (const st of Array.isArray(e?.sets) ? e.sets : []) {
         if (!st || typeof st !== 'object' || !('media' in st)) continue
         const v = setVideosOf(st)
