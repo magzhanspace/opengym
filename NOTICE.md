@@ -65,9 +65,10 @@ What that means in practice:
 
 ## Exercise media from TalktoFit 3D Exercises
 
-The stills and animations of exercises 12022 to 12058 (`catalogue/media-own/`) are pictures of 3D
-clips from [**TalktoFit 3D Exercises**](https://github.com/cihataykas/talktofit-3d-exercises), drawn
-with its web player. The gym machines and benches in them come from
+The stills and animations of exercises 12022 to 12058, and of the 799 drawings listed in
+`scripts/catalogue/ttf-clips.json` (all in `catalogue/media-own/`), are pictures of 3D clips from
+[**TalktoFit 3D Exercises**](https://github.com/cihataykas/talktofit-3d-exercises), drawn with its
+web player. The gym machines and benches in them come from
 [**gym3d**](https://github.com/devteamdrew/gym3d) by devteamdrew. Both are used under the **MIT
 License**, reproduced below. The texts of these exercises were written for this fork.
 

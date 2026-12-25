@@ -1,4 +1,4 @@
-import { EXDB, EXALIAS } from './exercises-data.js'
+import { EXDB, EXALIAS, REDRAWN } from './exercises-data.js'
 import MUSCLE_MAP from './exercise-muscle-map.json' with { type: 'json' }
 import V13_IDS from './catalogue-v13-ids.json' with { type: 'json' }
 import { t, getVersion, exerciseNameSearchText, bindOwnExercise } from './i18n-core.js'
@@ -233,10 +233,17 @@ export const figureOf = S => (S?.exFigure === 'female' || S?.exFigure === 'male'
   ? S.exFigure
   : (S?.body === 'female' ? 'female' : 'male')
 const drawing = (ex, figure) => (figure === 'female' ? ex.fv : figure === 'male' ? ex.mv : null) || null
+// nginx serves the media as immutable and the service worker keeps it for good, both by URL, so a
+// drawing whose file was replaced (REDRAWN: the 3D clips) needs a new one. Raise the number when
+// those files change again. Not in the phone app, which reads the files out of its own bundle by plain
+// path, nor in dev, where nothing is cached.
+const MEDIA_REV = ENV.PROD && ENV.VITE_MOBILE !== '1' ? '?v=2' : ''
+const REDRAWN_IDS = new Set(REDRAWN)
+const mediaRev = f => (MEDIA_REV && REDRAWN_IDS.has(String(f).split('.')[0]) ? f + MEDIA_REV : f)
 // An exercise the server sent (registerCatalogueExtra) carries its files' local URLs.
-export const imgSrc = (ex, figure) => ex.imgUrl || (IMG_BASE + (drawing(ex, figure) ? drawing(ex, figure) + '.webp' : ex.img))
+export const imgSrc = (ex, figure) => ex.imgUrl || (IMG_BASE + mediaRev(drawing(ex, figure) ? drawing(ex, figure) + '.webp' : ex.img))
 const clipFile = f => (CLIP_EXT !== '.mp4' && f.endsWith('.mp4') ? f.slice(0, -4) + CLIP_EXT : f)
-export const gifSrc = (ex, figure) => ex.gifUrl || (GIF_BASE + clipFile(drawing(ex, figure) ? drawing(ex, figure) + '.mp4' : ex.gif))
+export const gifSrc = (ex, figure) => ex.gifUrl || (GIF_BASE + mediaRev(clipFile(drawing(ex, figure) ? drawing(ex, figure) + '.mp4' : ex.gif)))
 // The catalogue's animations are short MP4 loops; a fork's or an older build's may still be GIFs.
 export const isVideoSrc = src => /\.(mp4|webm)(\?|$)/i.test(src || '')
 
