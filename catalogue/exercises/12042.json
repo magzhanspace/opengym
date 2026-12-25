@@ -1,0 +1,21 @@
+{
+  "id": "12042",
+  "name": "suspension half kneeling hip flexor stretch",
+  "bodyPart": "upper legs",
+  "equipment": "suspension trainer",
+  "target": "hip flexors",
+  "secondaryMuscles": [
+    "quadriceps",
+    "glutes"
+  ],
+  "category": "stretching",
+  "description": "A half kneeling stretch with the back foot held up by the strap. It reaches the hip flexors and the front of the thigh.",
+  "instructions": [
+    "Kneel on one knee facing away from the anchor, with the back foot in the strap.",
+    "Put the other foot flat in front of you.",
+    "Tuck your pelvis under and squeeze the glute of the kneeling side.",
+    "Shift your hips forward until you feel the front of the hip stretch.",
+    "Hold for 20 to 30 seconds, then switch sides."
+  ],
+  "textSource": "opengym"
+}

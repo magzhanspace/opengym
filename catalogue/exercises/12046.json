@@ -1,0 +1,22 @@
+{
+  "id": "12046",
+  "name": "alternating spiderman stretch",
+  "bodyPart": "upper legs",
+  "equipment": "body weight",
+  "target": "hip flexors",
+  "secondaryMuscles": [
+    "groin",
+    "hamstrings",
+    "core"
+  ],
+  "category": "mobility",
+  "description": "From a plank you step one foot outside your hand and sink your hips, then change sides. It opens the hips before leg training.",
+  "instructions": [
+    "Start in a high plank.",
+    "Step one foot up beside the outside of your hand.",
+    "Let your hips sink and keep the back leg long.",
+    "Hold for 1 to 2 seconds.",
+    "Step back to the plank and change sides."
+  ],
+  "textSource": "opengym"
+}

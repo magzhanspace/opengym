@@ -1,0 +1,22 @@
+{
+  "id": "12027",
+  "name": "cable bayesian curl",
+  "bodyPart": "upper arms",
+  "equipment": "cable",
+  "target": "biceps",
+  "secondaryMuscles": [
+    "brachialis",
+    "forearms"
+  ],
+  "category": "strength",
+  "description": "A single arm curl facing away from a low pulley. The arm starts behind the body, so the biceps works from a long stretch.",
+  "instructions": [
+    "Set the pulley low, take the handle in one hand and turn your back to the machine.",
+    "Step forward until the cable pulls your arm slightly behind your body.",
+    "Keep the elbow in place and curl the handle toward your shoulder.",
+    "Squeeze at the top.",
+    "Lower slowly until the arm is straight and slightly behind you.",
+    "Finish all reps, then switch arms."
+  ],
+  "textSource": "opengym"
+}

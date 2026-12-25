@@ -1,0 +1,22 @@
+{
+  "id": "12028",
+  "name": "resistance band lying pullover",
+  "bodyPart": "back",
+  "equipment": "resistance band",
+  "target": "lats",
+  "secondaryMuscles": [
+    "chest",
+    "triceps",
+    "core"
+  ],
+  "category": "strength",
+  "description": "Lying on your back, you pull an anchored band from overhead to your hips with straight arms. It trains the lats without heavy weights.",
+  "instructions": [
+    "Anchor a band low behind you and lie on your back with your head toward the anchor.",
+    "Hold the band with both arms stretched overhead and bend your knees.",
+    "Press your lower back gently into the floor.",
+    "Pull the band in an arc to your hips with almost straight arms.",
+    "Return slowly overhead."
+  ],
+  "textSource": "opengym"
+}

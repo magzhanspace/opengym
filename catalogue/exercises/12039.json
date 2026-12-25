@@ -1,0 +1,23 @@
+{
+  "id": "12039",
+  "name": "suspension squat to row",
+  "bodyPart": "full body",
+  "equipment": "suspension trainer",
+  "target": "quads",
+  "secondaryMuscles": [
+    "upper back",
+    "lats",
+    "glutes",
+    "biceps"
+  ],
+  "category": "strength",
+  "description": "A squat holding the straps, joined with a row as you stand up. It trains the legs and the back together.",
+  "instructions": [
+    "Face the anchor and hold the handles with straight arms.",
+    "Sit back into a squat and keep the straps taut.",
+    "Drive through your feet to stand up.",
+    "As you rise, pull the handles to your ribs.",
+    "Straighten your arms and go into the next squat."
+  ],
+  "textSource": "opengym"
+}

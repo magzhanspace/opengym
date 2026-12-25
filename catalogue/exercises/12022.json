@@ -1,0 +1,23 @@
+{
+  "id": "12022",
+  "name": "slider lateral lunge slide",
+  "bodyPart": "upper legs",
+  "equipment": "body weight",
+  "target": "adductors",
+  "secondaryMuscles": [
+    "glutes",
+    "quadriceps",
+    "core"
+  ],
+  "category": "strength",
+  "description": "One foot glides out to the side on a slider while the other leg bends into a side lunge. It trains the inner thighs through a long range.",
+  "instructions": [
+    "Stand with one foot on a slider or a folded towel on a smooth floor.",
+    "Keep your weight on the other foot.",
+    "Bend the standing knee, push your hips back and let the slider foot glide out to the side.",
+    "Go only as far as you can control.",
+    "Pull the slider foot back in with the inner thigh as you stand up.",
+    "Finish all reps, then switch sides."
+  ],
+  "textSource": "opengym"
+}

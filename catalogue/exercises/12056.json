@@ -1,0 +1,23 @@
+{
+  "id": "12056",
+  "name": "swimming kick drill with board",
+  "bodyPart": "cardio",
+  "equipment": "body weight",
+  "target": "cardiovascular system",
+  "secondaryMuscles": [
+    "glutes",
+    "hip flexors",
+    "quadriceps",
+    "hamstrings"
+  ],
+  "category": "cardio",
+  "description": "Swimming with a kickboard and only your legs. It trains the kick and the hips.",
+  "instructions": [
+    "Hold a kickboard in front of you with straight arms.",
+    "Stretch out with your hips near the surface.",
+    "Kick from the hips with long, loose legs.",
+    "Keep the kicks small and quick.",
+    "Swim a set distance or time."
+  ],
+  "textSource": "opengym"
+}

@@ -1,0 +1,22 @@
+{
+  "id": "12044",
+  "name": "walking knee hugs",
+  "bodyPart": "upper legs",
+  "equipment": "body weight",
+  "target": "glutes",
+  "secondaryMuscles": [
+    "hamstrings",
+    "hip flexors",
+    "calves"
+  ],
+  "category": "mobility",
+  "description": "A walking warm-up where you pull one knee to your chest with each step. It loosens the hips and trains balance.",
+  "instructions": [
+    "Stand tall.",
+    "Lift one knee and take hold of the shin with both hands.",
+    "Pull the knee to your chest and stay tall on the standing leg.",
+    "Hold for a second.",
+    "Step forward and repeat with the other leg."
+  ],
+  "textSource": "opengym"
+}

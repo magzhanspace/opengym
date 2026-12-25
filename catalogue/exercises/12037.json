@@ -1,0 +1,22 @@
+{
+  "id": "12037",
+  "name": "suspension w fly",
+  "bodyPart": "shoulders",
+  "equipment": "suspension trainer",
+  "target": "rear delts",
+  "secondaryMuscles": [
+    "upper back",
+    "rotator cuff",
+    "trapezius"
+  ],
+  "category": "strength",
+  "description": "Leaning back on the straps, you open bent arms into a W. It trains the rear shoulders and the muscles between the shoulder blades.",
+  "instructions": [
+    "Face the anchor, hold the handles and lean back with your arms in front of you.",
+    "Keep your body in one line.",
+    "Bend your elbows and open your arms until they form a W beside your head.",
+    "Squeeze your shoulder blades together.",
+    "Return slowly. Step closer to the anchor to make it harder."
+  ],
+  "textSource": "opengym"
+}

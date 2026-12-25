@@ -1,0 +1,26 @@
+{
+  "id": "12032",
+  "name": "dumbbell man maker",
+  "bodyPart": "full body",
+  "equipment": "dumbbell",
+  "target": "front delts",
+  "secondaryMuscles": [
+    "chest",
+    "upper back",
+    "quadriceps",
+    "glutes",
+    "triceps",
+    "core"
+  ],
+  "category": "strength",
+  "description": "One long rep of a push-up, a row on each side, a clean, a squat and an overhead press. It works the whole body and raises the heart rate fast.",
+  "instructions": [
+    "Hold two dumbbells on the floor and jump or step back to a plank.",
+    "Do a push-up.",
+    "Row one dumbbell to your ribs, then the other, with quiet hips.",
+    "Bring your feet back to your hands and clean the dumbbells to your shoulders.",
+    "Squat, stand up and press the dumbbells overhead.",
+    "Lower them to the floor and start the next rep."
+  ],
+  "textSource": "opengym"
+}

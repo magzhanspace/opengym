@@ -1,0 +1,22 @@
+{
+  "id": "12036",
+  "name": "suspension resisted torso rotation",
+  "bodyPart": "waist",
+  "equipment": "suspension trainer",
+  "target": "obliques",
+  "secondaryMuscles": [
+    "abdominals",
+    "front delts",
+    "core"
+  ],
+  "category": "strength",
+  "description": "You lean away from the straps and turn your body with straight arms. The obliques control the rotation both ways.",
+  "instructions": [
+    "Stand side-on to the anchor and hold both handles together in front of your chest.",
+    "Lean away a little so the straps are taut, with straight arms.",
+    "Let your body turn slowly toward the anchor.",
+    "Pull back to the start by turning your trunk, not by bending your arms.",
+    "Finish all reps, then switch sides."
+  ],
+  "textSource": "opengym"
+}

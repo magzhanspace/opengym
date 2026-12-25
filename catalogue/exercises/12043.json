@@ -1,0 +1,23 @@
+{
+  "id": "12043",
+  "name": "suspension single arm row",
+  "bodyPart": "back",
+  "equipment": "suspension trainer",
+  "target": "lats",
+  "secondaryMuscles": [
+    "upper back",
+    "biceps",
+    "obliques",
+    "core"
+  ],
+  "category": "strength",
+  "description": "A bodyweight row with one hand on the strap. The core has to stop the body from turning.",
+  "instructions": [
+    "Face the anchor, hold one handle and lean back with a straight arm.",
+    "Keep your body in one line and your shoulders square.",
+    "Pull your chest toward your hand with the elbow close to your side.",
+    "Pause at the top.",
+    "Lower slowly, finish all reps, then switch arms."
+  ],
+  "textSource": "opengym"
+}

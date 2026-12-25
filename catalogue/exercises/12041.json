@@ -1,0 +1,21 @@
+{
+  "id": "12041",
+  "name": "suspension lying hamstring stretch",
+  "bodyPart": "upper legs",
+  "equipment": "suspension trainer",
+  "target": "hamstrings",
+  "secondaryMuscles": [
+    "calves",
+    "glutes"
+  ],
+  "category": "stretching",
+  "description": "Lying on your back with one heel in the strap, you let the strap hold the raised leg. It stretches the hamstrings without effort.",
+  "instructions": [
+    "Lie on your back and put one heel in the strap.",
+    "Keep the other leg flat on the floor.",
+    "Move closer to the anchor until the raised leg stretches.",
+    "Keep the knee almost straight and relax.",
+    "Hold for 20 to 30 seconds, then switch legs."
+  ],
+  "textSource": "opengym"
+}

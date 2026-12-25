@@ -1,0 +1,21 @@
+{
+  "id": "12047",
+  "name": "resistance band kneeling ankle mobilization",
+  "bodyPart": "lower legs",
+  "equipment": "resistance band",
+  "target": "calves",
+  "secondaryMuscles": [
+    "ankles",
+    "soleus"
+  ],
+  "category": "mobility",
+  "description": "In a half kneeling position a band pulls the ankle back while you drive the knee over the toes. It helps the ankle bend further for squats.",
+  "instructions": [
+    "Anchor a band low behind you and loop it around the front of your ankle, just below the ankle bones.",
+    "Kneel on the other knee with the banded foot flat in front.",
+    "Move forward until the band is taut.",
+    "Drive the front knee over your toes and keep the heel on the floor.",
+    "Return and repeat, then switch sides."
+  ],
+  "textSource": "opengym"
+}

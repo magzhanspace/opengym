@@ -1,0 +1,22 @@
+{
+  "id": "12023",
+  "name": "45 degrees b stance back extension",
+  "bodyPart": "upper legs",
+  "equipment": "body weight",
+  "target": "glutes",
+  "secondaryMuscles": [
+    "hamstrings",
+    "lower back"
+  ],
+  "category": "strength",
+  "description": "A back extension on a 45 degree bench with most of the load on one leg. The other foot only helps with balance.",
+  "instructions": [
+    "Set the pad just below your hip bones and hook your feet under the rollers.",
+    "Shift your weight to one leg and keep the other foot lightly in place for balance.",
+    "Put your hands beside your head and brace your core.",
+    "Bend at the hips and lower your upper body with a flat back.",
+    "Squeeze the glute of the working leg to come up until your body is in line.",
+    "Finish all reps, then switch legs."
+  ],
+  "textSource": "opengym"
+}

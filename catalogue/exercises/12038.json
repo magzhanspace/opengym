@@ -1,0 +1,23 @@
+{
+  "id": "12038",
+  "name": "suspension atomic push-up",
+  "bodyPart": "chest",
+  "equipment": "suspension trainer",
+  "target": "pectorals",
+  "secondaryMuscles": [
+    "triceps",
+    "front delts",
+    "core",
+    "hip flexors"
+  ],
+  "category": "calisthenics",
+  "description": "A push-up with your feet in the straps, followed by a knee tuck. It trains the chest and the whole core in one rep.",
+  "instructions": [
+    "Put your feet in the straps and get into a plank on your hands.",
+    "Do a push-up with your body in one line.",
+    "At the top, pull both knees toward your chest.",
+    "Straighten your legs back to the plank without letting your hips sag.",
+    "Repeat."
+  ],
+  "textSource": "opengym"
+}

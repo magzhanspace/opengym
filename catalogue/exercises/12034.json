@@ -1,0 +1,22 @@
+{
+  "id": "12034",
+  "name": "suspension clock press",
+  "bodyPart": "chest",
+  "equipment": "suspension trainer",
+  "target": "pectorals",
+  "secondaryMuscles": [
+    "front delts",
+    "triceps",
+    "core"
+  ],
+  "category": "strength",
+  "description": "A chest press on the straps where one arm presses as usual and the other opens out to the side. It loads one side more at a time.",
+  "instructions": [
+    "Face away from the anchor, hold the handles and lean forward with straight arms.",
+    "Keep your body in one line.",
+    "Lower your chest: one elbow bends, the other arm opens out to the side.",
+    "Press back to the start.",
+    "Alternate sides."
+  ],
+  "textSource": "opengym"
+}

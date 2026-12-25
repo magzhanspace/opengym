@@ -1,0 +1,21 @@
+{
+  "id": "12025",
+  "name": "resistance band eccentric tibialis raise",
+  "bodyPart": "lower legs",
+  "equipment": "resistance band",
+  "target": "shins",
+  "secondaryMuscles": [
+    "ankles",
+    "feet"
+  ],
+  "category": "rehab",
+  "description": "Seated ankle raises against a band, with a slow way back. It strengthens the front of the shin.",
+  "instructions": [
+    "Sit on the floor with your legs straight and loop an anchored band around the top of your feet.",
+    "Sit far enough away that the band is taut.",
+    "Pull your toes toward your shins.",
+    "Let the feet go forward again slowly, for 3 to 4 seconds.",
+    "Keep the knees still and repeat."
+  ],
+  "textSource": "opengym"
+}

@@ -1,0 +1,23 @@
+{
+  "id": "12057",
+  "name": "swimming pull drill with buoy",
+  "bodyPart": "cardio",
+  "equipment": "body weight",
+  "target": "cardiovascular system",
+  "secondaryMuscles": [
+    "lats",
+    "shoulders",
+    "triceps",
+    "core"
+  ],
+  "category": "cardio",
+  "description": "Front crawl with a float between your thighs, so only the arms work. It trains the pull, the back and the shoulders.",
+  "instructions": [
+    "Hold a pull buoy between your thighs.",
+    "Stretch out face down and keep your legs still.",
+    "Reach forward with one arm and pull the water back to your hip.",
+    "Alternate arms and roll your body slightly with each stroke.",
+    "Turn your head to the side to breathe."
+  ],
+  "textSource": "opengym"
+}

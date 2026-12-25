@@ -1,0 +1,22 @@
+{
+  "id": "12024",
+  "name": "walking hamstring sweep",
+  "bodyPart": "upper legs",
+  "equipment": "body weight",
+  "target": "hamstrings",
+  "secondaryMuscles": [
+    "glutes",
+    "lower back",
+    "calves"
+  ],
+  "category": "mobility",
+  "description": "A walking warm-up. You hinge over a straight front leg and sweep your hands past the foot, which stretches the hamstrings in motion.",
+  "instructions": [
+    "Stand tall and step one foot forward onto the heel with the leg almost straight.",
+    "Push your hips back and lean forward with a flat back.",
+    "Sweep both hands down past the front foot.",
+    "Continue the sweep forward as you stand up.",
+    "Step through and repeat on the other leg."
+  ],
+  "textSource": "opengym"
+}

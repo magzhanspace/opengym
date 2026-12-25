@@ -1,0 +1,22 @@
+{
+  "id": "12026",
+  "name": "kettlebell prying goblet squat",
+  "bodyPart": "upper legs",
+  "equipment": "kettlebell",
+  "target": "quads",
+  "secondaryMuscles": [
+    "glutes",
+    "adductors",
+    "core"
+  ],
+  "category": "mobility",
+  "description": "A goblet squat where you stay at the bottom and gently shift from side to side. It opens the hips and groin.",
+  "instructions": [
+    "Hold a kettlebell at your chest and stand a little wider than your shoulders.",
+    "Squat as deep as you can with your heels down.",
+    "Rest your elbows inside your knees and keep your chest up.",
+    "Shift slowly from side to side and press the knees out.",
+    "After a few shifts, stand up."
+  ],
+  "textSource": "opengym"
+}

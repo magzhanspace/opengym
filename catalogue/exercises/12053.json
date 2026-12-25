@@ -1,0 +1,23 @@
+{
+  "id": "12053",
+  "name": "backstroke swimming",
+  "bodyPart": "cardio",
+  "equipment": "body weight",
+  "target": "cardiovascular system",
+  "secondaryMuscles": [
+    "lats",
+    "shoulders",
+    "core",
+    "glutes"
+  ],
+  "category": "cardio",
+  "description": "Swimming on your back with alternating arms. Easy on breathing, and good for the back and shoulders.",
+  "instructions": [
+    "Lie on your back in the water with your hips high and your face up.",
+    "Kick with straight, loose legs.",
+    "Lift one arm straight out of the water and enter behind your head, little finger first.",
+    "Pull the water down to your hip as the other arm comes over.",
+    "Keep your head still and breathe in rhythm."
+  ],
+  "textSource": "opengym"
+}

@@ -1,0 +1,21 @@
+{
+  "id": "12045",
+  "name": "frog rock back",
+  "bodyPart": "upper legs",
+  "equipment": "body weight",
+  "target": "adductors",
+  "secondaryMuscles": [
+    "groin",
+    "glutes"
+  ],
+  "category": "mobility",
+  "description": "On all fours with your knees wide, you rock your hips back toward your heels. It opens the groin and inner thighs.",
+  "instructions": [
+    "Get on your hands and knees and move your knees wide apart.",
+    "Turn your feet out.",
+    "Rest on your hands or forearms with a flat back.",
+    "Rock your hips back until you feel the inner thighs stretch.",
+    "Pause, then rock forward again."
+  ],
+  "textSource": "opengym"
+}

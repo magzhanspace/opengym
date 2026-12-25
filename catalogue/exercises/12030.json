@@ -1,0 +1,22 @@
+{
+  "id": "12030",
+  "name": "isometric biceps curl with towel",
+  "bodyPart": "upper arms",
+  "equipment": "body weight",
+  "target": "biceps",
+  "secondaryMuscles": [
+    "forearms",
+    "brachialis"
+  ],
+  "category": "isometric",
+  "hold": true,
+  "description": "You stand on a towel and pull up on its ends without moving. It loads the biceps with no weights at all.",
+  "instructions": [
+    "Put one foot on the middle of a long towel.",
+    "Hold both ends with your elbows bent to about 90 degrees.",
+    "Pull up as if you were curling, while the foot holds the towel down.",
+    "Hold the tension for time and keep breathing.",
+    "Release slowly, then change the foot if you like."
+  ],
+  "textSource": "opengym"
+}

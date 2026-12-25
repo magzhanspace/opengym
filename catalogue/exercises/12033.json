@@ -1,0 +1,22 @@
+{
+  "id": "12033",
+  "name": "snap down landing",
+  "bodyPart": "upper legs",
+  "equipment": "body weight",
+  "target": "quads",
+  "secondaryMuscles": [
+    "glutes",
+    "hamstrings",
+    "calves"
+  ],
+  "category": "plyometrics",
+  "description": "From tiptoes with arms overhead you drop fast into a landing position and freeze. It teaches soft, stable landings before real jumps.",
+  "instructions": [
+    "Stand on your toes with your arms overhead.",
+    "Pull your arms down and drop quickly into a quarter squat.",
+    "Land on the whole foot with your hips back and knees over your toes.",
+    "Freeze for 2 seconds.",
+    "Stand up and repeat."
+  ],
+  "textSource": "opengym"
+}

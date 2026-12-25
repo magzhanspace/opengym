@@ -1,0 +1,23 @@
+{
+  "id": "12058",
+  "name": "hiking with poles",
+  "bodyPart": "cardio",
+  "equipment": "body weight",
+  "target": "cardiovascular system",
+  "secondaryMuscles": [
+    "quadriceps",
+    "glutes",
+    "calves",
+    "core"
+  ],
+  "category": "cardio",
+  "description": "Walking outdoors with a backpack and poles. Steady cardio that works the legs, more so uphill.",
+  "instructions": [
+    "Pack a light backpack and set the poles so your elbows bend to about 90 degrees.",
+    "Walk with an upright body and a natural stride.",
+    "Plant each pole with the opposite foot.",
+    "Take shorter steps uphill and bend your knees softly downhill.",
+    "Keep a pace at which you can still talk."
+  ],
+  "textSource": "opengym"
+}

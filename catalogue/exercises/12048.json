@@ -1,0 +1,23 @@
+{
+  "id": "12048",
+  "name": "seated thoracic extension",
+  "bodyPart": "back",
+  "equipment": "body weight",
+  "target": "upper back",
+  "secondaryMuscles": [
+    "chest"
+  ],
+  "category": "mobility",
+  "needs": [
+    "bench"
+  ],
+  "description": "Sitting with your hands behind your head, you lift your chest and open your elbows. It helps a stiff upper back after long sitting.",
+  "instructions": [
+    "Sit upright on a bench with your feet flat.",
+    "Put your hands behind your head and bring your elbows forward.",
+    "Lift your chest and open your elbows wide as you extend your upper back.",
+    "Keep your lower back still.",
+    "Hold for 2 seconds, then return."
+  ],
+  "textSource": "opengym"
+}

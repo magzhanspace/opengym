@@ -1,0 +1,24 @@
+{
+  "id": "12035",
+  "name": "suspension single leg burpee",
+  "bodyPart": "full body",
+  "equipment": "suspension trainer",
+  "target": "quads",
+  "secondaryMuscles": [
+    "chest",
+    "glutes",
+    "triceps",
+    "core"
+  ],
+  "category": "calisthenics",
+  "description": "A burpee with one foot in the strap. It combines a single leg squat with a push-up and tests balance.",
+  "instructions": [
+    "Stand facing away from the anchor with one foot in the strap behind you.",
+    "Squat on the standing leg and put your hands on the floor.",
+    "Step or hop the free foot back to a plank and do a push-up.",
+    "Bring the free foot back under you.",
+    "Stand up, or add a small hop.",
+    "Finish all reps, then switch legs."
+  ],
+  "textSource": "opengym"
+}

@@ -63,6 +63,39 @@ What that means in practice:
 - The media may not be used to train, prompt or feed any AI system, or as a basis for generated
   images, animations or video.
 
+## Exercise media from TalktoFit 3D Exercises
+
+The stills and animations of exercises 12022 to 12058 (`catalogue/media-own/`) are pictures of 3D
+clips from [**TalktoFit 3D Exercises**](https://github.com/cihataykas/talktofit-3d-exercises), drawn
+with its web player. The gym machines and benches in them come from
+[**gym3d**](https://github.com/devteamdrew/gym3d) by devteamdrew. Both are used under the **MIT
+License**, reproduced below. The texts of these exercises were written for this fork.
+
+```
+MIT License
+
+Copyright (c) 2026 Mustafa Cihat Aykaş (TalktoFit 3D Exercises)
+Copyright (c) 2026 devteamdrew (gym3d)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ## Exercise text (names, muscles, descriptions, instructions)
 
 The catalogue in `catalogue/` is openGym's own and is edited by its community (see

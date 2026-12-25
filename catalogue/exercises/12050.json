@@ -1,0 +1,25 @@
+{
+  "id": "12050",
+  "name": "versaclimber",
+  "bodyPart": "cardio",
+  "equipment": "leverage machine",
+  "machineKind": "cardio",
+  "target": "cardiovascular system",
+  "secondaryMuscles": [
+    "quadriceps",
+    "glutes",
+    "lats",
+    "calves",
+    "core"
+  ],
+  "category": "cardio",
+  "description": "A vertical climbing machine that moves the arms and legs together. It raises the heart rate quickly with little impact on the joints.",
+  "instructions": [
+    "Step onto the pedals, secure your feet and hold the handles.",
+    "Stand close to the machine with your chest up.",
+    "Push one leg down while the opposite arm reaches up.",
+    "Alternate in a smooth rhythm with short or long steps.",
+    "Keep a steady pace for time, then slow down before you step off."
+  ],
+  "textSource": "opengym"
+}

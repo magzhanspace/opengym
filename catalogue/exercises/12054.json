@@ -1,0 +1,23 @@
+{
+  "id": "12054",
+  "name": "breaststroke swimming",
+  "bodyPart": "cardio",
+  "equipment": "body weight",
+  "target": "cardiovascular system",
+  "secondaryMuscles": [
+    "chest",
+    "lats",
+    "adductors",
+    "quadriceps"
+  ],
+  "category": "cardio",
+  "description": "Swimming with a round arm pull and a frog kick. It works the chest, back and inner thighs at an easy pace.",
+  "instructions": [
+    "Start stretched out, face down, arms in front.",
+    "Pull your hands out and in toward your chest and lift your head to breathe.",
+    "Bring your heels toward your hips and turn your feet out.",
+    "Kick out and together as your arms shoot forward.",
+    "Glide for a moment before the next stroke."
+  ],
+  "textSource": "opengym"
+}

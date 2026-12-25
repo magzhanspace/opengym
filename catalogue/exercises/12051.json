@@ -1,0 +1,23 @@
+{
+  "id": "12051",
+  "name": "arc trainer",
+  "bodyPart": "cardio",
+  "equipment": "elliptical machine",
+  "target": "cardiovascular system",
+  "secondaryMuscles": [
+    "glutes",
+    "quadriceps",
+    "hamstrings",
+    "calves"
+  ],
+  "category": "cardio",
+  "description": "A machine where the feet travel along an arc, between an elliptical and a stepper. Low-impact cardio with a lot of work for the legs.",
+  "instructions": [
+    "Step onto the pedals and hold the handles.",
+    "Set the incline and the resistance.",
+    "Push the pedals back and down in a smooth stride.",
+    "Stand tall and do not lean on the handles.",
+    "Keep a steady pace for time, then slow down before you step off."
+  ],
+  "textSource": "opengym"
+}

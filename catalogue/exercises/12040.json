@@ -1,0 +1,21 @@
+{
+  "id": "12040",
+  "name": "suspension chest stretch",
+  "bodyPart": "chest",
+  "equipment": "suspension trainer",
+  "target": "pectorals",
+  "secondaryMuscles": [
+    "front delts",
+    "biceps"
+  ],
+  "category": "stretching",
+  "description": "You step forward with the straps behind you and let your arms open. It stretches the chest and the front of the shoulders.",
+  "instructions": [
+    "Face away from the anchor and hold the handles with your arms out to the sides.",
+    "Step one foot forward.",
+    "Lean forward gently until you feel a stretch across your chest.",
+    "Keep your ribs down and your elbows slightly bent.",
+    "Hold for 20 to 30 seconds and breathe."
+  ],
+  "textSource": "opengym"
+}

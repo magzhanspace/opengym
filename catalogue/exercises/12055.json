@@ -1,0 +1,23 @@
+{
+  "id": "12055",
+  "name": "butterfly swimming",
+  "bodyPart": "cardio",
+  "equipment": "body weight",
+  "target": "cardiovascular system",
+  "secondaryMuscles": [
+    "lats",
+    "shoulders",
+    "core",
+    "glutes"
+  ],
+  "category": "cardio",
+  "description": "Swimming with both arms over the water and a dolphin kick. The hardest stroke, for the back, shoulders and core.",
+  "instructions": [
+    "Start stretched out, face down, arms in front.",
+    "Press your chest down and let the wave run through your hips and legs.",
+    "Pull both arms down and back to your hips.",
+    "Swing both arms forward over the water and breathe as they come out.",
+    "Kick twice per stroke with your legs together."
+  ],
+  "textSource": "opengym"
+}

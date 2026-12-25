@@ -1,0 +1,26 @@
+{
+  "id": "12031",
+  "name": "towel hang",
+  "bodyPart": "lower arms",
+  "equipment": "body weight",
+  "target": "forearms",
+  "secondaryMuscles": [
+    "grip muscles",
+    "lats",
+    "biceps"
+  ],
+  "category": "isometric",
+  "hold": true,
+  "needs": [
+    "pull-up bar"
+  ],
+  "description": "A dead hang from towels thrown over a bar. The thick, soft grip makes the hands and forearms work much harder.",
+  "instructions": [
+    "Throw one or two towels over a pull-up bar and check that the bar is dry and stable.",
+    "Grip the towels firmly, one hand on each side.",
+    "Lift your feet and hang with straight arms and active shoulders.",
+    "Hold for time without swinging.",
+    "Put your feet down before your grip fails."
+  ],
+  "textSource": "opengym"
+}

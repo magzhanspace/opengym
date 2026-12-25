@@ -1,0 +1,23 @@
+{
+  "id": "12052",
+  "name": "shadow boxing",
+  "bodyPart": "cardio",
+  "equipment": "body weight",
+  "target": "cardiovascular system",
+  "secondaryMuscles": [
+    "shoulders",
+    "core",
+    "obliques",
+    "calves"
+  ],
+  "category": "combat",
+  "description": "Free punching in the air without a bag or a partner. It raises the heart rate and trains rhythm, footwork and the shoulders.",
+  "instructions": [
+    "Take a boxing stance with one foot forward and your hands at your chin.",
+    "Throw light jabs and crosses and turn your hips with each punch.",
+    "Bring the hand straight back to your chin.",
+    "Keep moving on the balls of your feet.",
+    "Work in rounds of 1 to 3 minutes."
+  ],
+  "textSource": "opengym"
+}

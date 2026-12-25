@@ -1,0 +1,23 @@
+{
+  "id": "12049",
+  "name": "squat to stand",
+  "bodyPart": "upper legs",
+  "equipment": "body weight",
+  "target": "hamstrings",
+  "secondaryMuscles": [
+    "quadriceps",
+    "glutes",
+    "groin",
+    "upper back"
+  ],
+  "category": "mobility",
+  "description": "You reach for your toes, sink into a deep squat, lift your arms and stand up. A full warm-up for the hips, hamstrings and upper back.",
+  "instructions": [
+    "Stand with your feet shoulder width apart, bend forward and reach for your toes.",
+    "Bend your knees and sink into a deep squat with your heels down.",
+    "Lift your chest and raise your arms in front of you or overhead.",
+    "Stand up from the squat, or lower your hands and straighten your legs.",
+    "Repeat slowly."
+  ],
+  "textSource": "opengym"
+}

@@ -1,0 +1,23 @@
+{
+  "id": "12029",
+  "name": "barbell overhead hold",
+  "bodyPart": "shoulders",
+  "equipment": "barbell",
+  "target": "front delts",
+  "secondaryMuscles": [
+    "trapezius",
+    "triceps",
+    "core"
+  ],
+  "category": "isometric",
+  "hold": true,
+  "description": "You hold a loaded bar locked out overhead. It builds shoulder stability and a strong brace.",
+  "instructions": [
+    "Press or jerk the bar overhead with a grip a little wider than your shoulders.",
+    "Lock your elbows and keep the bar over the middle of your feet.",
+    "Push up into the bar and brace your core and glutes.",
+    "Hold for time and keep breathing.",
+    "Lower the bar to your shoulders with control."
+  ],
+  "textSource": "opengym"
+}
