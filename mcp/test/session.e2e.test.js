@@ -168,6 +168,13 @@ describe.skipIf(!HAVE_API)('the workout in progress, assistant to phone', () => 
     expect(sets('e1').map(s => s.sid)).toEqual(['a3', 'a1', 'a2'])
   })
 
+  test('the side still to do is changed on the phone while the other one is done', async () => {
+    tel.S.active.entries = [{ ...tel.S.active.entries[1], sets: [{ sid: 'b1', w: 12, r: 20, sides: { L: { w: 12, r: 10, done: true }, R: { w: 12, r: 10 } } }] }]
+    await tel.report()
+    const r = await ai('update_active_session', { operations: [{ op: 'set_update', eid: 'e2', sid: 'b1', side: 'R', weight: 14, reps: 12 }] })
+    expect(r).toMatchObject({ saved: true, status: 'applied', changed: [{ sid: 'b1', after: expect.stringContaining('R 14×12') }] })
+    expect(sets('e2')[0].sides).toMatchObject({ L: { w: 12, r: 10, done: true }, R: { w: 14, r: 12 } })
+  })
   test('a workout with a set done on both sides can be discarded', async () => {
     const side = { w: 12, r: 6, done: true }
     sets('e2')[0] = { sid: 'b1', w: 12, r: 12, done: true, sides: { L: { ...side }, R: { ...side } } }

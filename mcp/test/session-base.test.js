@@ -54,6 +54,22 @@ test('sets in another order are a change', () => {
   expect(sessionChanges(s, session(), S)).toEqual([])
 })
 
+test('a change of one side is a change, also while the other side is done', () => {
+  const at = (L, R) => { const s = session(); s.entries[0].sets[1] = { sid: 'b', w: 12, r: 20, sides: { L: { w: 12, r: 10, done: true, ...L }, R: { w: 12, r: 10, ...R } } }; return s }
+  const said = (L, R) => sessionChanges(at(), at(L, R), S)
+  expect(said({}, {})).toEqual([])
+  expect(said({}, { w: 14, r: 12 })).toEqual([{ what: expect.stringMatching(/: set 2$/), eid: 'e1', sid: 'b', before: 'L 12×10, done · R 12×10', after: 'L 12×10, done · R 14×12' }])
+  expect(said({}, { rir: 0 })[0].after).toBe('L 12×10, done · R 12×10 (RIR 0)')
+  // The harder side alone says nothing of the other one.
+  expect(sessionChanges(at({ rir: 1 }, { rir: 2 }), at({ rir: 1 }, { rir: 3 }), S)).toHaveLength(1)
+  for (const R of [{ done: true }, { rpe: 9 }, { w: 0 }]) expect(said({}, R)).toHaveLength(1)
+})
+
+test('what the words round away is a change all the same', () => {
+  const at = speed => ({ id: 's1', cur: 0, entries: [{ eid: 'e1', id: '0025', target: { mode: 'cardio' }, sets: [{ sid: 'a', min: 10, speed }] }] })
+  expect(sessionChanges(at(8), at(8.04), S)).toHaveLength(1)
+})
+
 test('done sets are counted as the phone counts them: each side of a set per side', () => {
   const s = session()
   s.entries[0].sets[1] = { sid: 'b', sides: { L: { w: 20, r: 8, done: true }, R: { w: 20, r: 8, done: true } }, done: true }
