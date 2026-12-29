@@ -44,9 +44,9 @@ function setup(t) {
       return noted?.id ?? null;
     },
     undo(id) {
-      const { entry, since, refuse } = h.j.target('u', h.S, { id });
+      const { entry, loads, refuse } = h.j.target('u', h.S, { id });
       if (refuse) return refuse.body;
-      const r = undoState(h.S, entry, clock.t + 1, since);
+      const r = undoState(h.S, entry, clock.t + 1, loads);
       if (r.conflicts) return r;
       return { id: h.write(MCP, () => r.next, { undoes: entry.id }) };
     },
@@ -207,6 +207,62 @@ test('an undo gives back the working weight the rest of the training makes', t =
   const h = setup(t), first = h.write(MCP, to70), second = h.write(MCP, log('n', '2026-12-10', 65));
   h.undo(second); h.undo(first);
   assert.deepEqual(says(h.S), says(DOC()));
+});
+
+// Review P0 (third round): an undo moves a working weight only as the app itself would have.
+const lifted = (id, d, sets, more) => ({ id, d, start: Date.parse(d + 'T18:00'), end: Date.parse(d + 'T19:00'), entries: [{ id: '1', sets: sets.map(s => ({ r: 5, done: true, ...s })) }], ...more });
+const heavier = S => { S.workouts[0].entries[0].sets[0].w = 70; S.exWeights[1] = { w: 70, d: '2026-12-01' }; };
+
+test('a workout logged into the past does not raise the working weight an undo gives back', t => {
+  for (const by of [APP, MCP]) {
+    const h = setup(t), id = h.write(MCP, heavier);
+    // log-workout.js appendLoggedWorkout: into the past it stamps the workout and leaves the weights.
+    h.write(by, S => { S.workouts.push(lifted('past', '2026-12-20', [{ w: 85 }], { _ts: h.clock.t })); });
+    assert.ok(h.undo(id).id);
+    assert.deepEqual(h.S.exWeights[1], { w: 50, d: '2026-12-01' }, by.kind);
+  }
+});
+
+test('an undo reads a mixed entry as the app does: its reps rows say the load', t => {
+  const h = setup(t), id = h.write(MCP, heavier);
+  h.write(APP, S => { S.workouts.push(lifted('mix', '2026-12-20', [{ w: 52.5 }, { w: 90, r: undefined, m: 25 }])); });
+  assert.ok(h.undo(id).id);
+  assert.deepEqual(h.S.exWeights[1], { w: 52.5, d: '2026-12-20' });
+});
+
+test('what the training made of a working weight outlives the lines of a full journal', t => {
+  const full = (...then) => {
+    const h = setup(t), id = h.write(MCP, heavier);
+    for (const f of then) h.write(APP, f);
+    for (let i = 0; i < KEEP + 5; i++) h.write(APP, S => { S.restSec = 60 + i; });
+    h.j = h.make();
+    const lines = h.j.read('u', h.S, { limit: KEEP }).changes;
+    assert.ok(!lines.some(c => /workout/.test(c.summary) && c.by.kind === 'app'), 'the line itself is gone');
+    return [h, id];
+  };
+  const [h, id] = full(S => { S.workouts.push(lifted('n', '2026-12-20', [{ w: 65 }])); });
+  assert.ok(h.undo(id).id);
+  assert.deepEqual(h.S.exWeights[1], { w: 65, d: '2026-12-20' });
+  // Logged and deleted again.
+  const [g, gid] = full(S => { S.workouts.push(lifted('n', '2026-12-20', [{ w: 65 }])); }, S => { S.workouts.pop(); });
+  assert.ok(g.undo(gid).id);
+  assert.deepEqual(g.S.exWeights[1], { w: 50, d: '2026-12-01' });
+});
+
+test('without the rows of what came between, an undo gives back the weight from before, or a lighter one still there', t => {
+  const bare = (first, ...then) => {
+    const h = setup(t), id = h.write(MCP, first), f = path.join(h.dir, 'u.json');
+    for (const x of then) h.write(APP, x);
+    fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), loads: [], prev: undefined }));
+    h.j = h.make();
+    assert.ok(h.undo(id).id);
+    return h.S.exWeights[1];
+  };
+  const log = (id, d, w) => S => { S.workouts.push(lifted(id, d, [{ w }])); };
+  assert.deepEqual(bare(heavier, log('n', '2026-12-20', 65)), { w: 50, d: '2026-12-01' });
+  // The workout the weight came from is gone: what is left was lifted, the weight from before was not.
+  const own = S => { log('x', '2026-12-19', 70)(S); S.exWeights[1] = { w: 70, d: '2026-12-19' }; };
+  assert.deepEqual(bare(own, log('n', '2026-12-20', 45), S => { S.workouts.shift(); }), { w: 45, d: '2026-12-20' });
 });
 
 test('a deleted workout keeps the working weights its deletion changed', t => {

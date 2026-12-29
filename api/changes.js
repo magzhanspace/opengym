@@ -8,6 +8,8 @@
  * The file also holds what that last step replaced (`prev`) and which write it went with, by revision
  * and write id (`_wid`): when that write never came (a crash in between) the journal is read back as
  * it stood before, also once another write has taken the same revision.
+ * What each write did to the logged loads (`loads`, kept-weights.js) is kept past its line: an undo reads
+ * the working weights out of it.
  * And it says which reset of the profile it was kept under (`reset`): a later one in the document,
  * made by a server that knows no journal, empties it when it is next read.
  * A journal that cannot be written costs its entry, never the write itself, unless the writer asked
@@ -20,6 +22,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { DEL_LISTS, PER_KEY, STAMPED_MAPS, orderMoved } from './sync-stamps.js';
+import { weightRow, weightsWithout } from './kept-weights.js';
 import { categoriesOf, isPrivateKey, allows, guardsDeletes, DELETE_GUARDED } from './tokens.js';
 
 export const KEEP = 200;
@@ -31,6 +34,7 @@ export const TRASH_MS = 90 * 86400000;
 const TRASH_MAX = 500;
 const TRASH_BYTES = 2 * 1024 * 1024;
 const MAX_RESULT = 32 * 1024;
+const LOADS_BYTES = 1024 * 1024;
 const TRASHED = new Set(['workouts', 'routines']);
 const DAILY = new Set(['bodyweight', 'measurements']);
 const { favEx: _stars, ...LISTS } = DEL_LISTS;
@@ -165,7 +169,7 @@ function weightsWith(items, workout, several) {
 /** "fileOf(uid)" names the file, "write(file, text)" writes it durably. What reads or adds takes the
  *  profile's document "S" (or "cur") as it is stored, null when there is none. */
 export function createJournal({ fileOf, write, now = Date.now }) {
-  const books = new Map();                     // uid -> { changes, trash, reset }, each row with its own text
+  const books = new Map();                     // uid -> { changes, trash, loads, reset }, each row with its own text
   const row = v => ({ v, s: JSON.stringify(v) });
 
   /* What a step from "a" to "b" replaced, small enough to go with every save: where the rows are
@@ -192,7 +196,7 @@ export function createJournal({ fileOf, write, now = Date.now }) {
      stamp is of the clock of the device that asked. "reset" null: noted while no document could be read. */
   const heed = (b, S) => {
     if (S && b.reset === null) b.reset = resetOf(S);
-    else if (S && resetOf(S) > b.reset) Object.assign(b, { changes: [], trash: [], reset: resetOf(S), stale: true });
+    else if (S && resetOf(S) > b.reset) Object.assign(b, { changes: [], trash: [], loads: [], reset: resetOf(S), stale: true });
     return b;
   };
   /* "S" is the document as it is stored: what the file says beyond it never happened (see the top). */
@@ -203,15 +207,16 @@ export function createJournal({ fileOf, write, now = Date.now }) {
     try { d = JSON.parse(fs.readFileSync(fileOf(uid), 'utf8')); } catch { /* none yet, or unreadable: starts over */ }
     const rev = S?._rev || 0;
     const ok = x => isMap(x) && (x.rev == null || x.rev <= rev);
-    let changes = list(d?.changes), trash = list(d?.trash);
+    let changes = list(d?.changes), trash = list(d?.trash), loads = list(d?.loads);
     const undone = isMap(d?.prev) && !happened(d.prev, S);
-    if (undone) { changes = stepBack(changes, d.prev.changes); trash = stepBack(trash, d.prev.trash); }
+    if (undone) { changes = stepBack(changes, d.prev.changes); trash = stepBack(trash, d.prev.trash); loads = stepBack(loads, d.prev.loads); }
     // "stale": the file still says what did not happen, and is put right before the next write.
-    const said = changes.length + trash.length;
+    const said = changes.length + trash.length + loads.length;
     changes = changes.filter(x => ok(x) && Array.isArray(x.items));
     trash = trash.filter(ok);
+    loads = loads.filter(x => ok(x) && Array.isArray(x.w) && isMap(x.kw));
     const reset = undone ? d.prev.reset : d ? d.reset : null;
-    b = heed({ changes: changes.map(row), trash: trash.map(row), reset: reset === null ? null : Number(reset) || 0, stale: undone || changes.length + trash.length < said }, S);
+    b = heed({ changes: changes.map(row), trash: trash.map(row), loads: loads.map(row), reset: reset === null ? null : Number(reset) || 0, stale: undone || changes.length + trash.length + loads.length < said }, S);
     // Without a document to hold it against (one that cannot be read just now) nothing is kept of this.
     if (!S && d) return b;
     books.set(uid, b);
@@ -234,6 +239,12 @@ export function createJournal({ fileOf, write, now = Date.now }) {
       });
     }
     while (size > 2 * MAX_BEFORE && b.changes.length > 1) size -= b.changes.shift().s.length;
+    // The loads as far back as a line may need them.
+    const kept = new Set(b.changes.filter(r => !r.v.lost && r.v.items.some(i => i.key === 'workouts' || i.key === 'exWeights')).map(r => r.v.id));
+    const from = b.loads.findIndex(r => kept.has(r.v.id));
+    let loads = 0, n = b.loads.length;
+    while (n > Math.max(from, 0) && (loads += b.loads[n - 1].s.length) <= LOADS_BYTES) n--;
+    b.loads = from < 0 ? [] : b.loads.slice(n);
     const t = now();
     b.trash = b.trash.filter(r => t - r.v.at < TRASH_MS).slice(-TRASH_MAX);
     let held = b.trash.reduce((n, r) => n + r.s.length, 0);
@@ -243,17 +254,17 @@ export function createJournal({ fileOf, write, now = Date.now }) {
   const lose = ({ inverse, discarded, result, ...v }) => ({ ...v, lost: true, items: v.items.map(({ before, after, at, h, hw, ...i }) => i) });
   const joined = rows => '[' + rows.map(r => r.s).join(',') + ']';
   const delta = ({ fresh, lost }) => '{"fresh":' + JSON.stringify(fresh) + ',"lost":[' + lost.map(([i, r]) => '[' + i + ',' + r.s + ']').join(',') + ']}';
-  const text = (b, prev = '') => '{"v":1,"reset":' + b.reset + ',"changes":' + joined(b.changes) + ',"trash":' + joined(b.trash) + prev + '}';
+  const text = (b, prev = '') => '{"v":1,"reset":' + b.reset + ',"changes":' + joined(b.changes) + ',"trash":' + joined(b.trash) + ',"loads":' + joined(b.loads) + prev + '}';
 
   /* Makes "next" of the book and saves it, with the way back from the document "doc" beside it (null: a
      line that goes with no write of one). → { kept: on disk or not, rollback, commit }. What is not on
      disk is not in the book either, as after a restart; but with "wiped" (a reset) what was there
      before goes all the same, and from the disk before the next write. */
   function save(uid, b, next, doc = null, wiped = false) {
-    const was = { changes: b.changes, trash: b.trash, reset: b.reset };
+    const was = { changes: b.changes, trash: b.trash, loads: b.loads, reset: b.reset };
     Object.assign(b, next, doc && { reset: resetOf(doc) });
     trim(b);
-    const prev = !doc ? '' : ',"prev":{"rev":' + doc._rev + ',"wid":' + JSON.stringify(doc._wid ?? null) + ',"reset":' + was.reset + ',"changes":' + delta(lostBy(was.changes, b.changes)) + ',"trash":' + delta(lostBy(was.trash, b.trash)) + '}';
+    const prev = !doc ? '' : ',"prev":{"rev":' + doc._rev + ',"wid":' + JSON.stringify(doc._wid ?? null) + ',"reset":' + was.reset + ',"changes":' + delta(lostBy(was.changes, b.changes)) + ',"trash":' + delta(lostBy(was.trash, b.trash)) + ',"loads":' + delta(lostBy(was.loads, b.loads)) + '}';
     let kept = true;
     try { write(fileOf(uid), text(b, prev)); b.stale = false; }
     catch (e) {
@@ -308,6 +319,10 @@ export function createJournal({ fileOf, write, now = Date.now }) {
     let v = { id, at: t, rev: next._rev, by: { kind: by.kind, name: by.name || '', id: by.id || null }, unit: unitOf(cur) };
     // "Reset everything" is meant: nothing from before it may come back out of here.
     let held = reset ? [] : b.trash, trash = [];
+    const bin = x => held.findLast(r => r.v.key === 'workouts' && r.v.id === x)?.v;
+    let loads = reset || !cur ? null : weightRow(cur, next, items, { by: by.kind, now: t, bin });
+    // Past a switch of the unit, or a write too big to keep, nothing reads on (see weightsWithout).
+    if (loads && (unitOf(cur) !== unitOf(next) || JSON.stringify(loads).length > MAX_ENTRY)) loads = { w: [], kw: {}, unit: null };
     if (!reset) {
       const out = items.filter(i => i.what === 'removed' && TRASHED.has(i.key));
       const several = out.filter(i => i.key === 'workouts').length > 1;
@@ -335,7 +350,8 @@ export function createJournal({ fileOf, write, now = Date.now }) {
     if (JSON.stringify(v).length > MAX_ENTRY) v = lose(v);
     if (change?.idem) { v.idem = change.idem; if (change.result !== undefined) v.result = change.result; }
     const taken = trash.map(row);
-    const saved = save(uid, b, { changes: withLine(reset ? [] : b.changes, v), trash: [...held, ...taken] }, next, reset);
+    const saved = save(uid, b, { changes: withLine(reset ? [] : b.changes, v), trash: [...held, ...taken],
+      loads: reset ? [] : loads ? [...b.loads, row({ id, rev: next._rev, unit: v.unit, ...(undoes ? { undoes } : {}), ...loads })] : b.loads }, next, reset);
     // Removed workouts and routines have their copy in the bin, anything else only in the line.
     const line = b.changes.find(r => r.v.id === id);
     const copied = taken.every(r => b.trash.includes(r)) && !!line && (!line.v.lost || !removedElse);
@@ -409,7 +425,8 @@ export function createJournal({ fileOf, write, now = Date.now }) {
   }
 
   /**
-   * The entry an undo is about, checked: { entry, since: those after it } or { refuse: { status, body } }.
+   * The entry an undo is about, checked: { entry, loads: what the writes did to the logged ones } or
+   * { refuse: { status, body } }.
    * Without an id, the last change by MCP that still stands.
    */
   function target(uid, S, { id = null, scopes = null } = {}) {
@@ -420,8 +437,7 @@ export function createJournal({ fileOf, write, now = Date.now }) {
     if (miss) return { miss, entry: v };
     if (v.undone) return no(409, 'already-undone', 'this change was undone already', { undone: v.undone });
     if (v.lost || (!v.items.length && !v.inverse)) return no(409, 'not-undoable', 'what this change replaced is no longer kept', { change_id: v.id });
-    const rows = load(uid, S).changes;
-    return { entry: v, since: rows.slice(rows.findIndex(r => r.v === v) + 1).map(r => r.v) };
+    return { entry: v, loads: load(uid, S).loads.map(r => r.v) };
   }
 
   /** Whether { type, id } still lies in the bin beside the document "S", as far as "scopes" see it. */
@@ -496,74 +512,13 @@ function dayBack(v, x, at, zone) {
   v.t = Math.max(...v.ins.map(stamp), ...Object.values(gone).map(Number), stamp(x));
 }
 
-// What the working weights (exWeights) need of the app's own rules: which load of an exercise is the
-// better one, and the best a workout holds. Hand copies of beatsWeight (exercises.js, the ids are the
-// catalogue's assistance machines) and bestWeightForEntry (history.js), compared by
-// frontend/src/lib/kept-weight-parity.test.js.
-const ASSISTED = new Set(['0009', '0015', '0017', '0019', '0572', '1027', '1431', '1432', '2364', '2749']);
-function assisted(S, id) {
-  const own = list(S.customEx).find(e => String(e?.id) === id);
-  if (!own) return ASSISTED.has(id);
-  return typeof own.assisted === 'boolean' ? own.assisted : own.eq === 'leverage machine' && /\bassist(ed)?\b/i.test(String(own.n || ''));
-}
-const beats = (less, w, prev) => w > 0 && (!(prev > 0) || (less ? w < prev : w > prev));
-const warmup = s => (s.phase ? /^warm[-_]?up$/i.test(String(s.phase).trim()) : s.warmup === true);
-/** The best load "workout" holds for the exercise, 0 for none. */
-export function bestLoad(S, workout, id) {
-  const less = assisted(S, id);
-  let best = 0;
-  for (const e of list(workout?.entries)) {
-    if (String(e?.id) !== id) continue;
-    const sets = list(e.sets).filter(isMap), mode = s => s.mode || e.target?.mode || (s.sec != null || s.min != null ? 'time' : 'reps');
-    const done = sets.filter(s => !warmup(s)).flatMap(s => (s.sides?.L && s.sides?.R ? [s.sides.L, s.sides.R] : [s]).filter(x => x.done === true).map(x => [mode(s), Number(x.w)]));
-    const reps = done.filter(([m]) => m === 'reps');
-    const loads = (reps.length ? reps : done).map(([, w]) => w).filter(w => Number.isFinite(w) && (w > 0 || !less));
-    // A record from before sets carried their loads says only its top one.
-    const top = loads.length || sets.some(warmup) || [e.target || {}, ...sets].some(s => mode(s) !== 'reps') ? loads : [Number(e.topW)];
-    for (const w of top) if (beats(less, w, best)) best = w;
-  }
-  return best;
-}
-const bestLeft = (S, id) => {
-  const less = assisted(S, id);
-  let best;
-  for (const w of list(S.workouts)) { const top = bestLoad(S, w, id); if (beats(less, top, best?.w)) best = { w: top, d: w.d }; }
-  return best;
-};
-/* The working weight "kept" once the workout "was" reads as "now" (undefined: gone), as an edit in the
-   app settles it (session-edit.js): it goes with the workout it came from, any other stays. */
-function settled(S, id, kept, was, now) {
-  if (!isMap(kept) || !(kept.w > 0)) return kept;
-  const less = assisted(S, id), from = bestLoad(S, was, id), to = bestLoad(S, now, id);
-  if (kept.w !== from) return kept;
-  if (beats(less, from, to)) return bestLeft(S, id);
-  return kept.d === was.d && beats(less, to, from) ? { w: to, d: now.d } : kept;
-}
-/* "before", the working weight an undo gives back, with what the workouts did since: the undone change
-   may have hidden them all, as its own weight was the better one. "since" are the later entries. */
-function keptSince(S, id, before, entry, since) {
-  const mine = new Set(entry.items.filter(i => i.key === 'workouts').map(i => i.id)), was = new Map();
-  for (const v of since) for (const i of v.items) {
-    if (i.key !== 'workouts' || mine.has(i.id) || was.has(i.id)) continue;
-    was.set(i.id, i.what === 'added' ? null : i.before);
-  }
-  let kept = before;
-  for (const [k, w] of was) if (w) kept = settled(S, id, kept, w, valueOf(S, 'workouts', k));
-  const less = assisted(S, id);
-  for (const [k, w] of was) {
-    const now = w === null ? valueOf(S, 'workouts', k) : null, top = now ? bestLoad(S, now, id) : 0;
-    if (beats(less, top, isMap(kept) ? kept.w : Number(kept) || 0)) kept = { w: top, d: now.d };
-  }
-  return kept;
-}
-
 /**
  * "cur" with the records of "entry" as they were before it, stamped at "at" so that every device's
  * merge takes them over what the entry wrote. → { next }, { conflicts: [items] }, or { unit } when
  * the entry holds loads in another unit than the profile has now: its numbers would lie.
- * "since": the entries after it, which say what the working weights would be without it.
+ * "loads" (target) say what the working weights would be without it, see kept-weights.js.
  */
-export function undoState(cur, entry, at, since = []) {
+export function undoState(cur, entry, at, loads = []) {
   if (otherUnit(cur, entry)) return { unit: entry.unit };
   // An order still stands while the routines both know follow each other the way it left them.
   const ids = xs => list(xs).map(id => ({ id }));
@@ -619,22 +574,11 @@ export function undoState(cur, entry, at, since = []) {
       next.edited = { ...(isMap(next.edited) ? next.edited : {}), [key]: at };
     }
   }
-  // The working weights last, from the workouts as they are now: what the rest of the training and
-  // its later changes make of them without this entry.
-  const weights = isMap(next.exWeights) ? next.exWeights : null;
-  const weigh = (id, v) => { if (v === undefined) delete weights[id]; else weights[id] = v; };
-  const own = new Set(entry.items.filter(i => i.key === 'exWeights').map(i => String(i.id)));
-  if (weights) {
-    for (const id of own) weigh(id, keptSince(next, id, weights[id], entry, since));
-    for (const i of entry.items) {
-      const was = i.key === 'workouts' ? valueOf(cur, 'workouts', i.id) : null;
-      // A weight a merge took from the entry's workout (sync-merge.js) goes with it too.
-      for (const id of new Set(list(was?.entries).map(e => String(e?.id)))) {
-        if (own.has(id) || weights[id]?.d !== was.d) continue;
-        const now = valueOf(next, 'workouts', i.id);
-        if (beats(assisted(next, id), bestLoad(next, was, id), bestLoad(next, now, id))) weigh(id, settled(next, id, weights[id], was, now));
-      }
-    }
+  // The working weights last: what the app would have made of them without this entry.
+  const byId = S => new Map([...byKey('workouts', S.workouts)].map(([k, { x }]) => [k, x]));
+  for (const [id, v] of Object.entries(weightsWithout(cur, next, entry, loads, byId(cur), byId(next)))) {
+    if (v !== undefined) (next.exWeights ||= {})[id] = clone(v);
+    else if (isMap(next.exWeights)) delete next.exWeights[id];
   }
   if (order) {
     const pos = new Map(order.map((k, n) => [k, n]));

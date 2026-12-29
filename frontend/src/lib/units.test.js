@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
-import { convertWeight, convertStateUnit } from './units.js'
+import { convertWeight, convertStateUnit, relabelStateUnit } from './units.js'
+import { mergeStates } from './sync-merge.js'
 import { exactWarmupWeight } from './warmup-ramp.js'
 import { workoutVolume } from './history.js'
 import { inventoryFor, withPlatePairs } from './plates.js'
@@ -60,6 +61,32 @@ describe('convertStateUnit', () => {
     expect([lb.routines[0].ex[0].weight, back.routines[0].ex[0].weight]).toEqual([176.5, 80])
     expect(kept.filter(r => r.w).map(r => exactWarmupWeight(r, 'lb'))).toEqual([88.18, 100, 132.28])
     expect(exactWarmupWeight(back.routines[0].ex[0].warmupRows[0], 'kg')).toBe(40)
+  })
+  it('a switch that keeps the numbers keeps those of an exact warm-up row too, there and in a merge', () => {
+    const rows = [{ wp: 50, r: 8, w: 40, u: 'kg' }, { wp: 55, r: 5, w: 100, u: 'lb' }, { wp: 60, r: 5 }, { wb: true, r: 5 }, { wp: 75, r: 3, w: 60 }]
+    const slot = () => ({ id: '0025', sets: 3, reps: 5, weight: 100, warmup: 'own', warmupRows: rows.map(r => ({ ...r })) })
+    const entry = () => ({ id: '0025', target: slot(), planned: slot(), sets: [{ w: 100, r: 5, done: true }] })
+    const state = (over = {}) => ({ unit: 'kg', _ts: 100, routines: [{ id: 'r', name: 'R', ex: [slot()] }], workouts: [{ id: 'w', d: '2026-12-01', start: 1, end: 2, entries: [entry()] }], active: { id: 'a', entries: [entry()] }, ...over })
+    const slots = S => [S.routines[0].ex[0], ...[...S.workouts, ...(S.active ? [S.active] : [])].flatMap(w => [w.entries[0].target, w.entries[0].planned])]
+    const read = S => slots(S).map(c => [c.weight, c.warmupRows.map(r => exactWarmupWeight(r, S.unit))])
+    const S = state(), lb = relabelStateUnit(S, 'lb')
+    expect(read(lb)).toEqual(Array(5).fill([100, [40, 100, null, null, 60]]))
+    // The one given in pounds is the pounds it was; one without a unit is in the profile's either way.
+    expect(slots(lb)[0].warmupRows.map(r => r.u)).toEqual(['lb', 'lb', undefined, undefined, undefined])
+    expect(S).toEqual(state())
+    // Given in the unit the profile is not in, it stays in that one.
+    const other = { ...state(), unit: 'lb', routines: [{ id: 'r', ex: [slot()] }] }
+    expect(relabelStateUnit(other, 'kg').routines[0].ex[0].warmupRows.map(r => r.u)).toEqual(['kg', 'kg', undefined, undefined, undefined])
+
+    // A copy still in kg meets the switch: relabelled as it was, or left in kilograms by a conversion.
+    const mine = state({ _ts: 900, active: null, routines: [{ id: 'mine', name: 'M', ex: [slot()] }] })
+    for (const [convert, u, w] of [[false, 'lb', 40], [true, 'kg', 88.18]]) {
+      const theirs = { ...(convert ? convertStateUnit(state({ active: null }), 'lb') : relabelStateUnit(state({ active: null }), 'lb')), unitSet: { at: 500, convert }, _ts: 500 }
+      for (const m of [mergeStates(mine, theirs), mergeStates(theirs, mine)]) {
+        expect(m.routines.map(r => r.id).sort()).toEqual(['mine', 'r'])
+        for (const c of [...m.routines.map(r => r.ex[0]), m.workouts[0].entries[0].target]) expect([c.warmupRows[0].u, exactWarmupWeight(c.warmupRows[0], 'lb'), c.warmupRows[1]]).toEqual([u, w, rows[1]])
+      }
+    }
   })
   it('is a no-op for the unit already in use', () => {
     expect(convertStateUnit(S, 'kg')).toBe(S)

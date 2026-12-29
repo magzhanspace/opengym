@@ -168,10 +168,23 @@ export function basesInUnit(S) {
   return { ...S, ...(moved ? { workouts } : {}), ...(active ? { active } : {}) }
 }
 
-/** A new state object with `unit` set to `to` and every number kept: they were in it all along. */
+/**
+ * A new state object with `unit` set to `to` and every number kept: they were in it all along. So was
+ * an exact warm-up row that names the unit the profile had; one given in the other unit stays in it.
+ */
 export function relabelStateUnit(S, to) {
+  const from = S.unit === 'lb' ? 'lb' : 'kg'
+  if (from === to) return S
+  const named = cfg => (Array.isArray(cfg?.warmupRows)
+    ? { ...cfg, warmupRows: cfg.warmupRows.map(r => (r?.w != null && r.u === from ? { ...r, u: to } : r)) } : cfg)
+  const session = s => (Array.isArray(s?.entries)
+    ? { ...s, entries: s.entries.map(e => (e?.target || e?.planned ? { ...e, ...(e.target ? { target: named(e.target) } : {}), ...(e.planned ? { planned: named(e.planned) } : {}) } : e)) } : s)
   const { workouts, active } = basesInUnit({ ...basesInUnit(S), unit: to, unitSet: { convert: false } })
-  return { ...S, unit: to, ...(workouts ? { workouts } : {}), ...(active ? { active } : {}) }
+  return {
+    ...S, unit: to,
+    ...(Array.isArray(S.routines) ? { routines: S.routines.map(r => (Array.isArray(r?.ex) ? { ...r, ex: r.ex.map(named) } : r)) } : {}),
+    ...(workouts ? { workouts: Array.isArray(workouts) ? workouts.map(session) : workouts } : {}), ...(active ? { active: session(active) } : {}),
+  }
 }
 
 /** A new state object with every weight expressed in `to`, and `unit` set to it. */
