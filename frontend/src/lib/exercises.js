@@ -2,7 +2,8 @@ import { EXDB, EXALIAS, REDRAWN } from './exercises-data.js'
 import MUSCLE_MAP from './exercise-muscle-map.json' with { type: 'json' }
 import V13_IDS from './catalogue-v13-ids.json' with { type: 'json' }
 import { t, getVersion, exerciseNameSearchText, bindOwnExercise } from './i18n-core.js'
-import { exerciseAliases, aliasSnapshot } from './exercise-aliases.js'
+import { exerciseAliases, aliasSourceOf } from './exercise-aliases.js'
+import { stemRu, russianWords, FILLER, PHRASES, APART } from './search-words-ru.js'
 
 export { EXDB }
 
@@ -158,56 +159,6 @@ export const allExercises = st => {
   if (!m || typeof m !== 'object') return all
   const away = new Set(Object.keys(m).filter(k => m[k] && m[k].into))
   return away.size ? all.filter(e => !away.has(e.id)) : all
-}
-
-function searchableText(value) {
-  if (Array.isArray(value)) return value.map(searchableText).join(' ')
-  if (value == null) return ''
-  try { return String(value) } catch { return '' }
-}
-
-/** Case-insensitive search over built-in and legacy custom exercise metadata. */
-function isSubsequence(needle, hay) {
-  let i = 0
-  for (const ch of hay) {
-    if (ch === needle[i]) i++
-    if (i === needle.length) return true
-  }
-  return false
-}
-
-// Fuzzy match score for one exercise against a query. Best hits: exact field match, then
-// field prefix, then word-boundary starts, then substrings (closer to the start scores
-// better), and finally typo-tolerant ordered subsequences. Fields are weighted - the name
-// dominates, target/equipment matter, muscles and description are supporting evidence.
-// 0 means no match, so a filter can test `> 0` while the picker ranks results by score.
-export function searchScore(exercise, query) {
-  const needle = searchableText(query).toLowerCase().trim()
-  if (!needle) return 1
-  const ex = exercise && typeof exercise === 'object' ? exercise : {}
-  const source = { ...ex, aliases: exerciseAliases(ex) }
-  const fields = [['n', 100], ['aliases', 100], ['tg', 40], ['eq', 40], ['sm', 30], ['muscleGroups', 30], ['primaries', 30], ['secondaries', 30], ['desc', 10], ['cues', 10]]
-  // Token-level matching: every query word must match somewhere (any order), so
-  // "press bench" finds "Bench Press". The score sums each token's best hit.
-  const tokens = needle.split(/[^a-z0-9]+/).filter(Boolean)
-  if (!tokens.length) return 0
-  let total = 0
-  for (const token of tokens) {
-    let best = 0
-    for (const [field, weight] of fields) {
-      const hay = searchableText(source[field]).toLowerCase()
-      if (!hay) continue
-      if (hay === token) best = Math.max(best, weight * 4)
-      else if (hay.startsWith(token)) best = Math.max(best, weight * 3)
-      const idx = hay.indexOf(token)
-      if (idx > 0) best = Math.max(best, weight * 2 - Math.min(idx, 20) * 0.5)
-      if (hay.split(/[^a-z0-9]+/).some(w => w.startsWith(token))) best = Math.max(best, weight * 2.5)
-      if (isSubsequence(token, hay)) best = Math.max(best, weight + Math.max(0, 10 - (hay.length - token.length)))
-    }
-    if (!best) return 0 // every token must match
-    total += best
-  }
-  return total
 }
 
 // Media normally sits next to the app (img/ and gif/, mounted into the web container).
@@ -366,44 +317,75 @@ export const normalizeStr = s => (s || '')
   .replace(/[\u0300-\u036f]/g, '')
   .toLowerCase()
 
-// Multi-token, accent-insensitive and multilingual exercise search.
-// Matches when all whitespace-separated words in the query appear anywhere in the exercise's
-// name, equipment, target muscle, body part (both in English and translated to active language),
-// secondary muscles or description.
+// The exercise search, one for the app's pickers and for the MCP server's search_exercises.
 //
-// The haystack is built once per exercise and cached: NFD-normalising ~1300 catalogue entries
-// on every keystroke costs ~8ms on a desktop and several times that on a phone. The cache key
-// is the i18n version (bumped by every setLang), so switching language rebuilds the translated
-// terms. Custom exercises are re-cached automatically — the store clones state on update, so an
-// edited exercise arrives as a new object the WeakMap has never seen.
+// Every word of the query is looked for in the exercise's names (English, the reader's language, the
+// user's own names for it), then in its equipment, target muscle, body part, secondary muscles and
+// description. Accents, case and ё / е do not matter, nor do Russian case endings; gym shorthand
+// (SYNONYMS), Russian gym words (search-words-ru.js) and a few typos are understood.
 //
-// Each entry keeps the full corpus for substring matching and, separately, the words of the
-// name (English and localized) that the typo tolerance below is allowed to compare against.
+// What is searched is built once per exercise and cached: NFD-normalising the whole catalogue on
+// every keystroke is slow on a phone. The key is the i18n version (bumped by every setLang) and the
+// exercise's own other names. Custom exercises are re-cached automatically: the store clones state
+// on update, so an edited exercise arrives as a new object the WeakMap has never seen.
 const corpusCache = new WeakMap()
-// Every distinct word of every name the search has seen (a few thousand for the whole catalogue).
-const VOCAB = new Set()
+
+// Names in one more language, { exId: name }, searched whatever language is on. The app loads the
+// pack of its own language; the MCP server speaks English and is asked in Russian too.
+let searchNames = null
+export const registerSearchNames = pack => { searchNames = pack && typeof pack === 'object' ? pack : null }
+
+// Every distinct word of every name the search has seen (a few thousand for the whole catalogue) by
+// number: 5,600 exercises share them, so a query compares each word once, however many names it is in.
+const wordIds = new Map(), wordList = []
+function idOfWord(w) {
+  let id = wordIds.get(w)
+  if (id === undefined) { id = wordList.length; wordIds.set(w, id); wordList.push(w) }
+  return id
+}
+
+const wordsOf = text => text.split(/[\s\-‐-―()/,]+/).filter(Boolean)
+const plainOf = title => title.split(' (')[0].replace(/[-‐-―]/g, ' ')
+
+// A muscle, body part or equipment word in English and in the reader's language: a hundred or so of
+// them for the whole catalogue, so each is worked out once per language.
+const fields = new Map()
+let fieldsFor = -1
+function field(word) {
+  if (!word) return ''
+  if (fieldsFor !== getVersion()) { fields.clear(); fieldsFor = getVersion() }
+  let out = fields.get(word)
+  if (out === undefined) fields.set(word, out = ' ' + normalizeStr(word + ' ' + t(word)))
+  return out
+}
 
 function corpusOf(e) {
-  const v = getVersion()
+  const v = getVersion(), al = aliasSourceOf(e)
   const hit = corpusCache.get(e)
-  if (hit && hit.v === v && hit.aliases === aliasSnapshot()) return hit
+  if (hit && hit.v === v && hit.names === searchNames && hit.al === al) return hit
   const sm = Array.isArray(e?.sm) ? e.sm : []
-  const name = normalizeStr(exerciseNameSearchText(e))
-  const s = normalizeStr([
-    name, ...exerciseAliases(e),
-    e?.tg || '', t(e?.tg || ''),
-    e?.eq || '', t(e?.eq || ''),
-    e?.bp || '', t(e?.bp || ''),
-    ...sm, ...sm.map(m => t(m)),
-    e?.desc || ''
-  ].join(' '))
-  // The name run together, so "benchpress" or "bench-press" finds "bench press" the way "pullup"
-  // already found the names that spell it that way (QA 1.3.9). Name only: joined across fields,
-  // a body part and an equipment word would start matching as one.
-  // The joined form only counts from the start of a name word, or "thigh" would find "sumo
-  // deadlift high pull" through "deadlifthighpull".
-  const entry = { v, s, name, aliases: aliasSnapshot(), ...joinedOf(name), nameWords: name.split(/[\s\-‐-―()/,]+/).filter(Boolean) }
-  for (const w of entry.nameWords) VOCAB.add(w)
+  const own = e?.n || '', shown = exerciseNameSearchText(e)
+  // The catalogue's titles apart: "жим ногами" is the whole of one, not a part of both run together.
+  const titles = [...new Set([shown === own ? '' : shown.slice(0, shown.length - own.length - 1), searchNames?.[e?.id] || '', own])].filter(Boolean).map(normalizeStr)
+  const aliases = exerciseAliases(e).map(normalizeStr)
+  const name = [...titles, ...aliases].join(' ')
+  const words = wordsOf(name)
+  const desc = e?.desc ? ' ' + normalizeStr(e.desc) : ''
+  const entry = {
+    v, names: searchNames, al, name, titles, aliases, pad: ' ' + words.join(' ') + ' ',
+    // Starts with a space, so a whole word can be looked for as " row" and not found in "narrow".
+    s: ' ' + name + field(e?.tg) + field(e?.eq) + field(e?.bp) + sm.map(field).join('') + desc,
+    words: Uint32Array.from(new Set(words), idOfWord), ru: /[а-я]/.test(name),
+    // How many words its shortest title has.
+    len: titles.length > 1 ? Math.min(...titles.map(x => wordsOf(x).length)) : words.length - aliases.reduce((n, x) => n + wordsOf(x).length, 0),
+    // The name run together, so "benchpress" or "bench-press" finds "bench press" the way "pullup"
+    // already found the names that spell it that way (QA 1.3.9). Name only: joined across fields,
+    // a body part and an equipment word would start matching as one.
+    // The joined form only counts from the start of a name word, or "thigh" would find "sumo
+    // deadlift high pull" through "deadlifthighpull".
+    ...joinedOf(name),
+    scores: null, scoredFor: null, body: null,
+  }
   corpusCache.set(e, entry)
   return entry
 }
@@ -440,25 +422,12 @@ const typosFor = word => (word.length < 4 ? 0 : word.length < 7 ? 1 : 2)
 // equipment words are shared by a whole slice of the catalogue, so one accidental neighbour
 // ("wrist" ~ "waist", "power" ~ "lower arms", "drucken" ~ "rucken") would list hundreds of
 // unrelated exercises ahead of the real hits (QA C26).
-function nearWordUncached(a, b) {
+function nearWord(a, b) {
   const max = typosFor(a)
   if (!max) return false
   if (editDistance(a, b, max) <= max) return true
   return a.length >= 5 && b.length > a.length && editDistance(a, b.slice(0, a.length), max) <= max
 }
-
-// One search compares the same few query words against the same few thousand distinct name
-// words over and over (5,600 exercises share most of their words). Each pair is worked out once
-// per search: without this a three-word query took over half a second on a desktop.
-let nearCache = new Map()
-const resetNearCache = () => { if (nearCache.size) nearCache = new Map() }
-function cached(kind, a, b, fn) {
-  const key = kind + a + '\u0000' + b
-  let v = nearCache.get(key)
-  if (v === undefined) { v = fn(); nearCache.set(key, v) }
-  return v
-}
-const nearWord = (a, b) => cached('n', a, b, () => nearWordUncached(a, b))
 
 // Gym shorthand and spellings people type, each read as the words the catalogue uses. A query
 // token matches when it or any of its expansions does; the expansions are phrases (all words).
@@ -474,31 +443,26 @@ const SYNONYMS = {
   hammy: ['hamstring'], hammies: ['hamstring'], quad: ['quads', 'quadriceps'], tricep: ['triceps'], bicep: ['biceps'],
   delt: ['delts', 'shoulder'], lat: ['lats', 'latissimus', 'pulldown'], trap: ['traps', 'shrug'],
   glute: ['glutes', 'gluteus'], calf: ['calf', 'calves'], hip: ['hip'], rope: ['rope'], trx: ['suspension'],
+  underhand: ['underhand', 'supinated'], overhand: ['overhand', 'pronated'], seatedrow: ['seated row', 'low row'],
   ring: ['ring', 'suspension'], rings: ['ring', 'suspension'], kettle: ['kettlebell'], dumbel: ['dumbbell'],
 }
 
-// The forms a token may take: as typed, the shorthand it stands for, and the singular of a plural
-// ("curls" finds "curl", "raises" finds "raise", "presses" finds "press").
-const formsCache = new Map()
+// The forms a word of the query may take: as typed, the shorthand it stands for, the singular of a
+// plural ("curls" finds "curl", "raises" finds "raise", "presses" finds "press") and, for a Russian
+// word long enough to be told apart inside another, its stem.
 function formsOf(tok) {
-  const hit = formsCache.get(tok)
-  if (hit) return hit
-  const forms = formsOfUncached(tok)
-  if (formsCache.size > 500) formsCache.clear()
-  formsCache.set(tok, forms)
-  return forms
-}
-function formsOfUncached(tok) {
   const out = [tok]
   for (const s of SYNONYMS[tok] || []) out.push(s)
   if (tok.length >= 4 && tok.endsWith('es') && !tok.endsWith('ses')) out.push(tok.slice(0, -2), tok.slice(0, -1))
   else if (tok.length >= 4 && tok.endsWith('ses')) out.push(tok.slice(0, -2))
   // Three letters is enough for "ups" ("pull ups" is "pull-up"); "abs" is a word of its own.
   else if (tok.length >= 3 && tok.endsWith('s') && !tok.endsWith('ss') && tok !== 'abs') out.push(tok.slice(0, -1))
+  const stem = stemRu(tok)
+  if (stem.length >= 5) out.push(stem)
   return [...new Set(out)]
 }
 
-const queryTokens = query => normalizeStr(query || '').split(/\s+/).filter(Boolean)
+const queryWords = query => normalizeStr(query).split(/[\s,;:"«»()]+/).filter(Boolean)
 const SEPARATOR = /[\s\-‐-―]/
 const WORD_CHAR = /[\p{L}\p{N}]/u
 const joinWords = str => str.replace(/[\s\-‐-―]+/g, '')
@@ -515,97 +479,158 @@ function joinedOf(name) {
   return { joined, starts }
 }
 
-function joinedHit(entry, tok) {
-  const needle = joinWords(tok)
+// The query taken apart: its words as typed (`typed`) and what to look for (`terms`), without the
+// words that say nothing ("with", "на") and with phrases that are one thing read as one.
+// Kept for the query in hand, with what each word of a name is worth to each term.
+let lastQuery = null
+function readQuery(query) {
+  if (lastQuery && lastQuery.query === query) return lastQuery
+  const typed = queryWords(query)
+  const said = new Map()
+  let text = typed.join(' ')
+  for (const [re, as] of PHRASES) {
+    text = text.replace(re, (m, before) => { said.set(as, [said.get(as), m.trim()].filter(Boolean).join(', ')); return before + as })
+  }
+  // "кошка-корова" is two words; "pull-up" is left as it is, the names spell it that way.
+  let toks = [...new Set(text.split(/\s+/).flatMap(w => (/^[а-я]+(-[а-я]+)+$/.test(w) ? w.split('-') : [w])).filter(Boolean))]
+  const telling = toks.filter(w => !FILLER.has(w))
+  if (telling.length) toks = telling
+  const terms = toks.map(tok => {
+    const { stem, always, moves } = russianWords(tok)
+    const all = formsOf(tok).map(form => ({
+      form,
+      // A singular or a spelling variant counts a little less than what was typed; the meaning of
+      // a short abbreviation ("rdl", "ohp", "db") is exactly what was meant and counts in full.
+      less: form === tok || (tok.length <= 4 && SYNONYMS[tok]?.includes(form)) ? 0 : 5,
+      joined: form.length >= 4 ? joinWords(form) : '',
+    }))
+    return {
+      tok, said: said.get(tok) || tok, stem, all,
+      words: all.filter(f => !/[\s-]/.test(f.form)), phrases: all.filter(f => f.form.includes(' ')), hyphened: all.filter(f => !f.form.includes(' ') && f.form.includes('-')),
+      apart: APART[tok] || [], always, moves, ru: [], en: [], far: [],
+    }
+  })
+  return (lastQuery = { query, typed, terms })
+}
+
+// What one word of a name is worth to a term: the word itself 100, the start of it 80, inside it
+// 60, a typo away -40. Below zero because a typo only counts when nothing matches as typed.
+function wordScore(term, id, ru) {
+  const memo = ru ? term.ru : term.en
+  return memo[id] ?? (memo[id] = compareWord(term, wordList[id], ru))
+}
+function compareWord(term, w, ru) {
+  let best = 0
+  for (const { form, less } of term.words) {
+    if (w === form) best = Math.max(best, 100 - less)
+    else if (w.startsWith(form)) best = Math.max(best, 80 - less)
+    else if (w.includes(form)) best = Math.max(best, 60 - less)
+  }
+  if (best < 95) {
+    if (term.stem && stemRu(w) === term.stem) best = 95
+    // English for a Russian word. The plain movements only where the name is not in Russian.
+    else for (const word of ru ? term.always : [...term.always, ...term.moves]) {
+      if (w === word) best = 95
+      else if (w.startsWith(word)) best = Math.max(best, 75)
+    }
+  }
+  if (!best) for (const { form, less } of term.words) if (nearWord(form, w)) best = Math.min(best, less - 40)
+  return best
+}
+
+// How well one term sits in an exercise: a whole word of the name beats the start of one, which
+// beats anywhere in the name, the name run together, a typo in the name (below zero, see
+// wordScore), and last of all another field (target, equipment, body part, muscles) at 20. Zero
+// when it is not there at all.
+//
+// Only the names' own words are ever compared with typos. Body part, target and equipment words
+// are shared by a whole slice of the catalogue, so one accidental neighbour ("wrist" ~ "waist",
+// "power" ~ "lower arms", "drucken" ~ "rucken") would list hundreds of unrelated exercises ahead
+// of the real hits (QA C26).
+function termScore(entry, term) {
+  let best = 0, near = 0
+  for (const id of entry.words) {
+    const v = wordScore(term, id, entry.ru)
+    if (v > best) best = v
+    else if (v < near) near = v
+  }
+  if (best < 100) {
+    for (const { form, less } of term.phrases) if (best < 100 - less && entry.name.includes(form)) best = 100 - less
+    for (const parts of term.apart) if (parts.every(w => entry.pad.includes(' ' + w))) best = 100
+    if (best < 95) for (const list of entry.ru ? [term.always] : [term.always, term.moves]) for (const w of list) if (w.includes(' ') && entry.pad.includes(' ' + w)) best = 95
+  }
+  if (best < 60) for (const { form, less } of term.hyphened) if (entry.name.includes(form)) best = Math.max(best, 60 - less)
+  if (best < 55) for (const { joined, less } of term.all) if (joined && joinedHit(entry, joined)) best = Math.max(best, 55 - less)
+  if (best) return best
+  // In another field; with a typo in the name as well, the name is what it is worth.
+  let field = 0
+  for (const { form, less } of term.all) if (entry.s.includes(form)) field = Math.max(field, 20 - less)
+  if (!field && term.always.some(w => entry.s.includes(' ' + w))) field = 15
+  return field && near ? -near : field || near
+}
+
+function joinedHit(entry, needle) {
   for (let at = entry.joined.indexOf(needle); at !== -1; at = entry.joined.indexOf(needle, at + 1)) {
     if (entry.starts.has(at)) return true
   }
   return false
 }
 
-// A token appears in the corpus as typed, or in the name with its spaces and hyphens left out,
-// starting at a word.
-const literalHit = (entry, tok) => entry.s.includes(tok) || (tok.length >= 4 && joinedHit(entry, tok))
-const hits = (entry, tok) => formsOf(tok).some(form => literalHit(entry, form))
-
-// Every token has to appear in the corpus; a token listed in `fuzzy` may instead be one edit
-// away from a name word.
-const matchTokens = (e, tokens, fuzzy) => {
+// The score of term `i` in one exercise, worked out when first asked for and kept until the query
+// changes: an exercise without the first word is not looked at for the second, and the similar
+// list, asked for right after the exact one, starts from what that found.
+function scoreAt(e, q, i) {
   const entry = corpusOf(e)
-  return tokens.every(tok => hits(entry, tok) || (fuzzy.has(tok) && formsOf(tok).some(f => entry.nameWords.some(word => nearWord(f, word)))))
+  if (entry.scoredFor !== q) { entry.scores = []; entry.scoredFor = q }
+  return entry.scores[i] ?? (entry.scores[i] = termScore(entry, q.terms[i]))
 }
+const scoresOf = (e, q) => q.terms.map((_, i) => scoreAt(e, q, i))
 
 // Single-exercise check, used where the list is filtered one option at a time (the exercise
-// progress picker). Every token may fall back to the typo tolerance; lists go through
-// searchExercises below, which knows whether a token needs it at all.
+// progress picker). Every word may be a typo away; lists go through searchExercises below, which
+// knows whether a word needs that at all.
 export function matchExercise(e, query) {
-  const tokens = queryTokens(query)
-  if (!tokens.length) return true
+  const q = readQuery(query)
+  if (!q.terms.length) return true
   if (!e || typeof e !== 'object') return false
-  return matchTokens(e, tokens, new Set(tokens))
+  return q.terms.every((_, i) => scoreAt(e, q, i) !== 0)
 }
 
-// Search a list, exact hits first: a token that appears literally in at least one exercise is
-// taken at its word for the whole list, and only a token with no exact hit anywhere ("bnech",
-// "dumbell", "wirst") is allowed the typo tolerance. Otherwise a correctly spelled query such
-// as "squat" or "clean" would also drag in "squad" and "lean", and since the callers keep
-// catalogue order those strays would land ahead of the real matches (QA C26).
-export function searchExercises(list, query) {
-  const tokens = queryTokens(query)
-  if (!tokens.length) return list
-  resetNearCache()
-  const fuzzy = new Set(tokens.filter(tok => !list.some(e => hits(corpusOf(e), tok))))
-  return rankByRelevance(list.filter(e => matchTokens(e, tokens, fuzzy)), tokens)
+// Search a list, best match first. A word that appears literally in at least one exercise is taken
+// at its word for the whole list, and only one with no exact hit anywhere ("bnech", "dumbell",
+// "wirst") is allowed the typo tolerance. Otherwise a correctly spelled query such as "squat" or
+// "clean" would also drag in "squad" and "lean" (QA C26).
+//
+// `yours` (favourites.js yoursRank): exercise -> 0 when it is nothing to the user, else its rank,
+// 1 first. Theirs then lead among the matches that are as good: having done something never puts
+// a weak match above a better one.
+export function searchExercises(list, query, yours) {
+  const q = readQuery(query)
+  if (!q.terms.length) return list
+  const literal = q.terms.map((_, i) => list.some(e => scoreAt(e, q, i) > 0))
+  const found = list.filter(e => q.terms.every((_, i) => { const v = scoreAt(e, q, i); return v > 0 || (v < 0 && !literal[i]) }))
+  return yoursAmongEquals(rankByRelevance(found, q), yours)
 }
 
-// Per search, for each form of each query word: the vocabulary words it starts, the ones within
-// the allowed typos, and the ones one typo further (for the similar list). Worked out once over
-// the vocabulary, so scoring an exercise is a handful of set lookups instead of string distance
-// against each of its words: 5,600 exercises took a quarter of a second the other way.
-function queryContext(tokens) {
-  const ctx = new Map()
-  for (const tok of tokens) {
-    for (const form of formsOf(tok)) {
-      if (ctx.has(form) || form.includes(' ')) continue
-      // One typo more than the exact search allows, but only for words of six letters and up:
-      // "pull" is two letters from "curl", and that is a different exercise, not a typo.
-      const extraMax = tok.length >= 6 ? typosFor(tok) + 1 : typosFor(tok)
-      const prefix = new Set(), near = new Set(), extra = new Set()
-      for (const w of VOCAB) {
-        if (w.startsWith(form)) prefix.add(w)
-        if (nearWordUncached(form, w)) near.add(w)
-        else if (tok.length >= 4 && editDistance(form, w, extraMax) <= extraMax) extra.add(w)
-      }
-      ctx.set(form, { prefix, near, extra })
-    }
+// How close a match is, apart from what is only likely (common kit, a shorter name): for each term
+// 3 for a word of the name, 2 for a part of one or a typo, 1 for another field.
+const closeness = scores => scores.reduce((sum, v) => sum + (v >= 70 ? 3 : v > 20 || v < 0 ? 2 : v > 0 ? 1 : 0), 0)
+
+// `scored` in the search's order, { e, score, close }: each of the user's own moves up in front of
+// the first match that is no closer than it. Nobody else's order changes.
+function yoursAmongEquals(scored, yours) {
+  const mine = yours ? scored.filter(x => (x.rank = yours(x.e))) : []
+  if (!mine.length) return scored.map(x => x.e)
+  mine.sort((a, b) => b.close - a.close || a.rank - b.rank || b.score - a.score)
+  const out = []
+  let m = 0
+  for (const x of scored) {
+    if (x.rank) continue
+    while (m < mine.length && (mine[m].close >= x.close || mine[m].score >= x.score)) out.push(mine[m++].e)
+    out.push(x.e)
   }
-  return ctx
-}
-
-// How well one query token sits in an exercise: a whole word of the name beats the start of one,
-// which beats anywhere in the name, the name run together, a typo in the name, and last of all
-// another field (target, equipment, body part, muscles). Zero when it is not there at all.
-function tokenScore(entry, tok, ctx) {
-  let best = 0
-  for (const form of formsOf(tok)) {
-    const c = ctx && ctx.get(form)
-    // A singular or a spelling variant counts a little less than what was typed; the meaning of
-    // a short abbreviation ("rdl", "ohp", "db") is exactly what was meant and counts in full.
-    const exact = form === tok || (tok.length <= 4 && SYNONYMS[tok]?.includes(form)) ? 0 : 5
-    const words = form.split(' ')
-    if (words.length > 1) {
-      if (entry.name.includes(form)) best = Math.max(best, 100 - exact)
-      else if (entry.s.includes(form)) best = Math.max(best, 20 - exact)
-      continue
-    }
-    if (entry.nameWords.includes(form)) best = Math.max(best, 100 - exact)
-    else if (c ? entry.nameWords.some(w => c.prefix.has(w)) : entry.nameWords.some(w => w.startsWith(form))) best = Math.max(best, 80 - exact)
-    else if (entry.name.includes(form)) best = Math.max(best, 60 - exact)
-    else if (form.length >= 4 && joinedHit(entry, form)) best = Math.max(best, 55 - exact)
-    else if (c ? entry.nameWords.some(w => c.near.has(w)) : entry.nameWords.some(w => nearWord(form, w))) best = Math.max(best, 40 - exact)
-    else if (entry.s.includes(form)) best = Math.max(best, 20 - exact)
-  }
-  return best
+  while (m < mine.length) out.push(mine[m++].e)
+  return out
 }
 
 // Among equally good matches, the one people most likely mean: the familiar core of the
@@ -620,7 +645,11 @@ const EVERYDAY = { '0739': 6 }
 // A bare word that means one exercise in every gym, though no catalogue name is just that word:
 // "plank" is the front plank, not the jack plank (Discord, 2026-11-04). It counts as typing the
 // whole name, so the everyday one leads and the variations follow.
-const MEANT = { plank: '0463', crunch: '0274', row: '0027' }
+const MEANT = {
+  plank: '0463', crunch: '0274', row: '0027',
+  планка: '0463', скручивание: '0274', скручивания: '0274', присед: '0043', приседание: '0043', приседания: '0043',
+  становая: '0032', 'становая тяга': '0032', подтягивание: '0652', подтягивания: '0652', отжимание: '0662', отжимания: '0662',
+}
 const meantScore = (e, typedForms) => (typedForms.some(q => MEANT[q] === e.id) ? 50 : 0)
 const priorOf = e => (CLASSIC.has(e.id) ? 3 : 0) + (EQ_PRIOR[e.eq] || 0) + (CAT_PRIOR[e.cat] || 0) + (EVERYDAY[e.id] || 0)
 
@@ -644,83 +673,114 @@ const STRETCHY = new Set(['stretching', 'mobility', 'rehab', 'yoga', 'pilates'])
 export const everydayScore = e => (e ? (STAPLES.has(e.id) ? 6 : 0) + priorOf(e) : 0)
 export const isClassicEx = e => !!e && CLASSIC.has(e.id)
 // Body part and target muscle words of an exercise, in English and in the reader's language.
-const bodyWordsOf = e => new Set(normalizeStr([e?.bp || '', t(e?.bp || ''), e?.tg || '', t(e?.tg || '')].join(' ')).split(' ').filter(Boolean))
-
-// A name that is the query itself wins outright: as typed or in the singular 50, with the typos
-// the search allows for its length 40 ("sqat" is the exercise called "squat", not "dumbbell squat").
-function wholeNameScore(plain, typedForms) {
-  if (typedForms.includes(plain)) return 50
-  return typedForms.some(q => { const max = typosFor(q); return max && editDistance(q, plain, max) <= max }) ? 40 : 0
+// "Бицепс бедра" is the hamstrings, no answer to a search for "бицепс".
+const bodyWordsOf = e => {
+  const entry = corpusOf(e)
+  return (entry.body ||= new Set(normalizeStr([e?.bp || '', t(e?.bp || ''), e?.tg || '', t(e?.tg || '')].join(' ')).replace('бицепс бедра', 'бедро').split(' ').filter(Boolean)))
 }
+
+// A name that is the query itself wins outright: as typed or in the singular 50, in another
+// Russian case 45, with the typos the search allows for its length 40 ("sqat" is the exercise
+// called "squat", not "dumbbell squat").
+function wholeNameScore(entry, typedForms, typedStems) {
+  const plain = [...entry.titles, ...entry.aliases].map(plainOf)
+  if (typedForms.some(q => plain.includes(q))) return 50
+  if (typedStems && entry.ru && plain.some(p => stemsOf(p.split(' ')) === typedStems)) return 45
+  return typedForms.some(q => { const max = typosFor(q); return max && plain.some(p => editDistance(q, p, max) <= max) }) ? 40 : 0
+}
+const stemsOf = words => words.map(w => stemRu(w) || w).join(' ')
 
 // The matches in order of how well they match, shorter names first among equals (the plain
 // "barbell squat" before its six variations), and the list's own order after that: custom
-// exercises, which callers put first, stay first among equal matches.
-function rankByRelevance(found, tokens) {
-  const ctx = queryContext(tokens)
+// exercises, which callers put first, stay first among equal matches. → [{ e, score, close }]
+function rankByRelevance(found, q) {
+  const words = q.typed
   // The query as typed, and with each word in its singular: "pull ups" is the name "pull-up".
-  const typedForms = [...new Set([tokens, tokens.map(tok => formsOf(tok).find(f => f !== tok && !f.includes(' ')) || tok)]
+  const typedForms = [...new Set([words, words.map(tok => formsOf(tok).find(f => f !== tok && !f.includes(' ')) || tok)]
     .map(list => list.join(' ').replace(/[-‐-―]/g, ' ')))]
+  const typedStems = words.some(stemRu) ? stemsOf(words) : ''
   // A search that is only muscle or body-part words ranks by what the exercise trains and how
   // common it is, not by which names happen to contain the word: otherwise "chest" opens on
   // "above head chest stretch". A stretch only leads when the search asks for one.
-  const bodyTok = tok => formsOf(tok).some(f => found.some(e => bodyWordsOf(e).has(f)))
-  const bodyMode = tokens.length > 0 && tokens.every(bodyTok)
-  const wantsStretch = tokens.some(tok => /^(stretch|mobil|yoga|dehn|étir|estir|allung)/.test(tok))
+  const named = (term, body) => term.all.some(f => body.has(f.form)) || term.always.some(w => body.has(w))
+  const bodyMode = q.terms.every(term => found.some(e => named(term, bodyWordsOf(e))))
+  const wantsStretch = q.terms.some(({ tok }) => /^(stretch|mobil|yoga|dehn|étir|estir|allung|растяж|мобил|иог)/.test(tok))
   const scored = found.map((e, i) => {
-    const entry = corpusOf(e)
+    const entry = corpusOf(e), scores = scoresOf(e, q)
+    const sum = scores.reduce((n, v) => n + Math.abs(v), 0)
     if (bodyMode) {
-      const bw = bodyWordsOf(e)
-      const trains = tokens.every(tok => formsOf(tok).some(f => bw.has(f)))
-      const named = Math.min(60, tokens.reduce((sum, tok) => sum + tokenScore(entry, tok, ctx), 0))
-      const score = (trains ? 70 : named) + (STAPLES.has(e.id) ? 30 : 0) + priorOf(e)
-        + (STRETCHY.has(e.cat) && !wantsStretch ? -25 : 0)
-      return { e, i, score, len: entry.nameWords.length }
+      const body = bodyWordsOf(e)
+      const trains = q.terms.every(term => named(term, body)), aside = STRETCHY.has(e.cat) && !wantsStretch
+      const score = (trains ? 70 : Math.min(60, sum)) + (STAPLES.has(e.id) ? 30 : 0) + priorOf(e) + (aside ? -25 : 0)
+      return { e, i, score, len: entry.len, close: (trains ? 2 : 0) - (aside ? 1 : 0) }
     }
     // The name exactly as typed wins outright ("burpee" before "dumbbell burpee"), and every
     // word the name has beyond the query costs a little, more than the equipment preference.
-    const plain = entry.name.split(' (')[0].replace(/[-‐-―]/g, ' ')
-    const whole = Math.max(wholeNameScore(plain, typedForms), meantScore(e, typedForms))
-    const extra = Math.max(0, entry.nameWords.length - tokens.length) * 3
-    return { e, i, score: tokens.reduce((sum, tok) => sum + tokenScore(entry, tok, ctx), 0) + priorOf(e) + whole - extra, len: entry.nameWords.length }
+    const whole = wholeNameScore(entry, typedForms, typedStems)
+    const extra = Math.max(0, entry.len - words.length) * 3
+    return { e, i, score: sum + priorOf(e) + Math.max(whole, meantScore(e, typedForms)) - extra, len: entry.len, close: closeness(scores) + (whole >= 45 ? 1 : 0) }
   })
-  scored.sort((a, b) => b.score - a.score || a.len - b.len || a.i - b.i)
-  return scored.map(x => x.e)
+  return scored.sort((a, b) => b.score - a.score || a.len - b.len || a.i - b.i)
+}
+
+// One typo more than the exact search allows, name words only and only for words of six letters
+// and up: "pull" is two letters from "curl", and that is a different exercise, not a typo.
+function farWord(term, id) {
+  if (term.far[id] === undefined) {
+    const max = term.tok.length >= 6 ? typosFor(term.tok) + 1 : typosFor(term.tok)
+    term.far[id] = term.tok.length >= 4 && term.words.some(f => editDistance(f.form, wordList[id], max) <= max)
+  }
+  return term.far[id]
 }
 
 // Exercises that come close to a query without matching all of it: most of the words found, or
 // the words found with more typos than the exact search allows, or the name of something
 // similar. For the "Similar exercises" section under the results, so a search almost never ends
 // on "No match". `exclude` holds what the exact search already listed. Best first, at most `limit`.
-export function similarExercises(list, query, exclude = [], limit = 30) {
-  const tokens = queryTokens(query)
-  if (!tokens.length) return []
-  resetNearCache()
+// `yours` as in searchExercises. matchGaps says what an exercise here lacks.
+export function similarExercises(list, query, exclude = [], limit = 30, yours) {
+  const q = readQuery(query), n = q.terms.length
+  if (!n) return []
   const skip = new Set(exclude)
   // What the exact hits train most: "similar" leans towards the same muscle, so a curl search
   // offers other biceps work rather than anything else that happens to say "dumbbell".
   const tgCount = {}
   for (const e of exclude.slice(0, 8)) if (e?.tg) tgCount[e.tg] = (tgCount[e.tg] || 0) + 1
   const mainTg = Object.keys(tgCount).sort((a, b) => tgCount[b] - tgCount[a])[0]
-  for (const e of list) corpusOf(e)   // fills the vocabulary before it is searched
-  const ctx = queryContext(tokens)
-  const out = []
-  for (let i = 0; i < list.length; i++) {
-    const e = list[i]
-    if (skip.has(e)) continue
+  const all = []
+  list.forEach((e, i) => {
+    if (skip.has(e)) return
     const entry = corpusOf(e)
-    let score = 0, found = 0
-    for (const tok of tokens) {
-      let best = tokenScore(entry, tok, ctx)
-      // One more typo than the exact search allows, name words only.
-      if (!best && formsOf(tok).some(f => { const c = ctx.get(f); return c && entry.nameWords.some(w => c.extra.has(w)) })) best = 25
-      if (best) { found++; score += best }
-    }
-    // Half the words at least (one of one, one of two, two of three...), and for a one-word query
-    // a hit in the name, not just a shared body part.
-    if (found * 2 < tokens.length || !found || (tokens.length === 1 && score < 25)) continue
-    out.push({ e, i, score: score + found * 30 + priorOf(e) + (mainTg && e.tg === mainTg ? 40 : 0), len: entry.nameWords.length })
-  }
+    let score = 0, found = 0, word = false
+    const scores = scoresOf(e, q).map((v, k) => {
+      const got = v || (entry.words.some(id => farWord(q.terms[k], id)) ? 25 : 0)
+      if (got) { found++; score += Math.abs(got); if (got >= 75) word = true }
+      return got
+    })
+    if (!found) return
+    all.push({ e, i, found, word, score: score + found * 30 + priorOf(e) + (mainTg && e.tg === mainTg ? 40 : 0), len: entry.len, close: found * 10 + closeness(scores) })
+  })
+  // Half the words at least (one of one, one of two, two of three...), and for a one-word query
+  // a hit in the name, not just a shared body part. A longer query with nothing that good (and
+  // nothing exact) settles for one of its words as a whole word of a name.
+  let out = all.filter(x => x.found * 2 >= n && (n > 1 || x.score - x.found * 30 - priorOf(x.e) >= 25))
+  if (!out.length && !exclude.length) out = all.filter(x => x.word)
   out.sort((a, b) => b.score - a.score || a.len - b.len || a.i - b.i)
-  return out.slice(0, limit).map(x => x.e)
+  return yoursAmongEquals(out, yours).slice(0, limit)
+}
+
+/**
+ * Why an exercise is only close to `query`: { missing, typos }. `missing` are the words, as typed,
+ * that are nowhere in it; `typos` the ones it was taken for, [{ typed, name }].
+ */
+export function matchGaps(e, query) {
+  const q = readQuery(query), entry = corpusOf(e), scores = scoresOf(e, q)
+  const missing = [], typos = []
+  q.terms.forEach((term, i) => {
+    if (scores[i] > 0) return
+    const id = entry.words.find(w => (scores[i] < 0 ? wordScore(term, w, entry.ru) < 0 : farWord(term, w)))
+    if (id !== undefined) typos.push({ typed: term.said, name: wordList[id] })
+    else missing.push(term.said)
+  })
+  return { missing, typos }
 }

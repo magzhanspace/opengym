@@ -5,6 +5,8 @@
 // personal, so it stays out of shared plan bundles (lib/plan-share.js) on purpose. Profiles
 // written before the field existed simply have no list, hence every reader tolerates undefined.
 
+import { hasCompletedWork } from './workout-model.js'
+
 export const favIds = S => (Array.isArray(S?.favEx) ? S.favEx : [])
 
 export const isFav = (S, id) => favIds(S).includes(id)
@@ -28,23 +30,22 @@ export function sortFavouritesFirst(list, S) {
   return [...list.filter(e => set.has(e.id)), ...list.filter(e => !set.has(e.id))]
 }
 
-/**
- * A search's results the way a person scans them: favourites, then the exercises they have
- * already logged or planned (`usage`: id -> count, the picker's "Chosen"), then the rest. Each
- * group keeps the search's own order. Someone who imported years of history types "press" and
- * wants their press on top, not the best name match among 5,000.
- */
-export function sortYoursFirst(list, S, usage) {
-  const fav = new Set(favIds(S))
-  const group = e => (fav.has(e.id) ? 0 : usage?.[e.id] ? 1 : 2)
-  if (!fav.size && !list.some(e => usage?.[e.id])) return list
-  return [0, 1, 2].flatMap(g => list.filter(e => group(e) === g))
+/** When each exercise was last done: id -> 'YYYY-MM-DD', of the workouts with a finished set of it. */
+export function lastDoneOf(S) {
+  const last = {}
+  for (const w of S?.workouts || []) for (const e of w.entries || []) {
+    if (w.d && !(last[e.id] >= w.d) && (e.sets || []).some(hasCompletedWork)) last[e.id] = w.d
+  }
+  return last
 }
 
-/** How often each exercise sits in a routine or a logged workout: id -> count. */
-export function usageOf(S) {
-  const u = {}
-  for (const r of S?.routines || []) for (const e of r.ex || []) u[e.id] = (u[e.id] || 0) + 1
-  for (const w of S?.workouts || []) for (const e of w.entries || []) u[e.id] = (u[e.id] || 0) + 1
-  return u
+/**
+ * Whose an exercise is, for a search (exercises.js searchExercises `yours`): 1 done before, 2 a
+ * favourite, 3 in a routine, 0 nothing to the user. Someone who imported years of history types
+ * "press" and wants their press on top, not the best name match among 5,000.
+ */
+export function yoursRank(S, last = lastDoneOf(S)) {
+  const fav = new Set(favIds(S))
+  const planned = new Set((S?.routines || []).flatMap(r => (r.ex || []).map(e => e.id)))
+  return e => (Object.hasOwn(last, e.id) ? 1 : fav.has(e.id) ? 2 : planned.has(e.id) ? 3 : 0)
 }
