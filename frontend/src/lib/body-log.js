@@ -166,7 +166,8 @@ export function logMeasurements(S, { date, values = {}, units = {}, note } = {},
     if (set.has(field.key)) { problems.push({ code: 'twice', field: at, problem: `${field.label} is given twice` }); continue }
     if (v != null) {
       const unit = unitFor(field)
-      if (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || (v === 0 && !zeroIsReading(unit))) { problems.push({ code: 'value', field: at, problem: `${field.label} must be a number above 0; null clears it` }); continue }
+      // Values are kept to a tenth: one that rounds to 0 is refused like 0, it must not clear what is there.
+      if (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || (Math.round(v * 10) === 0 && !zeroIsReading(unit))) { problems.push({ code: 'value', field: at, problem: `${field.label} must be a number of 0.1 or more; null clears it` }); continue }
       if (unit === '%' && v > 100) { problems.push({ code: 'percent', field: at, problem: `${field.label} must be between 0 and 100%` }); continue }
     }
     set.set(field.key, field); typed[field.key] = v

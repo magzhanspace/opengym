@@ -222,6 +222,9 @@ export function setMeasurementValues(entry, values, fields, lengthUnit, unitFor 
     if (item) {
       item.value = stored
       if (field.unit) item.unit = field.unit
+    } else if (stored != null) {
+      // A field without a definition is known only from old check-ins: this one gets its row too.
+      entry.other = [...(entry.other || []), { id: field.key.slice(6), name: field.label, value: stored, ...withUnit(field) }]
     }
   }
   return null
