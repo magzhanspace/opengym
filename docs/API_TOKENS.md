@@ -18,13 +18,19 @@ Each category is **Off**, **See** or **Change directly**:
 | Plans & routines | routines, the weekly plan, the floating week (`queue`), rotations, programmes, date targets, your own exercises | Change directly |
 | Body weight | weigh-ins, goal weight, weekly rate | Change directly |
 | Body measurements | check-ins and your own fields | Change directly |
-| Notes | day notes, standing exercise notes | See |
+| Notes | day notes, standing exercise notes, notes per gym | See |
 | Workout in progress | the workout on the phone right now, not the document (see below) | Change directly |
 | Delete entries | taking a workout, routine, own exercise, weigh-in or check-in out of the profile | Allowed (or Off) |
 
 **Delete entries** adds to Change directly, it grants nothing alone. Without it a write that leaves
 such an entry out is `403` and nothing is saved. Removing a set, an exercise of a routine or a day
 from the plan is a change, not a deletion.
+
+**Notes on a workout go with the workout.** What you typed about a workout, an exercise in it or a
+set, also one pinned for next time, is part of it: a token that sees Workouts reads it in a finished
+workout, and one that sees Workout in progress in the current one, without Notes. The standing note
+of an exercise, the notes kept per gym and day notes are apart and need Notes. The same holds for the
+journal, for removed workouts it lists and for an undo.
 
 Settings such as units, the week start and progression defaults ride along with any token that
 sees anything (they are needed to read the rest the way the app does) and are never writable. The

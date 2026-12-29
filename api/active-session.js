@@ -52,8 +52,11 @@ const ACKS = new Set(['delivered', 'applied', 'partial', 'rejected', 'expired'])
 const DONE = new Set(['applied', 'partial', 'rejected', 'expired']);
 export const DEVICE_RE = /^[A-Za-z0-9_-]{8,64}$/;
 const ID_RE = /^[A-Za-z0-9._:|~-]{1,80}$/;
-// Never stored, whatever a client sends: pictures, recordings and keys have no use here.
-const PRIVATE_RE = /^media$|photo|video|avatar|voice|audio|clip|secret|token|password/i;
+// Never stored, whatever a client sends: pictures, recordings and keys have no use here, and the
+// notes that belong to an exercise, a gym or a day are the profile's, behind their own right.
+// What was typed about this workout (its `note`, an entry's or a set's, pinned or not) stays, as it
+// does in a finished one.
+const PRIVATE_RE = /^media$|^(ex|gym|day)Notes$|photo|video|avatar|voice|audio|clip|secret|token|password/i;
 
 const isMap = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const refuse = (status, code, error, extra = {}) => ({ status, body: { error, code, ...extra } });

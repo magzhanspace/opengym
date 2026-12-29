@@ -271,6 +271,39 @@ test('the workout in progress: what the phone applied is in the journal and undo
   assert.deepEqual((await h.call('GET', '/api/token/changes', plain)).body.changes, []);
 });
 
+test('notes: what was typed about a workout goes with it, the standing ones need their own right', async t => {
+  const typed = { note: 'said today', entries: [{ id: '1', note: 'go a notch narrower', notePin: true, sets: [{ w: 50, r: 5, note: 'felt heavy' }] }] };
+  const h = await startServer(t, { states: { u_one: {
+    ...STATE('mine'), workouts: [{ id: 'w1', d: '2026-12-01', name: 'A', ...typed }], exNotes: { 1: 'standing seat 4' }, gymNotes: { 'g|1': { text: 'standing rack 2', _ts: 1 } },
+  } } });
+  await h.call('PUT', '/api/live-session', one, { device: 'phone-0001', sessionId: 's1', session: { ...typed, exNotes: { 1: 'standing seat 4' } } });
+  const tok = {};
+  for (const [name, scopes] of Object.entries({ workouts: { workouts: 'view' }, session: { session: 'view' }, both: { session: 'view', notes: 'view' }, change: { workouts: 'apply', session: 'apply' } })) tok[name] = bearer(await h.token('u_one', scopes));
+  // A finished workout is the measure: its own notes, the pinned one too, and none of the standing.
+  const done = (await get(h, tok.workouts)).state;
+  assert.deepEqual([done.workouts[0].note, done.workouts[0].entries, done.exNotes, done.gymNotes], [typed.note, typed.entries, undefined, undefined]);
+  for (const name of ['session', 'both', 'change']) {
+    assert.deepEqual((await h.call('GET', '/api/token/live-session', tok[name])).body.session, typed, name);
+  }
+  const no = await h.call('POST', '/api/token/live-session/ops', tok.change, { ops: [{ op: 'finish' }], expectedRevision: 1 });
+  assert.deepEqual([no.status, no.body.session], [409, typed]);
+  assert.equal((await get(h, tok.session)).state.exNotes, undefined);
+  assert.equal((await get(h, tok.both)).state.exNotes[1], 'standing seat 4');
+
+  // The journal and an undo: the same line.
+  const S = h.read('state-u_one.json');
+  S.exNotes = { 1: 'standing seat 5' }; S.workouts = [];
+  await h.call('PUT', '/api/data', one, { state: S, baseRev: 3, stamped: true });
+  const log = async (name, who = tok[name]) => (await h.call('GET', '/api/token/changes?deleted=1', who)).body;
+  const plain = await log('workouts'), both = await log('both');
+  assert.deepEqual([plain.changes[0].items.map(i => i.key), plain.deleted[0].value.entries], [['workouts'], typed.entries]);
+  assert.deepEqual([both.changes[0].items.map(i => i.key), both.deleted], [['exNotes'], []]);
+  assert.deepEqual((await log('session')).changes, []);
+  const u = await h.call('POST', '/api/token/changes/undo', tok.change, { id: plain.changes[0].id });
+  assert.deepEqual([u.status, u.body.category], [403, 'notes']);
+  for (const x of [plain, both, u.body, await log('session')]) assert.ok(!JSON.stringify(x).includes('standing seat'));
+});
+
 test('a day of several routines is read, written and undone with a token; skips ride along', async t => {
   const h = await start(t);
   const tok = bearer(await h.token('u_one', { plans: 'apply' }));
