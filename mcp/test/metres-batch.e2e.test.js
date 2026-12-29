@@ -65,4 +65,20 @@ describe.skipIf(!HAVE_API)('metres in a batch and among substitutes', () => {
     expect(sled.exercise).toMatchObject({ mode: 'distance' })
     expect(sled.substitutes.filter(x => /sled/.test(x.name)).map(x => x.mode)).toEqual(expect.arrayContaining(['distance']))
   })
+  // The undo works the kept weight out of the workouts again (api/kept-weights.js), beside the day of weigh-ins.
+  test('a carry and a weigh-in taken back together: the kept weight is that of the lighter carry since', async () => {
+    const date = new Date().toISOString().slice(0, 10), log = (name, weight, metres) => ['log_workout', { name, date, exercises: [{ exercise: CARRY, sets: [{ metres, weight }] }] }]
+    const kept = () => srv.stored('u_batch').exWeights[CARRY]?.w, days = () => srv.stored('u_batch').bodyweight
+    const day = '2026-12-02', weigh = weight => ['log_bodyweight', { date: day, time: '08:00', weight }]
+    expect(await batch([weigh(80)])).toMatchObject({ saved: true })
+    const heavy = await batch([log('Heavy', 90, 20), weigh(82)])
+    expect(heavy, JSON.stringify(heavy)).toMatchObject({ saved: true })
+    expect(kept()).toBe(90)
+    expect(await batch([log('Light', 70, 60)])).toMatchObject({ saved: true })
+    expect(kept()).toBe(90)
+    expect(await ai('undo_last_change', { confirm: true, change_id: heavy.change_id })).toMatchObject({ saved: true })
+    expect(kept()).toBe(70)
+    expect(days().find(b => b.d === day)).toMatchObject({ w: 80, ins: [{ at: '08:00', w: 80 }] })
+    expect(srv.stored('u_batch').workouts.map(w => w.name)).not.toContain('Heavy')
+  })
 })
