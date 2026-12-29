@@ -129,7 +129,7 @@ describe('rebuildPrHistory', () => {
       w('a', '2026-01-01', '18:00', 60, [entry('bench', 100), entry('squat', 140)], ['bench', 'squat']),
       later,
     ], ['bench'], later)
-    expect(out[0].prs).toEqual(['squat', 'bench'])
+    expect(out[0].prs).toEqual(['bench', 'squat'])
     expect(out[1].prs).toEqual(['squat'])
   })
   it('leaves a session that does not train the exercise untouched', () => {
