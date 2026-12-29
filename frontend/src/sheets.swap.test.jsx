@@ -111,6 +111,36 @@ describe('a rest running through a swap', () => {
   })
 })
 
+// A set per side with one side done holds logged work: the swap asks first, as for any logged set.
+describe('swapping an exercise with one side of a set done', () => {
+  const half = { sides: { L: { w: 20, r: 8, done: true }, R: { w: 20, r: 6, done: false } }, w: 20, r: 14, done: false }
+  const install = more => {
+    const S = useStore.getState().S
+    useStore.setState({ S: { ...S, active: { ...S.active, entries: [{ ...entry(ids[0]), sets: [half], ...more }, { ...entry(ids[1]), ...more }] } } })
+  }
+
+  it('asks, and puts the replacement after it', () => {
+    install()
+    submitSwap(0, EXDB[2], { mode: 'reps', sets: 1, reps: 8, weight: 30 })
+    expect(useStore.getState().S.active.entries.map(e => e.id)).toEqual([ids[0], ids[1]])
+    const confirm = useUI.getState().sheets.at(-1)
+    act(() => confirm.render(confirm.close).props.onConfirm())
+    const { entries } = useStore.getState().S.active
+    expect(entries.map(e => e.id)).toEqual([ids[0], ids[2], ids[1]])
+    expect(entries[0].sets).toMatchObject([half])
+  })
+
+  it('asks for the place in a superset', () => {
+    install({ sg: 'pair' })
+    submitSwap(0, EXDB[2], { mode: 'reps', sets: 1, reps: 8, weight: 30 })
+    const keep = [...renderTop().querySelectorAll('button')].find(b => b.textContent === 'Keep replacement in this group')
+    act(() => keep.click())
+    const { entries } = useStore.getState().S.active
+    expect(entries.map(e => [e.id, e.sg])).toEqual([[ids[0], 'pair'], [ids[2], 'pair'], [ids[1], 'pair']])
+    expect(entries[0].sets).toMatchObject([half])
+  })
+})
+
 // A slot of a routine kept out of progression (rehab, deload) stays out when it is swapped,
 // whether the replacement takes its place or, beside logged sets, goes in after it.
 describe('swapping an exercise kept out of progression', () => {
