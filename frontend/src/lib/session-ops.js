@@ -107,6 +107,28 @@ function setGuard(ctx, op, entry, row, fields) {
   return movedOn(ctx, entry, row, op.base, fields, op.side) ? KEPT : null
 }
 
+// Whether the person changed the sets of an exercise since `base.sets` was read ([{ sid, weight, reps,
+// seconds, ... }], the words of readSet): one that waits to be done holds other values, was ticked,
+// was unticked, was added or is gone. Taking a whole exercise out takes its sets along, so one touched set
+// is enough to leave it. Values of a set that is done count only with `all`, when those go too.
+// The batch's own earlier operations are not the person's: the sets have to differ both from what
+// they were before the batch and from what they are now.
+function setsMoved(ctx, op, entry, all = false) {
+  if (!Array.isArray(op.base?.sets)) return false
+  const seen = new Map(op.base.sets.filter(isObj).map(b => [b.sid, b]))
+  const moved = e => list(e.sets).length !== seen.size || e.sets.some(row => {
+    const b = seen.get(row.sid)
+    if (!b) return true
+    const done = readSet(ctx.S, e, row, ctx).L ? ['L', 'R'].map(sd => [row.sides[sd]?.done === true, isObj(b[sd]) ? b[sd].done : b.done]) : [[rowDone(row), b.done]]
+    if (done.some(([is, was]) => was !== undefined && is !== (was === true))) return true
+    return (all || !rowDone(row)) && movedOn(ctx, e, row, b, [...SET_VALUES, 'meters'])
+  })
+  const first = ctx.first && findEntry(ctx.first, entry.eid)
+  return moved(entry) && !(first && first.id === entry.id && !moved(first))
+}
+// The sets of an exercise for the `base.sets` of a way back.
+const seenSets = (ctx, e) => list(e.sets).map(row => ({ sid: row.sid, ...(isSideSet(row) ? {} : { rir: null, rpe: null }), ...readSet(ctx.S, e, row, ctx) }))
+
 const isWork = s => !isWarmupRow(s)
 // Working sets the way the person counts them: a hold per side is two rows and one set.
 const workSpans = e => {
@@ -200,6 +222,7 @@ const RUN = {
     const e = findEntry(ctx.A, op.eid)
     if (!e) return missing(ctx, op)
     if (typing(ctx.focus, op.eid) || (op.base?.exercise != null && op.base.exercise !== e.id)) return skip(KEPT)
+    if (setsMoved(ctx, op, e)) return skip(KEPT)
     const was = entryOut(e), had = new Set(ctx.A.entries.map(x => x.eid)), logged = doneRows(e) > 0
     // With a yes to change done work the sets that are done go over to the other exercise ("that was
     // the seated machine"). Without it they stay, and the other exercise comes in next to them.
@@ -210,8 +233,8 @@ const RUN = {
     // A new exercise in the slot has sets of its own, so none of them may keep an old set's name.
     if (now.id === was.id) return { ...done, inverse: [] }
     return { ...done, inverse: added
-      ? [{ op: 'exercise_remove', eid: added.eid, base: { exercise: added.id, done: 0 } }]
-      : [{ op: 'entry_put', eid: op.eid, entry: was, base: { exercise: now.id, done: doneRows(now) } }] }
+      ? [{ op: 'exercise_remove', eid: added.eid, base: { exercise: added.id, done: 0, sets: seenSets(ctx, added) } }]
+      : [{ op: 'entry_put', eid: op.eid, entry: was, base: { exercise: now.id, done: doneRows(now), sets: seenSets(ctx, now) } }] }
   },
 
   exercise_add(ctx, op) {
@@ -219,13 +242,14 @@ const RUN = {
     const done = entryOps(ctx, [op])
     if (done.skipped) return done
     const added = ctx.A.entries.find(x => !had.has(x.eid))
-    return { ...done, eid: added?.eid, inverse: added ? [{ op: 'exercise_remove', eid: added.eid, base: { exercise: added.id, done: 0 } }] : [] }
+    return { ...done, eid: added?.eid, inverse: added ? [{ op: 'exercise_remove', eid: added.eid, base: { exercise: added.id, done: 0, sets: seenSets(ctx, added) } }] : [] }
   },
 
   exercise_remove(ctx, op) {
     const e = findEntry(ctx.A, op.eid)
     if (!e) return missing(ctx, op)
     if (typing(ctx.focus, op.eid) || (op.base?.exercise != null && op.base.exercise !== e.id)) return skip(KEPT)
+    if (setsMoved(ctx, op, e, true)) return skip(KEPT)
     const n = doneRows(e)
     if (n && (op.allow_done !== true || (Number.isInteger(op.base?.done) && op.base.done < n))) return skip(Number.isInteger(op.base?.done) && op.base.done < n ? KEPT : 'set_done')
     const at = ctx.A.entries.indexOf(e)
@@ -340,14 +364,14 @@ const RUN = {
     if (op.eid != null) {
       const e = findEntry(A, op.eid)
       if (!e) return missing(ctx, op)
-      if (typing(ctx.focus, op.eid) || (op.base?.exercise != null && op.base.exercise !== e.id) || doneRows(e) > (op.base?.done || 0)) return skip(KEPT)
+      if (typing(ctx.focus, op.eid) || (op.base?.exercise != null && op.base.exercise !== e.id) || doneRows(e) > (op.base?.done || 0) || setsMoved(ctx, op, e, true)) return skip(KEPT)
       const was = entryOut(e)
       // Its place and its superset are what they are now.
       const { sg: _sg, ...own } = put
       for (const k of Object.keys(e)) if (k !== 'sg' && k !== 'media') delete e[k]
       Object.assign(e, own, { eid: op.eid })
       ensureIds(A)
-      return { changes: [{ op: op.op, eid: op.eid, what: 'exercise', before: { id: was.id }, after: { id: e.id } }], inverse: [{ op: 'entry_put', eid: op.eid, entry: was, base: { exercise: e.id, done: doneRows(e) } }] }
+      return { changes: [{ op: op.op, eid: op.eid, what: 'exercise', before: { id: was.id }, after: { id: e.id } }], inverse: [{ op: 'entry_put', eid: op.eid, entry: was, base: { exercise: e.id, done: doneRows(e), sets: seenSets(ctx, e) } }] }
     }
     if (findEntry(A, put.eid)) return skip(KEPT)
     const mates = put.sg ? list(op.mates).map(id => findEntry(A, id)).filter(Boolean) : []
@@ -357,7 +381,7 @@ const RUN = {
     })
     if (mates.length) for (const m of mates) { if (!m.sg) m.sg = put.sg } else delete put.sg
     ensureIds(A)
-    return { changes: [{ op: op.op, eid: put.eid, what: 'exercise', before: null, after: { id: put.id } }], inverse: [{ op: 'exercise_remove', eid: put.eid, base: { exercise: put.id, done: doneRows(put) }, ...(doneRows(put) ? { allow_done: true } : {}) }] }
+    return { changes: [{ op: op.op, eid: put.eid, what: 'exercise', before: null, after: { id: put.id } }], inverse: [{ op: 'exercise_remove', eid: put.eid, base: { exercise: put.id, done: doneRows(put), sets: seenSets(ctx, put) }, ...(doneRows(put) ? { allow_done: true } : {}) }] }
   },
 }
 
@@ -421,6 +445,8 @@ export function applySessionBatch(S, batch, { focus = [], unit, speedUnit, now =
 
   ensureIds(A, { derived: true })
   const ctx = { S, A, focus: [].concat(focus || []), now, effects, timer, unit: unit || batch.unit || S.unit, speedUnit: speedUnit || batch.speedUnit }
+  // The exercises as the batch found them, where an operation says which sets its author saw (setsMoved).
+  ctx.first = ops.some(o => Array.isArray(o?.base?.sets)) ? { entries: clone(A.entries) } : null
   const inverse = []
   const parts = ops.map((op, i) => {
     const name = op?.op

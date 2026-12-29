@@ -308,3 +308,81 @@ it('follows places by id', () => {
   expect([changesPlaces({ ops: [{ op: 'set_update' }] }), changesPlaces({ ops: [{ op: 'exercise_replace' }] })]).toEqual([false, true])
   expect([lifecycleOf({ ops: [{ op: 'finish' }] }), lifecycleOf({ ops: [{ op: 'timer' }] })]).toEqual(['finish', null])
 })
+
+describe('an exercise whose sets the person changed since they were read', () => {
+  // What an author read off a snapshot, in the words of an operation.
+  const seen = (S, i) => sessionSnapshot(S).entries[i].sets.map(s => ({ sid: s.sid, weight: s.w, reps: s.r, rir: s.rir ?? null, done: s.done }))
+  const swap = (S, i, base, more = {}) => ({ op: 'exercise_replace', eid: S.active.entries[i].eid, exercise: CURL, base: { exercise: S.active.entries[i].id, sets: base }, ...more })
+  const drop = (S, i, base, more = {}) => ({ op: 'exercise_remove', eid: S.active.entries[i].eid, base: { sets: base }, ...more })
+
+  it('is replaced or taken out when the change was there already when the sets were read', () => {
+    for (const make of [swap, drop]) {
+      const S = two()
+      sets(S, 1)[0].w = 37.5
+      expect(run(S, make(S, 1, seen(S, 1))).status).toBe('applied')
+      expect(S.active.entries.some(e => e.id === PRESS)).toBe(false)
+    }
+  })
+  it('stays when a set was changed, added, taken out or ticked after that, and the rest of the batch applies', () => {
+    const touch = {
+      weight: S => { sets(S, 1)[1].w = 37.5 }, reps: S => { sets(S, 1)[0].r = 12 }, rir: S => { sets(S, 1)[0].rir = 1 },
+      added: S => { sets(S, 1).push(row(30, 10)); ensureIds(S.active) }, gone: S => { sets(S, 1).pop() }, ticked: S => { sets(S, 1)[0].done = true },
+    }
+    for (const make of [swap, drop]) for (const [what, fn] of Object.entries(touch)) {
+      const S = two(), base = seen(S, 1)
+      fn(S)
+      const before = JSON.stringify(S.active.entries[1])
+      const res = run(S, [make(S, 1, base), { op: 'set_update', eid: 'e~0', sid: 's~0.2', weight: 65, base: { weight: 60, done: false } }])
+      expect([what, res.status, res.parts[0].reason, res.parts[1].status]).toEqual([what, 'partial', KEPT, 'applied'])
+      expect(JSON.stringify(S.active.entries[1])).toBe(before)
+      expect(sets(S)[2].w).toBe(65)
+    }
+  })
+  it('is replaced as before without base.sets', () => {
+    const S = two()
+    sets(S, 1)[0].w = 37.5
+    expect(run(S, { op: 'exercise_replace', eid: 'e~1', exercise: CURL, base: { exercise: PRESS } }).status).toBe('applied')
+  })
+  it('a done set that was corrected stays with a swap, but stops the exercise from being taken out', () => {
+    const S = two(), base = seen(S, 0)
+    sets(S)[0].r = 6
+    expect(run(S, drop(S, 0, base, { allow_done: true })).parts[0].reason).toBe(KEPT)
+    expect(run(S, swap(S, 0, base)).status).toBe('applied')
+    expect(sets(S)[0]).toMatchObject({ r: 6, done: true })
+  })
+  it('a change the same batch made is not the person\'s', () => {
+    const S = two(), base = seen(S, 1)
+    expect(run(S, [{ op: 'set_add', eid: 'e~1' }, { op: 'set_update', eid: 'e~1', sid: 's~1.0', weight: 35 }, swap(S, 1, base)]).status).toBe('applied')
+  })
+  it('counts weights in the unit the author used, seconds, and the two sides of a set', () => {
+    const S = two(), lb = seen(S, 1).map(s => ({ ...s, weight: 66.1 }))
+    expect(run(S, swap(S, 1, lb), { unit: 'lb' }).status).toBe('applied')
+    const P = state([{ id: PLANK, target: { mode: 'time', sets: 1, sec: 45 }, sets: [{ w: 0, sec: 45, done: false }] }])
+    const held = [{ sid: 's~0.0', seconds: 45, weight: 0, done: false }]
+    sets(P)[0].sec = 60
+    expect(run(P, swap(P, 0, held)).parts[0].reason).toBe(KEPT)
+    const L = state([{ id: BENCH, target: target(1, 8, 12), sets: [makeSideSet(row(12, 8))] }])
+    const both = [{ sid: 's~0.0', L: { weight: 12, reps: 4, done: false }, R: { weight: 12, reps: 4, done: false } }]
+    sets(L)[0].sides.R.done = true
+    expect(run(L, swap(L, 0, both)).parts[0].reason).toBe(KEPT)
+    sets(L)[0].sides.R.done = false
+    expect(run(L, swap(L, 0, both)).status).toBe('applied')
+  })
+  it('the way back of a swap or an added exercise leaves what was typed into it since', () => {
+    for (const op of [{ op: 'exercise_replace', eid: 'e~1', exercise: CURL }, { op: 'exercise_add', exercise: CURL }]) {
+      const S = two(), { inverse } = run(S, op)
+      const mine = S.active.entries.findIndex(e => e.id === CURL)
+      sets(S, mine)[0].w = 17.5
+      expect(run(S, inverse).parts[0].reason).toBe(KEPT)
+      expect(sets(S, mine)[0].w).toBe(17.5)
+    }
+  })
+  it('a whole batch goes back, the changes made after the swap first', () => {
+    const S = two()
+    const swapped = run(S, [{ op: 'exercise_replace', eid: 'e~1', exercise: CURL }])
+    const sid = sets(S, 1)[0].sid
+    const later = run(S, { op: 'set_update', eid: 'e~1', sid, weight: 20 })
+    expect(run(S, [...later.inverse, ...swapped.inverse]).status).toBe('applied')
+    expect(S.active.entries[1].id).toBe(PRESS)
+  })
+})
