@@ -5,6 +5,7 @@ import { todayISO, isoOf, weekKey, weekStartOf, fmtNum } from './format.js'
 import { fmtSpeed, speedUnitOf } from './speed.js'
 import { cardioStartSpeed } from './cardio-kind.js'
 import { fmtDist, fmtPace } from './distance.js'
+import { staysPut } from './no-progress.js'
 import { setBandsOf, bandText, bandsOf, usesBands, withSetBands, nextBandsUp } from './bands.js'
 import { hasIncline, inclineFrom, hasLevel, levelFrom } from './incline.js'
 import { isCardio, isHold, isDistanceEx, isOneLimb, isBodyweightEq, isAssisted, betterWeight, exerciseOf } from './exercises.js'
@@ -667,7 +668,7 @@ function bandSeed(S, cfg, options = {}) {
   const anyBands = lastWork.some(x => setBandsOf(x).length)
   if (!anyBands && !plan.length) return null
   const top = cfg.repsMax > 0 ? cfg.repsMax : cfg.reps
-  const climb = anyBands && cfg.prog !== 'off' && !(cfg.weight > 0) && top > 0 && lastWork.every(x => Number(x.r) >= top)
+  const climb = anyBands && cfg.prog !== 'off' && (cfg.prog || !staysPut(cfg.id)) && !(cfg.weight > 0) && top > 0 && lastWork.every(x => Number(x.r) >= top)
   const from = cfg.repsMin > 0 ? cfg.repsMin : cfg.reps
   return { plan, lastWork, anyBands, climb, from }
 }
