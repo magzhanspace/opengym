@@ -4,6 +4,7 @@
 import { describe, beforeEach, beforeAll, afterAll, test, expect, vi } from 'vitest'
 import { _seedStateForTests } from '../src/state.js'
 import { previewSession } from '../src/tools.js'
+import { findSubstitutesTool } from '../src/gym-tools.js'
 import { buildCombinedEntries } from '../../frontend/src/lib/session-merge.js'
 
 const BENCH = '0025', HACK = '0743', ROW = '0027'
@@ -48,5 +49,16 @@ describe('preview_session after a break', () => {
     expect(bench.prescription.after_break).toBeUndefined()
     const [later] = previewSession.handler({ routine_id: 'A', date: '2026-11-26' }).exercises
     expect(later.prescription).toMatchObject({ kind: 'comeback', after_break: { days: 56, percent: 25 } })
+  })
+
+  test('find_substitutes says the same break beside the weight of last time', () => {
+    const at = { exercise_id: BENCH, equipment: ['barbell', 'bench'] }
+    const { exercise, substitutes } = findSubstitutesTool.handler(at)
+    expect(exercise).toMatchObject({ working_weight: 75, last_done: '2026-10-01', after_break: { days: 28, percent: 15 } })
+    // Never done: the weight is only a hint from the replaced one, and there is no break to speak of.
+    expect(substitutes.filter(x => !x.done_before).every(x => !x.after_break)).toBe(true)
+    S.workouts[0].d = '2026-10-20'
+    _seedStateForTests(S)
+    expect(findSubstitutesTool.handler(at).exercise.after_break).toBeUndefined()
   })
 })

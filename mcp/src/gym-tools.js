@@ -14,6 +14,8 @@ import { gymsOf } from '../../frontend/src/lib/gym-inventory.js'
 import { activateGym, createGym, equipmentFrom, gymDetail, updateGym } from '../../frontend/src/lib/gym-write.js'
 import { resolveExercise, resolveGym } from '../../frontend/src/lib/log-workout.js'
 import { findSubstitutes } from '../../frontend/src/lib/substitutes.js'
+import { layoffOf } from '../../frontend/src/lib/layoff.js'
+import { userToday } from './clock.js'
 
 const NO_STATE = 'no synced state yet: sign in at least once from a device so the openGym api can save a profile'
 
@@ -121,12 +123,17 @@ export const setActiveGymTool = gymTool('set_active_gym', [
 })
 
 const HISTORY = [['workouts', 'view']]
+// preview_session opens an exercise lighter after a break (lib/layoff.js), so the weight of last time says so here.
+const withBreak = (S, x, today) => {
+  const gap = x.weight_from === 'last_time' ? layoffOf(S, x.id, today) : null
+  return gap ? { ...x, after_break: { days: gap.days, percent: gap.pct } } : x
+}
 export const findSubstitutesTool = {
   name: 'find_substitutes',
   description: [
     'Find what to do instead of an exercise at a given place: "the bench is taken", "I am at home, what instead of the leg press". Call it before you suggest a swap yourself.',
     'Pass gym_id, or equipment for a place that is no gym of theirs, or neither for the active gym. Example: {exercise_id: "0025", equipment: ["dumbbell", "bench"], dumbbell_max: 15}.',
-    'Returns `substitutes`, closest first, each with `match` (same_movement; same_muscle in the same type of training; related_muscle; other_type: same muscle, check that it suits), `available`, `working_weight` with `weight_from` ("last_time", or "replaced_exercise" when it was never done: only a hint), `max_load` there, `fits` (false: that weight cannot be made there, null: not known), `nearest` weight that can, `done_before`, `last_done`.',
+    'Returns `substitutes`, closest first, each with `match` (same_movement; same_muscle in the same type of training; related_muscle; other_type: same muscle, check that it suits), `available`, `working_weight` with `weight_from` ("last_time", or "replaced_exercise" when it was never done: only a hint), `max_load` there, `fits` (false: that weight cannot be made there, null: not known), `nearest` weight that can, `done_before`, `last_done`, and after two weeks or more without it `after_break` {days, percent}: `working_weight` is from before, so start about that much lighter, as a planned session does by itself.',
     '`unavailable` names close ones that lack something, with what in `missing`. When fits is false, more reps or slower ones at `nearest` may do; say so instead of the old weight.',
     'Weights are in the profile\'s unit. It changes nothing: swap with update_active_session, update_routine or replace_exercise once the user picked. It knows nothing about injuries.',
   ].join(' '),
@@ -164,7 +171,8 @@ export const findSubstitutesTool = {
       const r = findSubstitutes(S, hit.id, { place, limit: p.limit || 5 })
       const blind = missingOf(HISTORY, currentProfile()?.scopes).length > 0
       // Without the workouts "never done" would be a guess, so it is not said.
-      const plain = x => { if (!blind) return x; const { done_before, working_weight, fits, ...rest } = x; return rest }
+      const { today } = userToday(S)
+      const plain = x => { if (!blind) return withBreak(S, x, today); const { done_before, working_weight, fits, ...rest } = x; return rest }
       return {
         unit: S.unit === 'lb' ? 'lb' : 'kg', at: where,
         ...(blind ? { history_hidden: 'This connection does not see Workouts, so what was done before and at what weight is not here. Do not say it was never done.' } : {}),
