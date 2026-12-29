@@ -26,7 +26,7 @@ const fields = {
   side: z.enum(['L', 'R']).optional().describe('A per-side set: the side this is for; both without it.'),
   note: z.string().max(280).nullable().optional().describe('exercise_update: the note on this exercise; null clears it.'),
 }
-export const WORKOUT_OPS = ['set_update', 'set_add', 'set_remove', 'set_move', 'exercise_replace', 'exercise_add', 'exercise_remove', 'exercise_move', 'exercise_update']
+const WORKOUT_OPS = ['set_update', 'set_add', 'set_remove', 'set_move', 'exercise_replace', 'exercise_add', 'exercise_remove', 'exercise_move', 'exercise_update']
 const setSchema = z.strictObject({
   weight: fields.weight, reps: fields.reps, seconds: fields.seconds, minutes: fields.minutes, speed: fields.speed,
   incline: fields.incline, type: fields.type, rir: fields.rir, rpe: fields.rpe, done: fields.done,

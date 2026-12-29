@@ -10,7 +10,6 @@ import { restoreWorkout, deleteWorkout } from '../src/workout-tools.js'
 import { missingOf, toolAllowed, TOOL_NEEDS, instructionsFor, scopeAnswer, scopeError } from '../src/access.js'
 import { ALL_TOOLS } from '../src/server.js'
 import { TOOLS } from '../src/tools.js'
-import { WORKOUT_OPS } from '../src/op-schema.js'
 
 const DOC = () => ({
   unit: 'kg', workouts: [], customEx: [], exWeights: {}, week: { 1: ['r1'] }, dayPlan: {}, _wid: 'w-1', _ts: 1,
@@ -263,12 +262,11 @@ describe('what a token lacks', () => {
   })
   test('a tool named anywhere exists, and every tool is in the instructions, the README and docs/MCP_REMOTE.md', () => {
     const names = new Set(ALL_TOOLS.map(t => t.name))
-    const verbs = /\b(?:get|list|set|create|update|delete|restore|replace|undo|finish|discard|pin|skip|search|log|preview|estimate)_[a-z0-9_]+\b/g
-    const others = new Set(['set_targets', 'create_custom', 'set_count', ...WORKOUT_OPS])
+    const verbs = /\b(?:get|list|set_day|set_exercise|create|update|delete|restore|replace|undo|finish|discard|pin|skip|search|log|preview|estimate)_[a-z0-9_]+\b/g
     const fields = new Set(ALL_TOOLS.flatMap(t => Object.keys(t.schema)))
     const said = instructionsFor(null)
     for (const [where, text] of [['instructions', said], ...ALL_TOOLS.map(t => [t.name, t.description])]) {
-      for (const [w] of text.matchAll(verbs)) if (!others.has(w) && !fields.has(w)) expect(names.has(w), `${where} names ${w}`).toBe(true)
+      for (const [w] of text.matchAll(verbs)) if (w !== 'create_custom' && !fields.has(w)) expect(names.has(w), `${where} names ${w}`).toBe(true)
     }
     const rows = f => fs.readFileSync(new URL(f, import.meta.url), 'utf8').split('\n').filter(l => l.startsWith('|')).join('\n')
     const readme = rows('../README.md'), docs = rows('../../docs/MCP_REMOTE.md')

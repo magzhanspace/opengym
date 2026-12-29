@@ -43,7 +43,7 @@ const DOC = () => ({
     workout('w1', day(-7), [[ROW, [done(55, 5), done(55, 8), done(55, 4)]]], [ROW]),
   ],
 })
-const ALL = { workouts: 'apply', plans: 'apply', bodyweight: 'apply', measurements: 'apply', session: 'apply', delete: 'apply' }
+const ALL = { workouts: 'apply', plans: 'apply', bodyweight: 'apply', measurements: 'apply', session: 'apply', setup: 'apply', delete: 'apply' }
 const HISTORY = ['log_workout', 'update_workout', 'replace_exercise', 'delete_workout', 'restore_workout']
 
 describe.skipIf(!HAVE_SERVERS)('the acceptance criteria, app and assistant together', () => {
@@ -296,6 +296,7 @@ describe.skipIf(!HAVE_SERVERS)('the acceptance criteria, app and assistant toget
       delete_routine: { routine_id: 'legs', confirm: true, expected_revision: seen.revision },
       set_day_plan: { date: TOMORROW, rest: true }, pin_session: { routine_id: 'pull', date: TOMORROW }, skip_session: { routine_id: 'pull' },
       move_day_plan: { from: TOMORROW, to: day(2) }, update_week_plan: { days: { monday: ['push'] } },
+      set_exercise_settings: { exercise_id: BENCH, load_type: 'per_side', base_weight: 15, favourite: true },
       undo_last_change: { confirm: true }, finish_session: { confirm: true }, discard_session: { confirm: true },
     }
     const names = (await ai.client.listTools()).tools.filter(x => x.inputSchema.properties?.dry_run).map(x => x.name)
@@ -317,8 +318,10 @@ describe.skipIf(!HAVE_SERVERS)('the acceptance criteria, app and assistant toget
     for (const [tool, args] of Object.entries(running)) await check(tool, args)
   }, 60000)
 
-  // The profile without what only the sync and the journal count: revisions and stamps.
-  const plain = v => JSON.parse(JSON.stringify(v, (k, x) => (/^_/.test(k) || k === 'edited' || k === 'deleted' ? undefined : x)))
+  // The profile without what only the sync and the journal count: revisions, stamps, and the empty
+  // entry a choice that was taken back leaves in its place.
+  const plain = v => JSON.parse(JSON.stringify(v, (k, x) => (/^_/.test(k) || k === 'edited' || k === 'deleted' ? undefined
+    : k === 'loadType' && x ? Object.fromEntries(Object.entries(x).filter(([, c]) => c.mode)) : x)))
   it('criterion 8: undo_last_change brings back what was there before the change', async () => {
     await open()
     const [e] = (await ai('get_workout', { workout_id: 'w1' })).entries
@@ -332,6 +335,7 @@ describe.skipIf(!HAVE_SERVERS)('the acceptance criteria, app and assistant toget
       delete_routine: { routine_id: 'legs', confirm: true },
       set_day_plan: { date: TODAY, routine_ids: ['push', 'pull'] },
       update_week_plan: { days: { monday: ['push'], friday: [] } },
+      set_exercise_settings: { exercise_id: BENCH, load_type: 'per_side', base_weight: 15, aliases: ['Flat bench'], favourite: true },
     }
     const was = stored()
     for (const [tool, args] of Object.entries(changes)) {
