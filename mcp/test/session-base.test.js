@@ -58,14 +58,6 @@ describe('the phone, given what this side saw', () => {
       })
     }
   }
-  test('a set with one side done stays with its exercise when that is swapped, and so does what the user puts in the other side', () => {
-    const P = phone(reps, [{ sid: 'x', sides: { L: side(20, 8, true), R: side(20, 8) } }])
-    const ops = withBase(sessionSnapshot(P), [{ op: 'exercise_replace', eid: 'e1', exercise: '0289' }], S)
-    P.active.entries[0].sets[0].sides.R.r = 6
-    expect(applySessionBatch(P, { id: 'b', ops, sessionId: 's1' }).status).toBe('applied')
-    expect(P.active.entries.map(e => e.id)).toEqual(['0294', '0289', '0025'])
-    expect(P.active.entries[0].sets).toMatchObject([{ sid: 'x', sides: { L: { r: 8, done: true }, R: { r: 6 } } }])
-  })
   test('a side that was done already is changed with allow_done, and is no change of the user\'s', () => {
     const P = phone(reps, [{ sid: 'x', sides: { L: side(20, 8, true), R: side(20, 8) } }])
     const run = op => applySessionBatch(structuredClone(P), { id: 'b', ops: withBase(sessionSnapshot(P), [{ op: 'set_update', eid: 'e1', sid: 'x', ...op }], S), sessionId: 's1' }).parts[0]

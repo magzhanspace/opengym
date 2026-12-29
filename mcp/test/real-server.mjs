@@ -16,17 +16,20 @@ if (!HAVE_API && process.env.CI) throw new Error('api/node_modules is missing: r
 
 export const ALL = { workouts: 'apply', plans: 'apply', bodyweight: 'apply', measurements: 'apply', session: 'apply', delete: 'apply' }
 
-/** docs: { uid: document }. */
-export async function startServer(docs, env = {}) {
-  const SECRET = crypto.randomBytes(32).toString('hex')
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gym-mcp-real-'))
-  fs.writeFileSync(path.join(dir, 'secret'), SECRET, { mode: 0o600 })
-  fs.writeFileSync(path.join(dir, 'db.json'), JSON.stringify({ users: Object.keys(docs).map(id => ({ id, name: id, created: new Date().toISOString() })), creds: [], subs: [], invites: [] }))
+/** docs: { uid: document }. `api` is the server's folder (another version's, say), `dir` a data
+ *  directory another server left (stop({ keep: true })), which then keeps what is in it. */
+export async function startServer(docs, env = {}, { api = API, dir: kept = null } = {}) {
+  const dir = kept || fs.mkdtempSync(path.join(os.tmpdir(), 'gym-mcp-real-'))
   const file = uid => path.join(dir, `state-${uid}.json`)
-  for (const [uid, doc] of Object.entries(docs)) fs.writeFileSync(file(uid), JSON.stringify(doc))
+  if (!kept) {
+    fs.writeFileSync(path.join(dir, 'secret'), crypto.randomBytes(32).toString('hex'), { mode: 0o600 })
+    fs.writeFileSync(path.join(dir, 'db.json'), JSON.stringify({ users: Object.keys(docs).map(id => ({ id, name: id, created: new Date().toISOString() })), creds: [], subs: [], invites: [] }))
+    for (const [uid, doc] of Object.entries(docs)) fs.writeFileSync(file(uid), JSON.stringify(doc))
+  }
+  const SECRET = fs.readFileSync(path.join(dir, 'secret'), 'utf8')
   let log = ''
   const child = spawn(process.execPath, ['server.js'], {
-    cwd: API, stdio: ['ignore', 'pipe', 'pipe'],
+    cwd: api, stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, PORT: '0', DATA_DIR: dir, ORIGIN: 'http://localhost:8080', RP_ID: 'localhost', MCP: 'on', TOKEN_WRITES_PER_HOUR: '500', TOKEN_READS_PER_MIN: '5000', ...env },
   })
   child.stderr.on('data', d => { log += d })
@@ -52,7 +55,7 @@ export async function startServer(docs, env = {}) {
   }
   const clients = []
   return {
-    base, dir, app, log: () => log,
+    base, dir, app, cookie, log: () => log,
     stored: uid => JSON.parse(fs.readFileSync(file(uid), 'utf8')),
     token: async (uid, scopes) => (await app(uid, 'POST', '/api/tokens', { name: 'Claude', scopes })).body,
     /** An assistant holding `token`: call(tool, args) → the answer, or { error } with its text. */
@@ -75,12 +78,14 @@ export async function startServer(docs, env = {}) {
       state._ts = Date.now()
       return (await app(uid, 'PUT', '/api/data', { state, baseRev: rev, baseWid: state._wid }))
     },
-    async stop() {
+    async stop({ keep = false } = {}) {
       for (const c of clients) await c.close().catch(() => {})
+      const gone = new Promise(r => child.once('exit', r))
       child.kill('SIGKILL')
+      await gone
       mcp.closeAllConnections?.()
       mcp.close()
-      fs.rmSync(dir, { recursive: true, force: true })
+      if (!keep) fs.rmSync(dir, { recursive: true, force: true })
     },
   }
 }
