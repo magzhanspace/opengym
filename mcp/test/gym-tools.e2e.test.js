@@ -87,6 +87,24 @@ describe.skipIf(!HAVE_API)('gyms', () => {
     expect(JSON.stringify(p)).not.toMatch(/done_before|working_weight/)
   })
 
+  test('a pair of dumbbells replaced by an exercise that counts one, and a gym without the machines of another', async () => {
+    const pair = { ...DOC(), dbLoad: { '0289': { mode: 'total', _ts: T } }, stackWeights: { '0198': { unit: 'kg', weights: [10, 50], _ts: T } } }
+    pair.workouts[0].entries[0] = { id: '0289', target: { id: '0289', dbLoad: 'total' }, sets: [{ w: 30, r: 8, done: true }] }
+    pair.equipProfiles[0].stackWeights = pair.stackWeights
+    const two = await startServer({ [UID]: pair })
+    try {
+      const it = await two.assistant((await two.token(UID, { ...ALL, setup: 'apply' })).token)
+      const made = await it('create_gym', { name: 'Home', equipment: ['bench'], dumbbells: { weights: [5, 10, 15] } })
+      expect(made).toMatchObject({ saved: true, gym: { stacks: [] } })
+      expect(made.warnings).toBeUndefined()
+      const r = await it('find_substitutes', { exercise_id: '0289', gym_id: 'Home', limit: 15 })
+      expect(r.exercise).toMatchObject({ working_weight: 30, max_load: 30, fits: true })
+      const bells = r.substitutes.filter(x => x.weight_from === 'replaced_exercise')
+      expect(bells.length).toBeGreaterThan(0)
+      for (const x of bells) expect(x).toMatchObject({ working_weight: 15, max_load: 15, fits: true })
+    } finally { await two.stop() }
+  }, 30000)
+
   test('update_gym changes only what is named', async () => {
     const before = srv.stored(UID)
     const r = await ai('update_gym', { gym_id: home, patch: { dumbbells: { weights: [5, 10, 15, 20] }, add_equipment: ['kettlebell'] } })

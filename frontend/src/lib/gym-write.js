@@ -6,7 +6,7 @@
 // "A home with adjustable dumbbells up to 15 kg" is one gym: { name: 'Home', dumbbells: { max: 15 } }.
 // A maximum is not a field of its own. It is the end of the list of weights the gym has, which is what
 // the weight steps, progression and warm-ups already read.
-import { ACC_V, ALL_EQUIPMENT, KIT_MAX, benchIn, cleanKit, kitOf, newProfile, profileEquipment } from './equipment.js'
+import { ACC_V, ALL_EQUIPMENT, KIT_MAX, benchIn, cleanKit, eqAvailable, kitAvailable, kitOf, newProfile, profileEquipment } from './equipment.js'
 import { MACHINE_EQ, KIND_IDS, KIND_BY_ID, machineFields, profileMachines } from './machine-kinds.js'
 import { INV_KEYS, gymLabel, gymsOf, switchGym, syncGymInventory } from './gym-inventory.js'
 import { DB_PRESETS, canHaveStack, cleanWeights, dumbbellsOf, ownsNoDumbbells, stackOf, withDumbbells, withNoDumbbells, withStack } from './dumbbells.js'
@@ -234,6 +234,10 @@ function nameProblem(S, name, id) {
   return twin ? { code: 'name_taken', field: 'name', problem: 'there is a gym with this name already', gym_id: twin.id } : null
 }
 
+const exOf = (S, id) => (S.customEx || []).find(c => c?.id === id) || exerciseOf(id)
+const doneAt = ({ equipment, machines, kit }, ex) => !!ex && kitAvailable({ kit }, ex) &&
+  eqAvailable(machines ? machineFields(equipment, machines).equipment : equipment, ex, machines)
+
 /**
  * A new gym from `patch` (see the tool, mcp/src/gym-tools.js). What it does not list starts as the
  * active gym has it, as in the app. Mutates S → { gym, changes, warnings } or { problems }.
@@ -247,11 +251,18 @@ export function createGym(S, patch, { now = Date.now() } = {}) {
   const blank = { id: null, equipment: [], accV: ACC_V, isNew: true, ...Object.fromEntries(INV_KEYS.map(k => [k, clone(S[k]) ?? {}])) }
   const v = read(S, blank, patch, now, problems, warnings)
   if (problems.length) return { problems }
+  const given = new Set((patch.stacks || []).map(s => resolveExercise(S, s.exercise_id).id))
+  // A stack is the one of a machine, so it comes along only where that machine is. The first gym takes
+  // them all: until now they were the profile's own, and no other gym would keep them.
+  if (S.activeEquipId) v.G.stackWeights = Object.fromEntries(Object.entries(v.G.stackWeights || {}).filter(([id]) => given.has(id) || doneAt(v, exOf(S, id))))
   const p = putGym(S, null, { name, equipment: v.equipment, machines: v.machines, kit: v.kit })
   putInventory(S, p, v.G)
   const gym = gymDetail(S, p)
   if (patch.dumbbells === undefined && gym.dumbbells?.weights) warnings.push({ code: 'copied', field: 'dumbbells', warning: 'not given, so it starts with the dumbbells of the active gym' })
   if (patch.plates === undefined && gym.bars.length && gym.plates) warnings.push({ code: 'copied', field: 'plates', warning: 'not given, so it starts with the plates of the active gym' })
+  if (patch.bars === undefined && gym.bars.some(b => b.own)) warnings.push({ code: 'copied', field: 'bars', warning: 'not given, so its bars weigh what they weigh in the active gym' })
+  const stacks = gym.stacks.map(s => s.exercise_id).filter(id => !given.has(id))
+  if (stacks.length) warnings.push({ code: 'copied', field: 'stacks', exercise_ids: stacks, warning: 'not given, so these machines start with the weight stacks known so far. Ask whether they are the same there' })
   if (!gym.equipment.length && !gym.own_kit) warnings.push({ code: 'empty', field: 'equipment', warning: 'nothing is listed for this gym: only body-weight exercises that need no bar or bench will be offered there' })
   return { gym, changes: [{ field: 'gym', gym_id: p.id, before: null, after: name }], warnings }
 }
