@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
-import { applySessionBatch, changesPlaces, lifecycleOf, remapPlaces, rowsOverCount, sessionSnapshot, withOwnActive, workSetCount, KEPT } from './session-ops.js'
+import { applySessionBatch, changesPlaces, lifecycleOf, remapPlaces, rowsOverCount, sessionBack, sessionSnapshot, withOwnActive, workSetCount, KEPT } from './session-ops.js'
 import { ensureIds } from './session-ids.js'
+import { attachSetVideo } from './set-videos.js'
 import { EXIDX } from './exercises.js'
 import { makeSideSet } from './workout-model.js'
 
@@ -370,6 +371,90 @@ describe('the list of exercises', () => {
     Object.assign(sets(S)[3], { done: true })
     expect(run(S, inverse).parts[0].reason).toBe(KEPT)
     expect(sets(S)).toHaveLength(4)
+  })
+})
+
+describe('a way back that takes something out or puts it as it was', () => {
+  const VIDEO = { hash: 'c'.repeat(64), mime: 'video/mp4', kind: 'video', size: 1000, width: 100, height: 100, at: 0 }, PHOTO = { hash: 'd'.repeat(64), mime: 'image/webp', kind: 'image', size: 1000, width: 100, height: 100, at: 0 }
+  const added = S => S.active.entries.findIndex(e => ![BENCH, PRESS].includes(e.id))
+  const hold = () => state([{ id: PLANK, target: { mode: 'time', sets: 2, sec: 30, perSide: true }, sets: ['L', 'R', 'L', 'R'].map(side => ({ sec: 30, w: 0, done: false, side })) }])
+  const last = S => sets(S).at(-1), at = i => S => sets(S)[i]
+  // What the assistant did, and the set and the exercise its way back would take or overwrite.
+  const DONE = [{ weight: 10, reps: 12, done: true }, { weight: 10, reps: 12 }]
+  const EDITS = {
+    'a set added as done': [two, { op: 'set_add', eid: 'e~0', done: true }, last],
+    'a set added': [two, { op: 'set_add', eid: 'e~0' }, last],
+    'a hold per side added': [hold, { op: 'set_add', eid: 'e~0', done: true }, last],
+    'more sets': [two, { op: 'set_count', eid: 'e~0', count: 4 }, last],
+    'a set that became a warm-up': [two, { op: 'set_update', eid: 'e~0', sid: 's~0.2', type: 'warmup' }, at(0)],
+    'an exercise added with a set done': [two, { op: 'exercise_add', exercise: CURL, sets: DONE }, S => sets(S, added(S))[0], added],
+    'an exercise added': [two, { op: 'exercise_add', exercise: CURL }, S => sets(S, added(S))[0], added],
+    'an exercise added beside a done one': [two, { op: 'exercise_replace', eid: 'e~0', exercise: CURL }, S => sets(S, added(S))[0], added],
+    'another exercise': [two, { op: 'exercise_replace', eid: 'e~1', exercise: CURL }, S => sets(S, 1)[0], () => 1],
+    'another exercise with the done sets': [two, { op: 'exercise_replace', eid: 'e~0', exercise: CURL, allow_done: true }, S => sets(S)[0], () => 0],
+  }
+  const ON_SET = {
+    video: (S, s) => { const e = S.active.entries.findIndex(x => x.sets.includes(s)); expect(attachSetVideo(S, { entry: e, set: S.active.entries[e].sets.indexOf(s) }, VIDEO, { local: true })).toBe('added') },
+    note: (S, s) => { s.note = 'left felt odd' }, 'something new': (S, s) => { s.someday = 1 }, 'a smaller weight': (S, s) => { s.w += 0.25 },
+  }
+  const ON_EXERCISE = {
+    note: (S, e) => { e.note = 'elbows in' }, photo: (S, e) => { e.media = [PHOTO] }, 'its rest': (S, e) => { e.target = { ...e.target, restSec: 45 } },
+    'another set': (S, e) => { e.sets.push({ ...e.sets[0], sid: 'mine' }) }, 'the order of its sets': (S, e) => { e.sets.reverse() }, brand: (S, e) => { e.brand = 'Technogym' },
+  }
+  const cases = Object.entries(EDITS).flatMap(([name, [make, op, set, entry]]) => [
+    ...Object.entries(ON_SET).map(([what, fn]) => [name, `${what} on the set`, make, op, S => fn(S, set(S))]),
+    ...(entry ? Object.entries(ON_EXERCISE).map(([what, fn]) => [name, `${what} of the exercise`, make, op, S => fn(S, S.active.entries[entry(S)])]) : []),
+  ])
+  it.each(cases)('%s stays once the person put in: %s', (_name, _what, make, op, touch) => {
+    const S = make(), { status, inverse } = run(S, op)
+    expect(status).toBe('applied')
+    expect(JSON.stringify(inverse)).not.toMatch(/media|video/)
+    touch(S)
+    const was = JSON.stringify(S.active)
+    expect(run(S, inverse).parts.map(p => p.reason)).toEqual(inverse.map(() => KEPT))
+    expect(JSON.stringify(S.active)).toBe(was)
+  })
+  it.each(Object.entries(EDITS))('%s is taken back when nothing changed, or what changed was put right again', (_name, [make, op, set]) => {
+    for (const touch of [() => {}, S => { const s = set(S), w = s.w; Object.assign(s, { note: 'x', failure: true, w: w + 5 }); Object.assign(s, { note: '', drops: [], type: 'straight', w, weightOrigin: 'manual', edited: true, at: 9 }); delete s.failure }, S => { S.active = JSON.parse(JSON.stringify(S.active)) }]) {
+      const S = make(), before = sessionSnapshot(S), { inverse } = run(S, op)
+      touch(S)
+      expect(run(S, inverse).status).toBe('applied')
+      expect(sessionSnapshot(S).entries.map(e => [e.id, e.sets.map(s => [s.sid, s.w])])).toEqual(before.entries.map(e => [e.id, e.sets.map(s => [s.sid, s.w])]))
+    }
+  })
+  it('is held against what the whole batch left, and against later batches that were taken back', () => {
+    const S = two(), plan = () => sessionSnapshot(S).entries.map(({ topW: _topW, ...e }) => e), before = plan()
+    const one = run(S, { op: 'exercise_add', exercise: CURL, sets: DONE }), eid = S.active.entries[2].eid
+    const more = run(S, [{ op: 'set_add', eid, weight: 12 }, { op: 'exercise_update', eid, note: 'slow' }, { op: 'rest_set', eid, seconds: 60 }, { op: 'set_update', eid, sid: sets(S, 2)[1].sid, weight: 11, rir: 0, done: true }])
+    expect([more.status, run(S, more.inverse).status, run(S, one.inverse).status]).toEqual(['applied', 'applied', 'applied'])
+    expect(plan()).toEqual(before)
+    const res = run(S, [{ op: 'set_add', eid: 'e~0', done: true }, { op: 'exercise_remove', eid: 'e~0', allow_done: true }])
+    expect(run(S, res.inverse).status).toBe('applied')
+    expect(plan()).toEqual(before)
+  })
+  it('gives the videos back to the done sets that went over to the other exercise', () => {
+    const S = two()
+    sets(S)[0].media = [VIDEO]
+    const { inverse } = run(S, { op: 'exercise_replace', eid: 'e~0', exercise: CURL, allow_done: true })
+    expect(sets(S)[0].media).toEqual([VIDEO])
+    expect(run(S, inverse).status).toBe('applied')
+    expect([S.active.entries[0].id, sets(S)[0].media]).toEqual([BENCH, [VIDEO]])
+  })
+  it('a workout that was started is discarded only as it was started', () => {
+    const touch = {
+      'a weight': S => { sets(S)[1].w = 65 }, 'a note': S => { S.active.note = 'slept badly' }, 'a note of an exercise': S => { S.active.entries[0].note = 'x' }, photo: S => { S.active.entries[1].media = [PHOTO] },
+      video: S => { sets(S)[1].media = [VIDEO] }, 'an exercise': S => { S.active.entries.pop() }, order: S => { S.active.entries.reverse() }, name: S => { S.active.name = 'Mine' }, untick: S => { sets(S)[0].done = false },
+    }
+    for (const [what, fn] of Object.entries(touch)) {
+      const S = two(), back = sessionBack(S.active)
+      fn(S)
+      const res = run(S, back)
+      expect([what, res.parts[0].reason, !!res.effects.discard]).toEqual([what, KEPT, false])
+    }
+    const S = two(), back = sessionBack(S.active)
+    Object.assign(S.active, { cur: 1, workoutView: 'focus', applied: [{ id: 'b_1' }], pausedMs: 5000, start: 6000 })
+    expect(run(S, back, { focus: [{ eid: 'e~0', sid: 's~0.1' }] }).parts[0].reason).toBe(KEPT)
+    expect(run(S, back)).toMatchObject({ status: 'applied', effects: { discard: true } })
   })
 })
 

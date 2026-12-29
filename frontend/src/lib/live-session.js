@@ -23,7 +23,7 @@ import { fmtRest } from './duration.js'
 import { setLabel, supersetUnits, unitOf } from './history.js'
 import { restSecFor } from './supersetFlow.js'
 import { findEntry, findSet, withIds } from './session-ids.js'
-import { applySessionBatch, changesPlaces, KEPT, lifecycleOf, remapPlaces, sessionSnapshot, withOwnActive, workSetCount } from './session-ops.js'
+import { applySessionBatch, changesPlaces, KEPT, lifecycleOf, remapPlaces, sessionBack, sessionSnapshot, withOwnActive, workSetCount } from './session-ops.js'
 
 const KEY = 'gym_live_session_v1'
 const TAB_KEY = 'gym_live_tab'
@@ -300,7 +300,7 @@ export function startLiveSession({
     const whole = (sessionId, more = {}) => ({ status: 'applied', parts: list(b.ops).map((op, i) => ({ i, op: op.op, status: 'applied', ...more })), sessionId })
     let ack = null
     if (rec) ack = { status: rec.status, parts: rec.parts || [], inverse: rec.inverse || [], sessionId: here }
-    else if (life === 'start' && (here === b.id || list(S().workouts).some(w => w?.id === b.id))) ack = { ...whole(b.id), inverse: [{ op: 'discard', base: { done: 0 } }] }
+    else if (life === 'start' && (here === b.id || list(S().workouts).some(w => w?.id === b.id))) ack = { ...whole(b.id), inverse: [] }   // what it was like when it was started is not known: no way back
     else if (life === 'finish' && b.sessionId && here !== b.sessionId && list(S().workouts).some(w => w?.id === b.sessionId)) ack = whole(b.sessionId)
     else if (life === 'discard' && mem.intent?.id === b.id && here !== b.sessionId) ack = { ...whole(b.sessionId), inverse: mem.intent.inverse || [] }
     else if (mem.done.includes(b.id)) ack = whole(b.sessionId)
@@ -333,6 +333,11 @@ export function startLiveSession({
         const ok = effects.start ? on === b.id : effects.restore ? on === effects.restore.id : on !== before.active?.id
         if (!ok) Object.assign(ack, { status: 'rejected', inverse: [], parts: res.parts.map(({ changes: _changes, ...p }) => ({ ...p, status: 'skipped', reason: 'failed' })) })
         else if (effects.restore) put(storage, KEPT_KEY, null)
+        // Taken back only while the workout is as it was started, which the workout itself remembers.
+        if (ok && S().active && (effects.start || effects.restore)) {
+          ack.inverse = [sessionBack(S().active)]
+          useStore.getState().update(s => { s.active = { ...s.active, applied: kept([...list(s.active.applied), { id: b.id, at: now(), status: res.status, parts: res.parts, inverse: ack.inverse }]) } }, false)
+        }
         settle(b.id, ack)
         save()
         if (ok) tell(noticeFor(before, S(), res))
