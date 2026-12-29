@@ -45,6 +45,11 @@ const DOC = () => ({
   ],
 })
 const ALL = { workouts: 'apply', plans: 'apply', bodyweight: 'apply', measurements: 'apply', session: 'apply', delete: 'apply' }
+// A check-in and an exercise of one's own, for the tools of the body and of own exercises.
+const withBody = s => {
+  s.measurements = [{ d: day(-20), t: at(day(-20), '08:00'), waist: 85, chest: 102 }]
+  s.customEx = [{ id: 'c1', n: 'Garage press', bp: 'chest', eq: 'barbell', custom: true, desc: '', tg: 'chest', sm: [], muscleGroups: ['chest'], primaries: ['chest'], secondaries: [], mv: 2, aliases: [] }]
+}
 const HISTORY = ['log_workout', 'update_workout', 'replace_exercise', 'delete_workout', 'restore_workout']
 
 describe.skipIf(!HAVE_SERVERS)('the acceptance criteria, app and assistant together', () => {
@@ -233,7 +238,7 @@ describe.skipIf(!HAVE_SERVERS)('the acceptance criteria, app and assistant toget
   }, 30000)
 
   it('criterion 7: dry_run of every writing tool changes nothing, on the server or on the phone', async () => {
-    await srv.appSave('me', s => { s.queue = { ids: ['push', 'pull'], since: Date.now() - 1000, startsOn: TODAY } })
+    await srv.appSave('me', s => { s.queue = { ids: ['push', 'pull'], since: Date.now() - 1000, startsOn: TODAY }; withBody(s) })
     await ai('delete_workout', { workout_id: 'w0', confirm: true })
     const seen = await ai('get_workout', { workout_id: 'w1' }), [e] = seen.entries
     const row = { eid: e.eid, sid: e.sets[0].sid }
@@ -247,6 +252,10 @@ describe.skipIf(!HAVE_SERVERS)('the acceptance criteria, app and assistant toget
       delete_routine: { routine_id: 'legs', confirm: true, expected_revision: seen.revision },
       set_day_plan: { date: TOMORROW, rest: true }, pin_session: { routine_id: 'pull', date: TOMORROW }, skip_session: { routine_id: 'pull' },
       move_day_plan: { from: TOMORROW, to: day(2) }, update_week_plan: { days: { monday: ['push'] } },
+      log_bodyweight: { weight: 81 }, delete_bodyweight: { date: day(-20), confirm: true },
+      log_measurements: { values: { waist: 84 } }, delete_measurements: { date: day(-20), confirm: true },
+      create_exercise: { name: 'Belt squat of our gym', body_part: 'upper legs', equipment: 'leverage machine' }, update_exercise: { exercise: 'c1', name: 'Attic press' },
+      batch: { operations: [{ tool: 'log_bodyweight', params: { weight: 81 } }, { tool: 'update_routine', params: { routine_id: 'legs', name: 'X' } }] },
       undo_last_change: { confirm: true }, finish_session: { confirm: true }, discard_session: { confirm: true },
     }
     const names = (await ai.client.listTools()).tools.filter(x => x.inputSchema.properties?.dry_run).map(x => x.name)
@@ -254,7 +263,7 @@ describe.skipIf(!HAVE_SERVERS)('the acceptance criteria, app and assistant toget
     await open()
     const check = async (tool, args) => {
       const disk = onDisk(), phone = clone(S())
-      const r = await ai(tool, { ...args, dry_run: true, idempotency_key: 'k-' + tool })
+      const r = await ai(tool, { ...args, dry_run: true, idempotency_key: 'dry-run-' + tool })
       expect(r, tool + ' ' + JSON.stringify(r)).toMatchObject({ saved: false, dry_run: true })
       const now = onDisk()
       expect(now['state-me.json'], tool).toBe(disk['state-me.json'])
@@ -268,9 +277,10 @@ describe.skipIf(!HAVE_SERVERS)('the acceptance criteria, app and assistant toget
     for (const [tool, args] of Object.entries(running)) await check(tool, args)
   }, 60000)
 
-  // The profile without what only the sync and the journal count: revisions and stamps.
-  const plain = v => JSON.parse(JSON.stringify(v, (k, x) => (/^_/.test(k) || k === 'edited' || k === 'deleted' ? undefined : x)))
+  // The profile without what only the sync and the journal count: revisions and stamps (`t` is a day's own).
+  const plain = v => JSON.parse(JSON.stringify(v, (k, x) => (/^_/.test(k) || k === 't' || k === 'edited' || k === 'deleted' ? undefined : x)))
   it('criterion 8: undo_last_change brings back what was there before the change', async () => {
+    await srv.appSave('me', withBody)
     await open()
     const [e] = (await ai('get_workout', { workout_id: 'w1' })).entries
     const changes = {
@@ -283,6 +293,10 @@ describe.skipIf(!HAVE_SERVERS)('the acceptance criteria, app and assistant toget
       delete_routine: { routine_id: 'legs', confirm: true },
       set_day_plan: { date: TODAY, routine_ids: ['push', 'pull'] },
       update_week_plan: { days: { monday: ['push'], friday: [] } },
+      log_bodyweight: { date: day(-20), weight: 81 }, delete_bodyweight: { date: day(-20), confirm: true },
+      log_measurements: { date: day(-20), values: { waist: 84, chest: null } }, delete_measurements: { date: day(-20), confirm: true },
+      create_exercise: { name: 'Belt squat of our gym', body_part: 'upper legs', equipment: 'leverage machine' }, update_exercise: { exercise: 'c1', name: 'Attic press', mode: 'time' },
+      batch: { operations: [{ tool: 'delete_measurements', params: { date: day(-20), confirm: true } }, { tool: 'update_routine', params: { routine_id: 'push', name: 'Push heavy' } }] },
     }
     const was = stored()
     for (const [tool, args] of Object.entries(changes)) {
