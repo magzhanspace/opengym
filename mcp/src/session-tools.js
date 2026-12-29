@@ -94,10 +94,11 @@ export const getActiveSession = {
 /* ---------- sending ---------- */
 
 // A set as this side saw it. The phone compares only the fields named here, so an effort or a grade
-// nobody gave is named too: one the user adds meanwhile is then their change.
+// nobody gave is named too: one the user adds meanwhile is then their change. The note, the tag and the
+// bands go when the set goes, so they are named as well.
 const NOT_GIVEN = { rir: null, rpe: null, incline: null }
 function seenSet(S, e, row) {
-  const v = readSet(S, e, row)
+  const v = { ...readSet(S, e, row), note: row.note ?? null, tag: row.tag ?? null, bands: row.bands ?? null }
   return v.L ? { ...v, L: { ...NOT_GIVEN, ...v.L }, R: { ...NOT_GIVEN, ...v.R } } : { ...NOT_GIVEN, ...v }
 }
 // What an operation is about, as it is in `session`: weights in the profile's unit, as the operations are.
@@ -114,7 +115,7 @@ function baseOf(session, o, S) {
     // The sets go with the exercise, so a number the user put in one of them meanwhile counts too. All
     // of them, warm-ups and done ones as well: one that is missing here reads as added since.
     case 'exercise_replace': case 'exercise_remove':
-      return { ...o, base: { exercise: e.id, done: (e.sets || []).filter(s => doneUnits(s) > 0).length, sets: (e.sets || []).map(s => ({ sid: s.sid, ...seenSet(S, e, s), note: s.note ?? null, tag: s.tag ?? null, bands: s.bands ?? null })) } }
+      return { ...o, base: { exercise: e.id, done: (e.sets || []).filter(s => doneUnits(s) > 0).length, sets: (e.sets || []).map(s => ({ sid: s.sid, ...seenSet(S, e, s) })) } }
     case 'exercise_update': return { ...o, base: { note: e.note || null } }
     case 'set_add': case 'set_count': return { ...o, base: { count: workSetCount(e) } }
     case 'rest_set': return { ...o, base: { seconds: ownExerciseRest(e.target) } }

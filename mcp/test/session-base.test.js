@@ -43,6 +43,12 @@ describe('the phone, given what this side saw', () => {
     'a side without an effort': [reps, [{ sid: 'x', sides: { L: side(20, 8), R: side(20, 8) } }], s => { s.sides.L.rpe = 9 }],
     'a hold': [{ mode: 'time', sets: 1, sec: 30 }, [{ sid: 'x', sec: 30, w: 0 }], s => { s.sec = 45 }],
     'cardio without a grade': [{ mode: 'cardio', sets: 1, min: 10, speed: 8 }, [{ sid: 'x', min: 10, speed: 8 }], s => { s.incline = 3 }],
+    'a set without a note': [reps, [{ sid: 'x', w: 20, r: 8 }], s => { s.note = 'elbow' }],
+    'a set with a note': [reps, [{ sid: 'x', w: 20, r: 8, note: 'elbow' }], s => { s.note = 'knee' }],
+    'a set without a tag': [reps, [{ sid: 'x', w: 20, r: 8 }], s => { s.tag = 'drop' }],
+    'a set without bands': [reps, [{ sid: 'x', w: 20, r: 8 }], s => { s.bands = ['red'] }],
+    'a set with bands': [reps, [{ sid: 'x', w: 20, r: 8, bands: ['red'] }], s => { s.bands = ['red', 'blue'] }],
+    'a set per side without a note': [reps, [{ sid: 'x', sides: { L: side(20, 8), R: side(20, 8) } }], s => { s.note = 'elbow' }],
   }
   const phone = (target, sets) => ({ ...S, active: { id: 's1', d: '2026-12-29', start: 1000, cur: 0, entries: [{ eid: 'e1', id: '0294', target, sets: structuredClone(sets) }, { eid: 'e2', id: '0025', target: reps, sets: [{ sid: 'z', w: 60, r: 5 }] }] } })
   for (const [name, [target, sets, touch]] of Object.entries(KINDS)) {
@@ -58,6 +64,33 @@ describe('the phone, given what this side saw', () => {
       })
     }
   }
+  for (const [name, mark] of Object.entries({ note: { note: 'elbow' }, tag: { tag: 'drop' }, bands: { bands: ['red'] } })) {
+    test(`a set the user gave a ${name} meanwhile is not removed`, () => {
+      const P = phone(reps, [{ sid: 'x', w: 20, r: 8 }, { sid: 'y', w: 20, r: 8 }])
+      const ops = withBase(sessionSnapshot(P), [{ op: 'set_remove', eid: 'e1', sid: 'x' }], S)
+      expect(applySessionBatch(structuredClone(P), { id: 'b1', ops, sessionId: 's1' }).status).toBe('applied')
+      Object.assign(P.active.entries[0].sets[0], mark)
+      expect(applySessionBatch(P, { id: 'b2', ops, sessionId: 's1' }).parts[0]).toMatchObject({ status: 'skipped', reason: 'kept_user_value' })
+      expect(P.active.entries[0].sets).toHaveLength(2)
+    })
+  }
+  test('an empty note, tag or list of bands is none: neither there nor added is it a change', () => {
+    const empty = { note: '', tag: '', bands: [] }, plain = { sid: 'x', w: 20, r: 8 }
+    for (const op of [{ op: 'exercise_replace', eid: 'e1', exercise: '0289' }, { op: 'exercise_remove', eid: 'e1' }, { op: 'set_remove', eid: 'e1', sid: 'x' }]) {
+      for (const [seen, now] of [[plain, { ...plain, ...empty }], [{ ...plain, ...empty }, plain]]) {
+        const ops = withBase(sessionSnapshot(phone(reps, [seen, { sid: 'y', w: 20, r: 8 }])), [op], S)
+        expect(applySessionBatch(phone(reps, [now, { sid: 'y', w: 20, r: 8 }]), { id: 'b', ops, sessionId: 's1' }).status).toBe('applied')
+      }
+    }
+  })
+  test('a set with one side done stays with its exercise when that is swapped, and so does what the user puts in the other side', () => {
+    const P = phone(reps, [{ sid: 'x', sides: { L: side(20, 8, true), R: side(20, 8) } }])
+    const ops = withBase(sessionSnapshot(P), [{ op: 'exercise_replace', eid: 'e1', exercise: '0289' }], S)
+    P.active.entries[0].sets[0].sides.R.r = 6
+    expect(applySessionBatch(P, { id: 'b', ops, sessionId: 's1' }).status).toBe('applied')
+    expect(P.active.entries.map(e => e.id)).toEqual(['0294', '0289', '0025'])
+    expect(P.active.entries[0].sets).toMatchObject([{ sid: 'x', sides: { L: { r: 8, done: true }, R: { r: 6 } } }])
+  })
   test('a side that was done already is changed with allow_done, and is no change of the user\'s', () => {
     const P = phone(reps, [{ sid: 'x', sides: { L: side(20, 8, true), R: side(20, 8) } }])
     const run = op => applySessionBatch(structuredClone(P), { id: 'b', ops: withBase(sessionSnapshot(P), [{ op: 'set_update', eid: 'e1', sid: 'x', ...op }], S), sessionId: 's1' }).parts[0]
