@@ -409,8 +409,8 @@ export function createJournal({ fileOf, write, now = Date.now }) {
   }
 
   /**
-   * The entry an undo is about, checked: { entry } or { refuse: { status, body } }. Without an id,
-   * the last change by MCP that still stands.
+   * The entry an undo is about, checked: { entry, since: those after it } or { refuse: { status, body } }.
+   * Without an id, the last change by MCP that still stands.
    */
   function target(uid, S, { id = null, scopes = null } = {}) {
     const no = (status, code, error, extra) => ({ refuse: { status, body: { error, code, ...extra } } });
@@ -420,7 +420,8 @@ export function createJournal({ fileOf, write, now = Date.now }) {
     if (miss) return { miss, entry: v };
     if (v.undone) return no(409, 'already-undone', 'this change was undone already', { undone: v.undone });
     if (v.lost || (!v.items.length && !v.inverse)) return no(409, 'not-undoable', 'what this change replaced is no longer kept', { change_id: v.id });
-    return { entry: v };
+    const rows = load(uid, S).changes;
+    return { entry: v, since: rows.slice(rows.findIndex(r => r.v === v) + 1).map(r => r.v) };
   }
 
   /** Whether { type, id } still lies in the bin beside the document "S", as far as "scopes" see it. */
@@ -458,12 +459,74 @@ function placeWorkout(xs, w, at = xs.length) {
   xs.splice(i < 0 ? xs.length : i, 0, w);
 }
 
+// What the working weights (exWeights) need of the app's own rules: which load of an exercise is the
+// better one, and the best a workout holds. Hand copies of beatsWeight (exercises.js, the ids are the
+// catalogue's assistance machines) and bestWeightForEntry (history.js), compared by
+// frontend/src/lib/kept-weight-parity.test.js.
+const ASSISTED = new Set(['0009', '0015', '0017', '0019', '0572', '1027', '1431', '1432', '2364', '2749']);
+function assisted(S, id) {
+  const own = list(S.customEx).find(e => String(e?.id) === id);
+  if (!own) return ASSISTED.has(id);
+  return typeof own.assisted === 'boolean' ? own.assisted : own.eq === 'leverage machine' && /\bassist(ed)?\b/i.test(String(own.n || ''));
+}
+const beats = (less, w, prev) => w > 0 && (!(prev > 0) || (less ? w < prev : w > prev));
+const warmup = s => (s.phase ? /^warm[-_]?up$/i.test(String(s.phase).trim()) : s.warmup === true);
+/** The best load "workout" holds for the exercise, 0 for none. */
+export function bestLoad(S, workout, id) {
+  const less = assisted(S, id);
+  let best = 0;
+  for (const e of list(workout?.entries)) {
+    if (String(e?.id) !== id) continue;
+    const sets = list(e.sets).filter(isMap), mode = s => s.mode || e.target?.mode || (s.sec != null || s.min != null ? 'time' : 'reps');
+    const done = sets.filter(s => !warmup(s)).flatMap(s => (s.sides?.L && s.sides?.R ? [s.sides.L, s.sides.R] : [s]).filter(x => x.done === true).map(x => [mode(s), Number(x.w)]));
+    const reps = done.filter(([m]) => m === 'reps');
+    const loads = (reps.length ? reps : done).map(([, w]) => w).filter(w => Number.isFinite(w) && (w > 0 || !less));
+    // A record from before sets carried their loads says only its top one.
+    const top = loads.length || sets.some(warmup) || [e.target || {}, ...sets].some(s => mode(s) !== 'reps') ? loads : [Number(e.topW)];
+    for (const w of top) if (beats(less, w, best)) best = w;
+  }
+  return best;
+}
+const bestLeft = (S, id) => {
+  const less = assisted(S, id);
+  let best;
+  for (const w of list(S.workouts)) { const top = bestLoad(S, w, id); if (beats(less, top, best?.w)) best = { w: top, d: w.d }; }
+  return best;
+};
+/* The working weight "kept" once the workout "was" reads as "now" (undefined: gone), as an edit in the
+   app settles it (session-edit.js): it goes with the workout it came from, any other stays. */
+function settled(S, id, kept, was, now) {
+  if (!isMap(kept) || !(kept.w > 0)) return kept;
+  const less = assisted(S, id), from = bestLoad(S, was, id), to = bestLoad(S, now, id);
+  if (kept.w !== from) return kept;
+  if (beats(less, from, to)) return bestLeft(S, id);
+  return kept.d === was.d && beats(less, to, from) ? { w: to, d: now.d } : kept;
+}
+/* "before", the working weight an undo gives back, with what the workouts did since: the undone change
+   may have hidden them all, as its own weight was the better one. "since" are the later entries. */
+function keptSince(S, id, before, entry, since) {
+  const mine = new Set(entry.items.filter(i => i.key === 'workouts').map(i => i.id)), was = new Map();
+  for (const v of since) for (const i of v.items) {
+    if (i.key !== 'workouts' || mine.has(i.id) || was.has(i.id)) continue;
+    was.set(i.id, i.what === 'added' ? null : i.before);
+  }
+  let kept = before;
+  for (const [k, w] of was) if (w) kept = settled(S, id, kept, w, valueOf(S, 'workouts', k));
+  const less = assisted(S, id);
+  for (const [k, w] of was) {
+    const now = w === null ? valueOf(S, 'workouts', k) : null, top = now ? bestLoad(S, now, id) : 0;
+    if (beats(less, top, isMap(kept) ? kept.w : Number(kept) || 0)) kept = { w: top, d: now.d };
+  }
+  return kept;
+}
+
 /**
  * "cur" with the records of "entry" as they were before it, stamped at "at" so that every device's
  * merge takes them over what the entry wrote. → { next }, { conflicts: [items] }, or { unit } when
  * the entry holds loads in another unit than the profile has now: its numbers would lie.
+ * "since": the entries after it, which say what the working weights would be without it.
  */
-export function undoState(cur, entry, at) {
+export function undoState(cur, entry, at, since = []) {
   if (otherUnit(cur, entry)) return { unit: entry.unit };
   // An order still stands while the routines both know follow each other the way it left them.
   const ids = xs => list(xs).map(id => ({ id }));
@@ -514,6 +577,23 @@ export function undoState(cur, entry, at) {
       // A setting that is gone carries no stamp of its own but this one (stampPut stamps values).
       delete next[key];
       next.edited = { ...(isMap(next.edited) ? next.edited : {}), [key]: at };
+    }
+  }
+  // The working weights last, from the workouts as they are now: what the rest of the training and
+  // its later changes make of them without this entry.
+  const weights = isMap(next.exWeights) ? next.exWeights : null;
+  const weigh = (id, v) => { if (v === undefined) delete weights[id]; else weights[id] = v; };
+  const own = new Set(entry.items.filter(i => i.key === 'exWeights').map(i => String(i.id)));
+  if (weights) {
+    for (const id of own) weigh(id, keptSince(next, id, weights[id], entry, since));
+    for (const i of entry.items) {
+      const was = i.key === 'workouts' ? valueOf(cur, 'workouts', i.id) : null;
+      // A weight a merge took from the entry's workout (sync-merge.js) goes with it too.
+      for (const id of new Set(list(was?.entries).map(e => String(e?.id)))) {
+        if (own.has(id) || weights[id]?.d !== was.d) continue;
+        const now = valueOf(next, 'workouts', i.id);
+        if (beats(assisted(next, id), bestLoad(next, was, id), bestLoad(next, now, id))) weigh(id, settled(next, id, weights[id], was, now));
+      }
     }
   }
   if (order) {

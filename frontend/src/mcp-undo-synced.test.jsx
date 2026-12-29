@@ -128,6 +128,77 @@ describe.skipIf(!HAVE_SERVERS)('undo of a change the open app has taken in', () 
     expect(training(stored())).toEqual(was)
   }, 30000)
 
+  // What the other device logged meanwhile counts for the working weight once the assistant's change
+  // is gone, though that change's heavier weight hid it when the two copies were merged.
+  const kept = d => d.exWeights[ROW]
+  const logged = (id, iso, w) => s => {
+    s.workouts.push(workout(id, iso, [[ROW, [done(w, 5)]]], []))
+    if (w > (s.exWeights[ROW]?.w || 0)) s.exWeights[ROW] = { w, d: iso }
+  }
+  const w1To70 = over => async () => { const e = await entryOf('w1'); return ['update_workout', { workout_id: 'w1', ...over, operations: rows({ sets: e.sets.slice(0, over?.sets || 1), eid: e.eid }, { weight: 70 }), sets: undefined }] }
+  const HEAVIER = {
+    'one set at 70': w1To70(),
+    'two sets at 70': w1To70({ sets: 2 }),
+    'a set at 70 and another day': w1To70({ date: day(-6) }),
+    'a new workout at 70': async () => ['log_workout', { date: day(0), name: 'Pull', exercises: [{ exercise: ROW, sets: [{ weight: 70, reps: 3 }] }] }],
+  }
+  const conflicting = async mine => { await change(mine); await push(); await pull(); await push() }
+  const settle = async () => { await change(s => { s.restSec = 88 }); await push(); await pull(); await push(); expect(stored().restSec).toBe(88) }
+  for (const [name, call] of Object.entries(HEAVIER)) {
+    it(`${name}, and a workout at 65 logged on the page meanwhile: undo leaves 65`, async () => {
+      const w1 = plain(stored().workouts.find(w => w.id === 'w1'))
+      const [tool, args] = await call()
+      const r = await ai(tool, args)
+      expect(r.saved, JSON.stringify(r)).toBe(true)
+      expect(kept(stored()).w).toBe(70)
+      await conflicting(logged('mine', day(0), 65))
+      expect(kept(stored()).w).toBe(70)
+      const u = await ai('undo_last_change', { confirm: true })
+      expect(u, JSON.stringify(u)).toMatchObject({ saved: true, undone: r.change_id })
+      expect(kept(stored())).toEqual({ w: 65, d: day(0) })
+      await settle()
+      expect(kept(stored())).toEqual({ w: 65, d: day(0) })
+      expect(kept(S())).toEqual({ w: 65, d: day(0) })
+      expect(stored().workouts.map(w => w.id)).toEqual(['w0', 'w1', 'mine'])
+      expect(plain(stored().workouts.find(w => w.id === 'w1'))).toEqual(w1)
+    }, 30000)
+  }
+  it('a workout logged with the change already on the page counts the same', async () => {
+    const [tool, args] = await HEAVIER['one set at 70']()
+    await ai(tool, args)
+    await pull()
+    await change(logged('mine', day(0), 65))
+    await push()
+    expect((await ai('undo_last_change', { confirm: true })).saved).toBe(true)
+    await settle()
+    expect(kept(stored())).toEqual({ w: 65, d: day(0) })
+  }, 30000)
+  it('a lighter workout logged meanwhile leaves the working weight as it was before', async () => {
+    const [tool, args] = await HEAVIER['one set at 70']()
+    await ai(tool, args)
+    await conflicting(logged('mine', day(0), 52.5))
+    expect((await ai('undo_last_change', { confirm: true })).saved).toBe(true)
+    await settle()
+    expect(kept(stored())).toEqual({ w: 55, d: day(-7) })
+  }, 30000)
+  for (const n of [0, -1]) it(`a workout deleted on the page meanwhile does not come back as the working weight (one logged ${n ? 'for yesterday' : 'today'} undone)`, async () => {
+    const [tool, args] = await HEAVIER['a new workout at 70']()
+    await ai(tool, { ...args, date: day(n) })
+    await conflicting(s => { s.workouts = s.workouts.filter(w => w.id !== 'w1'); s.exWeights[ROW] = { w: 50, d: day(-14) } })
+    expect((await ai('undo_last_change', { confirm: true })).saved).toBe(true)
+    await settle()
+    expect(stored().workouts.map(w => w.id)).toEqual(['w0'])
+    expect(kept(stored())).toEqual({ w: 50, d: day(-14) })
+  }, 30000)
+  it('a heavier workout of the page is never written over: 75 stays', async () => {
+    const [tool, args] = await HEAVIER['one set at 70']()
+    await ai(tool, args)
+    await conflicting(logged('mine', day(0), 75))
+    const u = await ai('undo_last_change', { confirm: true })
+    expect(u).toMatchObject({ saved: false, conflict: true, code: 'UNDO_CONFLICT' })
+    expect(kept(stored())).toEqual({ w: 75, d: day(0) })
+  }, 30000)
+
   const MINE = {
     'a set of the same workout': ['update_workout, a heavier set on another day', s => { const x = s.workouts.find(v => v.id === 'w1'); x.entries[0].sets[0].r = 6; x._ts = Date.now() + 1000 }, 'workouts'],
     'the working weight': ['update_workout, a heavier set on another day', s => { s.exWeights[ROW] = { w: 72.5, d: day(0) } }, 'exWeights'],
