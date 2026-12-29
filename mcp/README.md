@@ -72,7 +72,7 @@ where to allow it, so the assistant can tell you instead of saying openGym canno
 |---|---|
 | `list_routines` | What routines are saved in my profile? (names + exercise counts) |
 | `get_routine` | What does the Push Day routine prescribe? (sets/reps/weight and rest per exercise) |
-| `preview_session` | What will the app actually put on screen when I start this routine — after the progression policy and my history have overridden the plan? |
+| `preview_session` | What will the app actually put on screen when I start this routine — after the progression policy and my history have overridden the plan? A day with several routines comes back as one session, each exercise with its `routine_id`. |
 | `get_week_plan` | What's planned when: the next seven days with their routines and how each was decided (coach week, a pinned or skipped session, an override, the weekday plan), the current coach week when one is running, and the weekday table. |
 | `list_workouts` | Recent sessions — newest first, with dates, sets done/planned, volume, duration, PRs. |
 | `get_workout` | Full set-by-set breakdown of one session, by `workout_id` or by date, with an `eid` per exercise and a `sid` per set: what a correction names them by. On a day with two sessions the date alone returns both ids to pick from rather than guessing at one. `form_videos` says how many sets were filmed; the videos themselves never leave the app. A set with a note of its own (set menu → Note) carries it as `sets[].note`. |
@@ -139,6 +139,9 @@ sessions from the last session (`starts_from`). Ask `preview_session` before nam
 
 An exercise merged into another in the app (an exercise's details → Merge into…) reads as the one
 it went into everywhere, also in a workout another device logged against it before it synced.
+
+"Today" is the user's date by the time zone the app stamps on a reminder. A profile that holds none is
+read by the server's clock, and then the answer carries `date_warning` with the date it took.
 
 Each tool returns JSON the LLM can format as it likes; structured fields (sets, dates, levels)
 are pre-formatted into human-readable labels in `src/labels.js` so the LLM doesn't need to

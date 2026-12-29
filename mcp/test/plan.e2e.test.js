@@ -66,6 +66,22 @@ describe.skipIf(!HAVE_API)('the plan of a day', () => {
     expect(srv.stored(UID).week).toEqual({ 5: ['r3'] })
   })
 
+  test('no time zone in the profile: every answer by date names the date it took and warns', async () => {
+    await srv.appSave(UID, S => { S.reminder = { on: false } })
+    const w = await ai('get_week_plan')
+    expect(w.date_warning).toContain(w.today)
+    const t = next(w.today, 1)
+    const texts = [
+      await ai('set_day_plan', { date: t, routine_ids: ['r2', 'r3'], dry_run: true }),
+      await ai('set_day_plan', { date: next(w.today, -1), rest: true }),
+      await ai('set_day_plan', { date: t, routine_ids: ['r2', 'r3'] }),
+      await ai('preview_session', { date: t }),
+    ].map(r => r.date_warning)
+    expect(texts).toEqual([w.date_warning, w.date_warning, w.date_warning, w.date_warning])
+    expect((await ai('preview_session', { date: t })).session_name).toBe('Pull + Legs')
+    await srv.appSave(UID, S => { S.reminder = { on: true, time: '08:00', tz: 'Asia/Almaty' } })
+  })
+
   test('a coach week: pin, skip and unpin its sessions', async () => {
     await srv.appSave(UID, S => { S.queue = { label: 'Week 1', ids: ['r2', 'r3'], since: Date.now() - 1000, startsOn: today }; S.dayPlan = {}; S.week = {} })
     const t = next(today, 2)
@@ -76,6 +92,10 @@ describe.skipIf(!HAVE_API)('the plan of a day', () => {
     const w = await ai('get_week_plan')
     expect(w.coach_week.sessions.map(s => s.state)).toEqual(['skipped', 'next'])
     expect(srv.stored(UID).workouts).toEqual([])
+    // The weekly plan rides along with a coach week, and the answer says so.
+    const wk = await ai('update_week_plan', { days: { monday: ['r1'] }, dry_run: true })
+    expect(wk).toMatchObject({ dry_run: true, warnings: [{ code: 'coach-week-running' }] })
+    expect(wk.date_warning).toBeUndefined()
     await ai('skip_session', { routine_id: 'r2', skip: false })
     expect((await ai('get_week_plan')).coach_week.sessions[0].state).toBe('next')
   })

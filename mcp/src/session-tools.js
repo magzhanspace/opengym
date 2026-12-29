@@ -6,7 +6,7 @@
    The rules of applying are frontend/src/lib/session-ops.js, the same code the phone runs: it is
    run here on a copy first, so a mistake is answered at once and dry_run shows what would happen. */
 import { z } from 'zod'
-import { entryView, withCustomsIndexed } from './tools.js'
+import { entryView, withCustomsIndexed, userToday } from './tools.js'
 import { getState, currentProfile } from './state.js'
 import { apiConfig, apiFetch, profilePaths } from './api-client.js'
 import { budget, checkOwner, writeProfile, idemOf, problemsAnswer, needConfirm, fail } from './write-core.js'
@@ -19,7 +19,6 @@ import { readSet } from '../../frontend/src/lib/entry-ops.js'
 import { findEntry, findSet } from '../../frontend/src/lib/session-ids.js'
 import { ownExerciseRest } from '../../frontend/src/lib/supersetFlow.js'
 import { effectiveRoutineIds } from '../../frontend/src/lib/history.js'
-import { profileToday } from '../../frontend/src/lib/day-plan.js'
 import { sessionOpsToRoutines } from '../../frontend/src/lib/routine-from-session.js'
 
 // The phone holds a request open while the app is on screen, so its answer comes in a second or
@@ -307,13 +306,14 @@ export const startSession = {
     const seen = await l.now()
     if (seen.state === 'active' && seen.session && !p.idempotency_key) return refusedView({ ...seen, code: 'session-active' }, p)
     const S = getState()
-    const ids = p.routine_ids || (S ? effectiveRoutineIds(S, profileToday(S).today, profileToday(S).today) : [])
-    if (!ids.length) return problemsAnswer([{ code: 'nothing_planned', field: 'routine_ids', problem: S?.routines ? 'nothing is planned today; name the routines' : 'this connection does not see the plan; name the routines, or allow Plans in Settings' }])
+    const day = !p.routine_ids && S ? userToday(S) : null
+    const ids = p.routine_ids || (day ? effectiveRoutineIds(S, day.today, day.today) : [])
+    if (!ids.length) return { ...day?.note, ...problemsAnswer([{ code: 'nothing_planned', field: 'routine_ids', problem: S?.routines ? 'nothing is planned today; name the routines' : 'this connection does not see the plan; name the routines, or allow Plans in Settings' }]) }
     const known = S?.routines
     const lost = known ? ids.filter(id => !known.some(r => r?.id === id)) : []
     if (lost.length) return problemsAnswer(lost.map(id => ({ code: 'unknown-routine', field: 'routine_ids', problem: `no routine with id ${JSON.stringify(id)}`, candidates: known.map(r => ({ id: r.id, name: r.name })) })))
     const names = ids.map(id => known?.find(r => r.id === id)?.name || id)
-    const warn = seen.state === 'stale' || seen.state === 'unknown' ? { warning: ONSCREEN[seen.state] } : {}
+    const warn = seen.state === 'stale' || seen.state === 'unknown' ? { warning: ONSCREEN[seen.state], ...day?.note } : { ...day?.note }
     if (p.dry_run) return { saved: false, dry_run: true, would_start: { routine_ids: ids, routine_names: names }, state: seen.state || null, ...warn }
     const sent = await send(l, { tool: 'start_session', params: { ...p, routine_ids: ids }, ops: [{ op: 'start', routineIds: ids }], seen, needsSession: false, summary: `Start ${names.join(' + ')}` })
     return sent.answer || { ...sent.view, routine_ids: ids, routine_names: names, ...warn }

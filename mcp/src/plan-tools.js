@@ -2,11 +2,11 @@
    skip_session, move_day_plan, update_week_plan. The rules are frontend/src/lib/day-plan.js, the
    ones the Home and Plan screens follow; the save is write-core.js. */
 import { z } from 'zod'
-import { isoDate, getWeekPlan } from './tools.js'
+import { isoDate, getWeekPlan, userToday } from './tools.js'
 import { localUid, withProfile, currentProfile } from './state.js'
 import { writeProfile, writeFields } from './write-core.js'
 import { WEEKDAYS } from '../../frontend/src/lib/routine-write.js'
-import { setDayPlan, pinSession, unpinSession, skipSession, moveDay, setWeekPlan, profileToday } from '../../frontend/src/lib/day-plan.js'
+import { setDayPlan, pinSession, unpinSession, skipSession, moveDay, setWeekPlan } from '../../frontend/src/lib/day-plan.js'
 
 const routineId = z.string().min(1).max(80).describe('From list_routines.')
 // The next seven days as get_week_plan tells them, from the document just changed.
@@ -21,13 +21,17 @@ const plan = (name, description, schema, run, summary) => ({
   name, description, schema: { ...schema, ...writeFields },
   handler: async (p, { env = process.env, fetchImpl } = {}) => writeProfile({
     tool: name, params: p, env, fetchImpl, current: daysOf,
-    change: S => {
-      const r = run(S, p, profileToday(S).today)
-      if (r.problems) return r
+    change: (S, { now }) => {
+      const { today, note } = userToday(S, now)
+      const r = run(S, p, { today, now })
+      // The weekly plan has no date in it, so the server's clock does not matter there.
+      const notes = { ...(name === 'update_week_plan' ? {} : note), ...(r.warnings ? { warnings: r.warnings } : {}) }
+      if (r.problems) return { ...r, notes }
       const changes = r.changes || []
       return {
+        notes,
         summary: summary(p, S), changed: changes.map(c => ({ ...c, before: named(S, c.before), after: named(S, c.after) })), unchanged: !changes.length,
-        shown: r.warnings ? { warnings: r.warnings } : {}, full: daysOf(S),
+        full: daysOf(S),
       }
     },
   }),
@@ -46,10 +50,10 @@ export const setDayPlanTool = plan('set_day_plan', [
   routine_ids: z.array(routineId).min(1).max(10).optional(),
   rest: z.literal(true).optional().describe('A rest day on that date.'),
   clear: z.literal(true).optional().describe('Drop what was set for that date: the weekly plan counts again.'),
-}, (S, p, today) => {
+}, (S, p, at) => {
   const given = ['routine_ids', 'rest', 'clear'].filter(k => p[k] !== undefined)
   if (given.length !== 1) return { problems: [{ code: 'choose_one', field: 'routine_ids', problem: 'pass exactly one of routine_ids, rest, clear' }] }
-  return setDayPlan(S, p.date, { [given[0]]: p[given[0]] }, { today })
+  return setDayPlan(S, p.date, { [given[0]]: p[given[0]] }, at)
 }, (p, S) => (p.rest ? `${p.date} is a rest day` : p.clear ? `${p.date} follows the weekly plan again` : `${p.date}: ${names(S, p.routine_ids)}`))
 
 export const pinSessionTool = plan('pin_session', [
@@ -59,9 +63,9 @@ export const pinSessionTool = plan('pin_session', [
   date: isoDate().describe('YYYY-MM-DD, today or later.'),
   routine_id: routineId.optional(),
   unpin: z.literal(true).optional(),
-}, (S, p, today) => {
+}, (S, p, at) => {
   if (!!p.routine_id === !!p.unpin) return { problems: [{ code: 'choose_one', field: 'routine_id', problem: 'pass routine_id to pin, or unpin: true' }] }
-  return p.unpin ? unpinSession(S, p.date, { today }) : pinSession(S, p.routine_id, p.date, { today })
+  return p.unpin ? unpinSession(S, p.date, at) : pinSession(S, p.routine_id, p.date, at)
 }, (p, S) => (p.unpin ? `Unpinned ${p.date}` : `Pinned ${names(S, [p.routine_id])} to ${p.date}`))
 
 export const skipSessionTool = plan('skip_session', [
@@ -70,7 +74,7 @@ export const skipSessionTool = plan('skip_session', [
 ].join(' '), {
   routine_id: routineId,
   skip: z.boolean().optional().describe('true without it; false to take the skip back.'),
-}, (S, p, today) => skipSession(S, p.routine_id, p.skip !== false, { today }),
+}, (S, p, at) => skipSession(S, p.routine_id, p.skip !== false, at),
 (p, S) => `${p.skip === false ? 'No longer skipped' : 'Skipped'}: ${names(S, [p.routine_id])}`)
 
 export const moveDayPlanTool = plan('move_day_plan', [
@@ -80,7 +84,7 @@ export const moveDayPlanTool = plan('move_day_plan', [
 ].join(' '), {
   from: isoDate().describe('YYYY-MM-DD, today or later.'),
   to: isoDate().describe('YYYY-MM-DD, today or later.'),
-}, (S, p, today) => moveDay(S, p.from, p.to, { today }), p => `Moved the plan of ${p.from} to ${p.to}`)
+}, (S, p, at) => moveDay(S, p.from, p.to, at), p => `Moved the plan of ${p.from} to ${p.to}`)
 
 export const updateWeekPlanTool = plan('update_week_plan', [
   'Change the weekly plan, the days that repeat every week: {days: {monday: [routine ids], thursday: []}}. An empty list is a rest day.',
@@ -89,9 +93,9 @@ export const updateWeekPlanTool = plan('update_week_plan', [
 ].join(' '), {
   days: z.strictObject(Object.fromEntries(WEEKDAYS.map(d => [d, z.array(routineId).max(10).optional()]))),
   full: z.boolean().optional().describe('These are all the days there are.'),
-}, (S, p, today) => {
+}, (S, p, at) => {
   if (!Object.keys(p.days).length && !p.full) return { problems: [{ code: 'nothing', field: 'days', problem: 'name at least one weekday' }] }
-  return setWeekPlan(S, { ...p.days, ...(p.full ? { full: true } : {}) }, { today })
+  return setWeekPlan(S, { ...p.days, ...(p.full ? { full: true } : {}) }, at)
 }, () => 'Changed the weekly plan')
 
 export const PLAN_TOOLS = [setDayPlanTool, pinSessionTool, skipSessionTool, moveDayPlanTool, updateWeekPlanTool]

@@ -124,6 +124,7 @@ const sameDocument = (a, b) => JSON.stringify({ ...a, _ts: 0 }) === JSON.stringi
  *   { answer }                                 a ready answer, nothing is saved (a duplicate, say)
  *   { summary, changed, shown?, full?, dry? }  `shown` is always in the answer, `full` with verbose,
  *                                              `dry` instead of { would_save: shown } on a dry run
+ * and with any of them but `answer` { notes }: warnings, at the top of the answer whatever it is.
  * `current(S)` is what a conflict shows of the document as it is now, inside what the token reads.
  */
 export async function writeProfile({ tool, params = {}, env = process.env, fetchImpl, needs = [], change, current }) {
@@ -156,14 +157,14 @@ export async function writeProfile({ tool, params = {}, env = process.env, fetch
     // default filled in here) would be stamped as an edit made now and land on every device.
     const S = structuredClone(doc)
     const out = change(S, { now, dryRun })
-    if (out.problems) return problemsAnswer(out.problems)
+    if (out.problems) return { ...problemsAnswer(out.problems), ...out.notes }
     if (out.answer) return out.answer
     const { summary = null, changed = [], shown = {} } = out
     const extra = params.verbose && out.full ? out.full : {}
-    if (dryRun) return { saved: false, dry_run: true, summary, changed, ...(out.dry || (Object.keys(shown).length ? { would_save: shown } : {})), ...extra, revision: rev }
-    if (!changed.length && (out.unchanged || sameDocument(S, doc))) return { saved: false, unchanged: true, summary: 'Nothing to change: it is already so.', changed: [], ...shown, ...extra, revision: rev }
+    if (dryRun) return { saved: false, dry_run: true, summary, changed, ...(out.dry || (Object.keys(shown).length ? { would_save: shown } : {})), ...out.notes, ...extra, revision: rev }
+    if (!changed.length && (out.unchanged || sameDocument(S, doc))) return { saved: false, unchanged: true, summary: 'Nothing to change: it is already so.', changed: [], ...shown, ...out.notes, ...extra, revision: rev }
 
-    const answer = { saved: true, summary, changed, ...shown }
+    const answer = { saved: true, summary, changed, ...shown, ...out.notes }
     const put = await apiFetch(cfg, paths.data, { ...opts, method: 'PUT', body: {
       state: S, baseRev: rev,
       ...(typeof got.body.wid === 'string' ? { baseWid: got.body.wid } : typeof doc._wid === 'string' ? { baseWid: doc._wid } : {}),
