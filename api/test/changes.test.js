@@ -249,6 +249,65 @@ test('what the training made of a working weight outlives the lines of a full jo
   assert.deepEqual(g.S.exWeights[1], { w: 50, d: '2026-12-01' });
 });
 
+// Review P0 (fourth round): a file of years of training from another app, in one push.
+const imported = (n, ex, from, w = 100) => S => {
+  for (let i = 0; i < n; i++) S.workouts.push(lifted('iw' + from + 'x' + i, new Date(Date.parse('2015-01-01') + (from + i) * 86400000).toISOString().slice(0, 10), [], { entries: ex.map(id => ({ id, sets: [{ w, r: 5, done: true }] })) }));
+  for (const id of ex) if (!S.exWeights[id]) S.exWeights[id] = { w, d: S.workouts.at(-1).d };
+};
+const loadsIn = h => Buffer.byteLength(JSON.stringify(JSON.parse(fs.readFileSync(path.join(h.dir, 'u.json'), 'utf8')).loads));
+
+test('a big import, of another exercise or the same, does not cost the working weight of a workout of one\'s own', t => {
+  for (const ex of [['9'], ['1'], ['1', '9']]) for (const times of [1, 6]) {
+    const h = setup(t), id = h.write(MCP, heavier);
+    h.write(APP, S => { S.workouts.push(lifted('n', '2026-12-20', [{ w: 65 }])); });
+    for (let i = 0; i < times; i++) h.write(APP, imported(times > 1 ? 600 : 2000, ex, i * 600));
+    h.j = h.make();
+    assert.ok(h.undo(id).id);
+    assert.deepEqual(h.S.exWeights[1], { w: 65, d: '2026-12-20' }, ex + ' x ' + times);
+    assert.ok(loadsIn(h) < (ex.includes('1') ? 200000 : 2000), loadsIn(h) + ' bytes');
+  }
+});
+
+test('the loads kept of the writes are bounded in bytes', t => {
+  const h = setup(t);
+  h.write(MCP, heavier);
+  const long = 'ё'.repeat(8000);
+  for (let i = 0; i < 90; i++) h.write(APP, S => { S.workouts.push(lifted('n' + i, '2026-12-20', [], { entries: [{ id: long + i, sets: [{ w: 5, r: 5, done: true }] }] })); });
+  assert.ok(loadsIn(h) <= 1024 * 1024, loadsIn(h) + ' bytes');
+  assert.ok(loadsIn(h) > 900 * 1024);
+});
+
+test('a damaged row of the loads is as good as none: an undo writes only weights, and never fails', t => {
+  const damaged = change => {
+    const h = setup(t), id = h.write(MCP, heavier), f = path.join(h.dir, 'u.json');
+    h.write(APP, S => { S.workouts.push(lifted('n', '2027-01-15', [{ w: 65 }], { end: h.clock.t + 5000 })); });
+    h.write(APP, S => { S.workouts.push(lifted('m', '2027-01-16', [{ w: 40 }])); });
+    const d = JSON.parse(fs.readFileSync(f, 'utf8'));
+    delete d.prev;
+    change(d.loads);
+    fs.writeFileSync(f, JSON.stringify(d));
+    h.j = h.make();
+    return [h, id];
+  };
+  // Whatever is put in place of any value in any row.
+  const paths = (v, at = []) => [...(at.length ? [at] : []), ...(v && typeof v === 'object' ? Object.keys(v).flatMap(k => paths(v[k], [...at, k])) : [])];
+  let all;
+  damaged(loads => { all = paths(loads); });
+  assert.ok(all.length > 30);
+  for (const at of all) for (const bad of ['66', null, [null], {}, -1, true]) {
+    const [h, id] = damaged(loads => { const last = at.at(-1); at.slice(0, -1).reduce((x, k) => x[k], loads)[last] = bad; });
+    assert.ok(h.undo(id).id, at.join('.') + ' ' + JSON.stringify(bad));
+    const w = h.S.exWeights[1];
+    assert.ok(w === undefined || (typeof w.w === 'number' && typeof w.d === 'string'), at.join('.') + ' ' + JSON.stringify([bad, w]));
+  }
+  // The two of the review: what was trained since is still there, so it counts.
+  for (const bad of [loads => { loads[1].w[0].is.l[1] = '66'; }, loads => { loads[1].w = [null]; }]) {
+    const [h, id] = damaged(bad);
+    assert.ok(h.undo(id).id);
+    assert.deepEqual(h.S.exWeights[1], { w: 65, d: '2027-01-15' });
+  }
+});
+
 test('without the rows of what came between, an undo gives back the weight from before, or a lighter one still there', t => {
   const bare = (first, ...then) => {
     const h = setup(t), id = h.write(MCP, first), f = path.join(h.dir, 'u.json');
@@ -260,6 +319,9 @@ test('without the rows of what came between, an undo gives back the weight from 
   };
   const log = (id, d, w) => S => { S.workouts.push(lifted(id, d, [{ w }])); };
   assert.deepEqual(bare(heavier, log('n', '2026-12-20', 65)), { w: 50, d: '2026-12-01' });
+  // Done after the change and still there: it counts. Filed into the past, it does not.
+  assert.deepEqual(bare(heavier, log('n', '2027-01-16', 65), log('m', '2027-01-17', 60)), { w: 65, d: '2027-01-16' });
+  assert.deepEqual(bare(heavier, S => { S.workouts.push(lifted('n', '2027-01-16', [{ w: 85 }], { _ts: NOW + 9 })); }), { w: 50, d: '2026-12-01' });
   // The workout the weight came from is gone: what is left was lifted, the weight from before was not.
   const own = S => { log('x', '2026-12-19', 70)(S); S.exWeights[1] = { w: 70, d: '2026-12-19' }; };
   assert.deepEqual(bare(own, log('n', '2026-12-20', 45), S => { S.workouts.shift(); }), { w: 45, d: '2026-12-20' });
