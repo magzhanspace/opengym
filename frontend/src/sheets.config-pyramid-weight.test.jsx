@@ -24,7 +24,7 @@ function renderConfig(cfg, exercise = ex) {
   return { host, onSave }
 }
 const weightFields = host => [...host.querySelectorAll('.stp-w')]
-  .filter(w => w.querySelector('.stp-l')?.textContent === 'Weight (kg)')
+  .filter(w => w.querySelector('.stp-l')?.textContent.startsWith('Weight (kg)'))   // what it means may follow (lib/load-type.js)
   .map(w => w.querySelector('input.num'))
 function type(el, value) {
   Object.getOwnPropertyDescriptor(el.constructor.prototype, 'value').set.call(el, value)
