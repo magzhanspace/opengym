@@ -174,6 +174,10 @@ tags:
       The MCP connector's OAuth sign-in (docs/MCP_REMOTE.md), for Claude, ChatGPT and other
       assistants that add openGym by URL. Only with `MCP=on`, otherwise 404. What it issues is an
       ordinary scoped API token, made when the person approves it on the consent screen.
+  - name: live
+    description: >-
+      The workout in progress: a device's snapshot of it, and changes an assistant queues for the
+      device to apply. Apart from the profile's document, which never carries it.
   - name: tokens
     description: >-
       Scoped tokens (docs/API_TOKENS.md): a key a profile makes in Settings for one program, an
@@ -871,6 +875,89 @@ paths:
         '403': { description: 'A key outside what the token may change (`scope`).' }
         '409': { description: 'The revision moved (body has `state` and `rev`), or the profile never synced (`not-synced`).' }
         '429': { description: Too many writes with this token this hour. }
+  /api/token/live-session:
+    get:
+      tags: [live]
+      operationId: tokenLiveView
+      summary: The workout in progress, as the phone last said
+      description: >-
+        `state` says how far to trust it. `active`: a fresh snapshot. `none`: a device on line
+        says no workout is in progress. `stale`: the last that was heard, the device is not on
+        line. `unknown`: no device ever answered here (an app from before this channel, or one
+        that is off line). At `stale` and `unknown` a workout may be under way on the phone.
+        Needs `session` at `view`.
+      security: [{ tokenAuth: [] }]
+      responses:
+        '200':
+          description: The snapshot, how far to trust it, and what is still waiting for the phone.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LiveSession' }
+        '401': { $ref: '#/components/responses/TokenRefused' }
+        '403': { $ref: '#/components/responses/ScopeRefused' }
+  /api/token/live-session/ops:
+    post:
+      tags: [live]
+      operationId: tokenLiveOps
+      summary: Queue changes for the workout in progress
+      description: >-
+        The phone applies them, not the server: `202` says the batch waits (`queued`), and only
+        the phone's own answer moves it on. A batch waits 12 hours, a `start` 30 minutes.
+        `start`, `finish` and `discard` go alone. With `expectedRevision` another `srev` is a
+        409 and nothing is queued. The same `idem.key` again answers with the first batch.
+        Needs `session` at `apply`; counted apart from document writes
+        (`TOKEN_LIVE_OPS_PER_HOUR`, 240).
+      security: [{ tokenAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LiveOps' }
+      responses:
+        '202':
+          description: Waiting for the phone (or `replayed`, with the status the first one has now).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: { type: string }
+                  status: { $ref: '#/components/schemas/LiveStatus' }
+                  replayed: { type: boolean }
+                  srev: { type: integer }
+                  state: { type: string, enum: [active, none, stale, unknown] }
+                  exp: { type: integer, description: When it stops waiting (ms). }
+                  warning: { type: string, description: 'At `stale` and `unknown`: a workout may be under way on the phone.' }
+        '400': { description: 'Malformed (`ops`, `op-alone`, `session`, `idem`, `expected-revision`).' }
+        '401': { $ref: '#/components/responses/TokenRefused' }
+        '403': { $ref: '#/components/responses/ScopeRefused' }
+        '409': { description: 'Nothing queued: `conflict` (the workout moved on), `no-session`, or `session-active` (a start while one is in progress). Body has `srev`, `session`, `sessionId`, `state`.' }
+        '413': { description: 'Too many operations at once (`too-large`).' }
+        '422': { description: 'The key was used for another request (`idempotency-mismatch`).' }
+        '429': { description: 'Too many requests, or 20 batches already waiting (`queue-full`).' }
+    get:
+      tags: [live]
+      operationId: tokenLiveResult
+      summary: What the phone made of a batch
+      security: [{ tokenAuth: [] }]
+      parameters:
+        - { name: id, in: query, required: true, schema: { type: string } }
+        - { name: wait_ms, in: query, schema: { type: integer }, description: 'Hold the answer until the phone has answered, at most this long (and 25 s).' }
+      responses:
+        '200':
+          description: The status, and per operation what happened.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: { type: string }
+                  status: { $ref: '#/components/schemas/LiveStatus' }
+                  parts: { type: array, items: { type: object } }
+                  exp: { type: integer }
+        '401': { $ref: '#/components/responses/TokenRefused' }
+        '403': { $ref: '#/components/responses/ScopeRefused' }
+        '404': { description: 'No such batch (`unknown-batch`); results are kept a day.' }
   /api/token/data/rev:
     get:
       tags: [tokens]
@@ -2237,6 +2324,135 @@ paths:
               schema: { $ref: '#/components/schemas/Error' }
               example: { error: "too many uploads, try again later", code: "locked", retryAfter: 1200 }
 
+  /api/live-session:
+    put:
+      tags: [live]
+      operationId: liveSessionPut
+      summary: What is on this device's screen, and what it made of its batches
+      description: >-
+        The workout in progress never travels in the profile's document, and a write of the
+        document changes nothing here. `session: null` says this device has none; a body without
+        `session` only acks. Each device speaks for itself. Pictures, recordings and keys are
+        dropped from the snapshot.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [device]
+              properties:
+                device: { type: string, pattern: '^[A-Za-z0-9_-]{8,64}$' }
+                sessionId: { type: string, nullable: true }
+                session: { type: object, nullable: true }
+                acks:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      id: { type: string }
+                      status: { $ref: '#/components/schemas/LiveStatus' }
+                      parts: { type: array, items: { type: object } }
+                      inverse: { type: array, items: { type: object }, description: Operations that take it back. }
+                      sessionId: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/LiveBatches' }
+        '400': { description: 'Malformed (`device`, `session`, `acks`).' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '413': { description: 'The session is over 512 KB (`too-large`).' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+  /api/live-session/wait:
+    get:
+      tags: [live]
+      operationId: liveSessionWait
+      summary: Held open until there is a change for this device
+      description: >-
+        At most 25 s. A batch already handed over comes again after 10 s until it is acked, so a
+        device remembers the ids it applied. An `srev` the server does not hold for this device is
+        answered at once: send the session again.
+      parameters:
+        - { name: device, in: query, required: true, schema: { type: string } }
+        - { name: srev, in: query, schema: { type: integer } }
+      responses:
+        '200': { $ref: '#/components/responses/LiveBatches' }
+        '204': { description: Nothing came; ask again. }
+        '400': { description: 'No device id (`device`).' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+  /api/live-session/remote:
+    get:
+      tags: [live]
+      operationId: remoteLiveView
+      summary: The workout in progress, as the phone last said
+      description: >-
+        `state` says how far to trust it. `active`: a fresh snapshot. `none`: a device on line
+        says no workout is in progress. `stale`: the last that was heard, the device is not on
+        line. `unknown`: no device ever answered here (an app from before this channel, or one
+        that is off line). At `stale` and `unknown` a workout may be under way on the phone.
+      responses:
+        '200':
+          description: The snapshot, how far to trust it, and what is still waiting for the phone.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LiveSession' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/live-session/remote/ops:
+    post:
+      tags: [live]
+      operationId: remoteLiveOps
+      summary: Queue changes for the workout in progress
+      description: >-
+        The phone applies them, not the server: `202` says the batch waits (`queued`), and only
+        the phone's own answer moves it on. A batch waits 12 hours, a `start` 30 minutes.
+        `start`, `finish` and `discard` go alone. With `expectedRevision` another `srev` is a
+        409 and nothing is queued. The same `idem.key` again answers with the first batch.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LiveOps' }
+      responses:
+        '202':
+          description: Waiting for the phone (or `replayed`, with the status the first one has now).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: { type: string }
+                  status: { $ref: '#/components/schemas/LiveStatus' }
+                  replayed: { type: boolean }
+                  srev: { type: integer }
+                  state: { type: string, enum: [active, none, stale, unknown] }
+                  exp: { type: integer, description: When it stops waiting (ms). }
+                  warning: { type: string, description: 'At `stale` and `unknown`: a workout may be under way on the phone.' }
+        '400': { description: 'Malformed (`ops`, `op-alone`, `session`, `idem`, `expected-revision`).' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409': { description: 'Nothing queued: `conflict` (the workout moved on), `no-session`, or `session-active` (a start while one is in progress). Body has `srev`, `session`, `sessionId`, `state`.' }
+        '413': { description: 'Too many operations at once (`too-large`).' }
+        '422': { description: 'The key was used for another request (`idempotency-mismatch`).' }
+        '429': { description: 'Too many requests, or 20 batches already waiting (`queue-full`).' }
+    get:
+      tags: [live]
+      operationId: remoteLiveResult
+      summary: What the phone made of a batch
+      parameters:
+        - { name: id, in: query, required: true, schema: { type: string } }
+        - { name: wait_ms, in: query, schema: { type: integer }, description: 'Hold the answer until the phone has answered, at most this long (and 25 s).' }
+      responses:
+        '200':
+          description: The status, and per operation what happened.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: { type: string }
+                  status: { $ref: '#/components/schemas/LiveStatus' }
+                  parts: { type: array, items: { type: object } }
+                  exp: { type: integer }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: 'No such batch (`unknown-batch`); results are kept a day.' }
   /api/push/public-key:
     get:
       tags: [push]
@@ -3075,6 +3291,37 @@ components:
         Only the `/api/token/*` routes accept it.
 
   responses:
+    ScopeRefused:
+      description: The token does not hold this right. `category` and `level` name what it takes.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              error: { type: string }
+              code: { type: string, enum: [scope] }
+              category: { type: string }
+              level: { type: string }
+    LiveBatches:
+      description: This device's revision, and the batches waiting for it.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              srev: { type: integer }
+              batches:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    id: { type: string }
+                    ops: { type: array, items: { type: object } }
+                    sessionId: { type: string, nullable: true }
+                    summary: { type: string }
+                    by: { type: object, properties: { kind: { type: string }, name: { type: string } } }
+                    at: { type: integer }
+                    exp: { type: integer }
     TokenRefused:
       description: No token, an unknown, expired or revoked one, or its profile signed out everywhere or is disabled.
       headers:
@@ -3194,6 +3441,38 @@ components:
         at: { type: integer, description: When it was shared (ms). }
         mine: { type: boolean }
         src: { type: string, description: Only on your own items. }
+    LiveStatus:
+      type: string
+      enum: [queued, delivered, applied, partial, rejected, expired]
+    LiveOps:
+      type: object
+      required: [ops]
+      properties:
+        ops:
+          type: array
+          items:
+            type: object
+            required: [op]
+            properties:
+              op:
+                type: string
+                enum: [set_update, set_add, set_remove, set_move, exercise_replace, exercise_add, exercise_remove, exercise_move, exercise_update, rest_set, set_count, timer, start, finish, discard]
+              base: { type: object, description: The values the caller saw; where the phone holds others, the phone's stay. }
+        expectedRevision: { type: integer }
+        sessionId: { type: string }
+        summary: { type: string, maxLength: 300 }
+        idem: { type: object, properties: { key: { type: string, maxLength: 200 }, hash: { type: string, maxLength: 200 } } }
+    LiveSession:
+      type: object
+      properties:
+        state: { type: string, enum: [active, none, stale, unknown] }
+        srev: { type: integer }
+        session: { type: object, nullable: true }
+        sessionId: { type: string, nullable: true }
+        at: { type: integer, nullable: true, description: When this snapshot was last confirmed (ms). }
+        device: { type: object, properties: { seen_at: { type: integer, nullable: true }, online: { type: boolean } } }
+        pending: { type: array, items: { type: object, properties: { id: { type: string }, status: { $ref: '#/components/schemas/LiveStatus' }, summary: { type: string }, at: { type: integer }, exp: { type: integer } } } }
+        note: { type: string }
     TokenScopes:
       type: object
       description: Per category `off`, `view` or `apply` (notes at most `view`). Missing is `off`.
@@ -3203,6 +3482,7 @@ components:
         bodyweight: { type: string, enum: [off, view, apply] }
         measurements: { type: string, enum: [off, view, apply] }
         notes: { type: string, enum: [off, view] }
+        session: { type: string, enum: [off, view, apply] }
     ApiToken:
       type: object
       properties:

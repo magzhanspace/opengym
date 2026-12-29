@@ -34,8 +34,9 @@ import { atomicWrite as durableWrite } from './durable.js';
 import { ipv6Groups, guardedLookup, pushEndpointError, MAX_PUSH_ENDPOINT, outboundLookup } from './net-guard.js';
 import { excusedOn, nudgeFor, nudgeWindowOpen, toneOf } from './nudge.js';
 import { wrappedPushYear, wrappedSummary, wrappedPushOwed, wrappedPush } from './wrapped.js';
-import { createToken, findToken, touchToken, listTokens, revokeTokens, scopedState, mergeScoped, ScopeError, TOKEN_CATEGORIES, TOKEN_DAYS, DEFAULT_DAYS, TOKEN_PREFIX } from './tokens.js';
+import { createToken, findToken, touchToken, listTokens, revokeTokens, scopedState, mergeScoped, allows, ScopeError, TOKEN_CATEGORIES, TOKEN_DAYS, DEFAULT_DAYS, TOKEN_PREFIX } from './tokens.js';
 import * as oauth from './oauth.js';
+import { createActiveStore } from './active-session.js';
 
 const PORT = +(process.env.PORT || 3000);
 const DATA = process.env.DATA_DIR || '/data';
@@ -189,6 +190,8 @@ const stateFile = uid => path.join(DATA, 'state-' + uid.replace(/[^a-zA-Z0-9_-]/
 // The old Zepp OS watch relay's mailbox of a profile (the relay is gone; an account deletion still
 // removes a file an older version left).
 const watchFile = uid => path.join(DATA, 'watch-' + uid.replace(/[^a-zA-Z0-9_-]/g, '') + '.json');
+// The workout in progress and what is queued for it (active-session.js), never in the document.
+const activeFile = uid => path.join(DATA, 'active-' + uid.replace(/[^a-zA-Z0-9_-]/g, '') + '.json');
 // When a profile last fetched its document (GET /api/data). The document's own `_ts` moves only
 // on a push, so a device that only ever read — a second phone, a profile that trains elsewhere
 // and just looks — showed "last sync never" in the admin dashboard (QA 1.3.9). Kept on the user
@@ -762,7 +765,7 @@ const clearCookie = COOKIE === LEGACY_COOKIE
 // Authorization header is the only credential the route reads, and no browser attaches one.
 // The connector's OAuth registration and token exchange (oauth.js) are called by the assistant's
 // own server: the code and verifier in the body are the credential, and no cookie is read.
-const CSRF_EXEMPT = new Set(['POST /api/oauth/register', 'POST /api/oauth/token', 'POST /api/oauth/revoke', 'POST /api/pair/redeem', 'PUT /api/token/data']);
+const CSRF_EXEMPT = new Set(['POST /api/oauth/register', 'POST /api/oauth/token', 'POST /api/oauth/revoke', 'POST /api/pair/redeem', 'PUT /api/token/data', 'POST /api/token/live-session/ops']);
 // The routes that answer to the credential in the body and never to a Bearer. No Bearer is the
 // credential that acts there, so none buys the shortcut below: any valid token would do, the
 // attacker's own included.
@@ -1202,6 +1205,78 @@ function tokenAuth(req, res) {
   return { row, user };
 }
 
+/* ---------- the workout in progress (active-session.js) ---------- */
+const LIVE = createActiveStore({
+  fileOf: activeFile, write: (f, content) => atomicWrite(f, content, 0o600),
+  waitMs: Math.max(50, +(process.env.LIVE_WAIT_MS || 25000) || 25000)
+});
+// The phone's own calls: a wait every 25 s and a push per change stay far below it, a client
+// stuck in a loop does not. Operations have their own hourly budget per token, apart from
+// TOKEN_WRITES: correcting a workout as it goes takes many small ones.
+const LIVE_CALLS = createWindow({ max: 300, windowMs: 60000 });
+const LIVE_OPS = createWindow({ max: Math.max(1, +(process.env.TOKEN_LIVE_OPS_PER_HOUR || 240) || 240), windowMs: 3600000 });
+setInterval(() => { LIVE_CALLS.sweep(); LIVE_OPS.sweep(); }, 60000).unref();
+const answer = (res, r) => { if (r.status === 204) { res.writeHead(204, { 'Cache-Control': 'no-store' }); res.end(); } else json(res, r.status, r.body); };
+// Ends a held request the moment its client hangs up.
+function goneSignal(res) {
+  const c = new AbortController();
+  res.once('close', () => c.abort());
+  return c.signal;
+}
+const query = req => new URL(req.url, 'http://x').searchParams;
+// The session of a phone route, within its budget; null once answered.
+function liveUser(req, res) {
+  const user = readSession(req);
+  if (!user) { json(res, 401, { error: 'not signed in' }); return null; }
+  const wait = LIVE_CALLS.take(user.id);
+  if (wait) { tooMany(res, wait); return null; }
+  return user;
+}
+/* The client's side (the MCP server), the same for a scoped token and a paired session. "who"
+   authenticates and answers a refusal itself: { user, by, key, again } where again() says whether
+   the credential still holds after a wait. */
+const liveView = who => async (req, res) => {
+  const w = who(req, res, 'view'); if (!w) return;
+  json(res, 200, LIVE.view(w.user.id, { onScreen: !!livePresence(w.user.id) }));
+};
+const liveOps = who => async (req, res) => {
+  const w = who(req, res, 'apply'); if (!w) return;
+  const body = await readBody(req);
+  if (!w.again()) return json(res, 401, { error: 'not signed in' });
+  const wait = LIVE_OPS.take(w.key);
+  if (wait) return tooMany(res, wait);
+  const r = LIVE.enqueue(w.user.id, body, { by: w.by, onScreen: !!livePresence(w.user.id) });
+  if (r.status === 202 && !r.body.replayed) audit(req, 'live.ops', { user: w.user, msg: w.by.name });
+  answer(res, r);
+};
+const liveResult = who => async (req, res) => {
+  const w = who(req, res, 'view'); if (!w) return;
+  const q = query(req);
+  const r = await LIVE.waitResult(w.user.id, q.get('id') || '', { ms: +q.get('wait_ms') || 0, signal: goneSignal(res) });
+  if (res.destroyed) return;
+  if (!w.again()) return json(res, 401, { error: 'not signed in' });
+  answer(res, r);
+};
+const liveSession = (req, res) => {
+  const user = liveUser(req, res);
+  return user && { user, by: { kind: 'mcp', name: 'MCP', id: 'session' }, key: 'u:' + user.id, again: () => readSession(req) === user };
+};
+const liveToken = (req, res, level) => {
+  const t = tokenAuth(req, res);
+  if (!t) return null;
+  if (!allows(t.row.scopes, 'session', level)) { scopeRefused(req, res, t, 'session', level); return null; }
+  return {
+    user: t.user, by: { kind: 'mcp', name: t.row.name, id: t.row.id }, key: t.row.id,
+    // The row is the live one: revoked, or its rights taken back, and this turns false.
+    again: () => db.apiTokens.includes(t.row) && userById(t.user.id) === t.user && !t.user.disabled && (t.user.sv || 0) === t.row.sv && allows(t.row.scopes, 'session', level)
+  };
+};
+// The one refusal of a missing right: which category, and what level it takes.
+function scopeRefused(req, res, t, category, level) {
+  auditFail(req, 'token.denied', { ok: false, user: t.user, msg: t.row.name });
+  json(res, 403, { error: `this token may not do that: it needs "${category}" at "${level}" (Settings, API tokens)`, code: 'scope', category, level });
+}
+
 /* ---------- password sign-in (#118) ---------- */
 // Optional, per instance (PASSWORD_LOGIN) and per profile: nobody has a password until they set
 // one. Passkeys stay the default and the recommended way in. What a password needs that a
@@ -1439,6 +1514,7 @@ function removeAccount(u) {
   // The training history, outside db.json.
   try { fs.unlinkSync(stateFile(u.id)); } catch { /* already gone */ }
   try { fs.unlinkSync(watchFile(u.id)); } catch { /* never had a watch */ }
+  LIVE.drop(u.id);
   // Their photos and videos — the one place a profile's folder under uploads/ is removed.
   try { MEDIA.removeUser(u.id); } catch (e) { console.error('media: could not remove uploads of', u.id, e.message); }
   saveDb();
@@ -2692,6 +2768,10 @@ const routes = {
       if (state === UNREADABLE) { console.error('state file unreadable for', t.user.id); return json(res, 503, { error: 'state unreadable' }); }
       json(res, 200, { state: state ? scopedState(state, t.row.scopes) : null, rev: state?._rev || 0, ...(state?._wid ? { wid: state._wid } : {}) });
     },
+    // The workout in progress, for a token that holds it (category session).
+    'GET /api/token/live-session': liveView(liveToken),
+    'POST /api/token/live-session/ops': liveOps(liveToken),
+    'GET /api/token/live-session/ops': liveResult(liveToken),
     'GET /api/token/data/rev': async (req, res) => {
       const t = tokenAuth(req, res); if (!t) return;
       const doc = readStateCached(t.user.id);
@@ -2839,6 +2919,29 @@ const routes = {
     const done = commitState(user.id, cur, body.state, { overRead: body.baseRev != null && body.baseRev === curRev, stamped: body.stamped === true });
     json(res, done.status, done.body);
   },
+
+  // The workout in progress (active-session.js). A device says here what is on its screen, gets
+  // the changes waiting for it, and reports what it made of them; the document above never carries
+  // any of it, so an app that does not know these routes changes nothing here.
+  'PUT /api/live-session': async (req, res) => {
+    const user = liveUser(req, res); if (!user) return;
+    const body = await readBody(req);
+    if (readSession(req) !== user) return json(res, 401, { error: 'not signed in' });
+    answer(res, LIVE.putSnapshot(user.id, body));
+  },
+  'GET /api/live-session/wait': async (req, res) => {
+    const user = liveUser(req, res); if (!user) return;
+    const q = query(req);
+    const srev = /^\d+$/.test(q.get('srev') || '') ? +q.get('srev') : null;
+    const r = await LIVE.wait(user.id, { device: q.get('device') || '', srev, signal: goneSignal(res) });
+    if (res.destroyed) return;
+    if (readSession(req) !== user) return json(res, 401, { error: 'not signed in' });
+    answer(res, r);
+  },
+  // The other side of it for the owner's own MCP server, which holds a paired session.
+  'GET /api/live-session/remote': liveView(liveSession),
+  'POST /api/live-session/remote/ops': liveOps(liveSession),
+  'GET /api/live-session/remote/ops': liveResult(liveSession),
 
   'GET /api/push/public-key': async (req, res) => json(res, 200, { key: vapid.publicKey }),
 
@@ -3338,6 +3441,17 @@ server.headersTimeout = 60000;
 // (the tests spawn the server that way, and so does anyone running two instances on one box) has
 // no other way to learn it.
 server.listen(PORT, () => console.log(`gym-api on :${server.address().port} (rpID=${RP_ID}, origin=${ORIGIN})`));
+
+let inFlight = 0;
+server.on('request', (req, res) => { inFlight++; res.once('close', () => { inFlight--; }); });
+// docker stop: held requests are answered, what is under way gets a few seconds, then it exits.
+process.once('SIGTERM', () => {
+  LIVE.close();
+  server.close();
+  // A keep-alive socket with nothing asked on it is no reason to stay.
+  setInterval(() => { if (!inFlight) process.exit(0); }, 50);
+  setTimeout(() => process.exit(0), 8000);
+});
 
 // The server's own command for a locked-out owner or admin (#584, recover.js): asked over a local
 // socket only this process's user can open (admin-socket.js explains why not by editing db.json).
