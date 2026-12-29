@@ -112,11 +112,13 @@ describe.skipIf(!has)('an app from 933fb38f9 and the load type', () => {
     }
     await start()
     expect(seen()).toEqual(['lb', 45, 45, 'lb', 850])
-    await start({ ...doc0(), active: null })
+    const ex = [{ id: PRESS, sets: 3, reps: 5, weight: 100, mode: 'reps', warmup: 'own', warmupRows: [{ wp: 40, r: 8, w: 40, u: 'kg' }, { wp: 45, r: 5, w: 100, u: 'lb' }] }]
+    await start({ ...doc0(), active: null, routines: [{ id: 'r1', name: 'Legs', ex }] })
     useStore.getState().update(s => { s.active = { id: 'a1', d: '2026-12-29', start: NOW, entries: clone(s.workouts[0].entries) } }, false)
     await useStore.getState().setUnit('lb', { convert: false })
     expect(seen()).toEqual(['lb', 45, 45, 'lb', 850])
     expect(useStore.getState().S.active.entries[0].target).toMatchObject({ loadBase: 45, loadUnit: 'lb' })
+    expect(useStore.getState().S.routines[0].ex[0]).toMatchObject({ weight: 100, warmupRows: [{ w: 40, u: 'lb' }, { w: 100, u: 'lb' }] })
     useStore.setState({ user: null, ready: false })
   })
   it('meets a conflict: a choice made meanwhile on another phone stays', async () => {
