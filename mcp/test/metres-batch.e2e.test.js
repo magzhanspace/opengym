@@ -22,7 +22,7 @@ const OPS = [
 describe.skipIf(!HAVE_API)('metres in a batch and among substitutes', () => {
   let srv, ai, one
   beforeAll(async () => {
-    srv = await startServer({ u_batch: DOC(), u_one: DOC() })
+    srv = await startServer({ u_batch: DOC(), u_one: DOC(), u_lb: { ...DOC(), exUnit: { [CARRY]: { unit: 'lb', _ts: 1 } } } })
     ai = await srv.assistant((await srv.token('u_batch', ALL)).token)
     one = await srv.assistant((await srv.token('u_one', ALL)).token)
   }, 30000)
@@ -80,5 +80,13 @@ describe.skipIf(!HAVE_API)('metres in a batch and among substitutes', () => {
     expect(kept()).toBe(70)
     expect(days().find(b => b.d === day)).toMatchObject({ w: 80, ins: [{ at: '08:00', w: 80 }] })
     expect(srv.stored('u_batch').workouts.map(w => w.name)).not.toContain('Heavy')
+  })
+  test('a carry logged in pounds is stored exactly, and there and back in pounds is no change', async () => {
+    const lb = await srv.assistant((await srv.token('u_lb', ALL)).token), set = weight => ({ tool: 'update_workout', params: { workout_id: 'w1', unit: 'lb', operations: [{ op: 'set_update', eid: 'e1', sid: 's1', weight }] } })
+    expect(await lb('log_workout', { name: 'Pounds', date: '2026-12-03', unit: 'lb', exercises: [{ exercise: CARRY, sets: [{ metres: 40, weight: 45 }] }] })).toMatchObject({ saved: true })
+    expect(srv.stored('u_lb').workouts.find(w => w.name === 'Pounds').entries[0].sets).toEqual([expect.objectContaining({ m: 40, w: 20.4117 })])
+    expect(await lb('batch', { operations: [set(45)] })).toMatchObject({ saved: true })
+    expect(srv.stored('u_lb').workouts.find(w => w.id === 'w1').entries[0].sets[0]).toMatchObject({ m: 40, w: 20.4117 })
+    expect(await lb('batch', { operations: [set(50), set(45)] })).toMatchObject({ saved: false, unchanged: true })
   })
 })

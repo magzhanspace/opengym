@@ -75,6 +75,28 @@ describe.skipIf(!HAVE_API)('the workout in progress, assistant to phone', () => 
     } finally { p.stop(); await own.stop() }
   }, 30000)
 
+  test('a carry in pounds keeps its metres and its exact weight, on the phone and in the routine', async () => {
+    const OTHER = 'u_carry', CARRY = '2917', doc = { ...DOC(), exUnit: { [CARRY]: { unit: 'lb', _ts: 1 } } }
+    const own = await startServer({ [OTHER]: doc }), it = await own.assistant((await own.token(OTHER, ALL)).token)
+    const p = phone(own, OTHER, { ...doc, active: session() }, { apply: applySessionBatch })
+    try {
+      await p.report()
+      p.run()
+      const add = (...sets) => it('update_active_session', { unit: 'lb', save_to_routine: true, operations: [{ op: 'exercise_add', exercise: CARRY, sets }] })
+      const slots = () => own.stored(OTHER).routines[0].ex.filter(x => x.id === CARRY)
+      expect(await add({ metres: 40, weight: 45 }, { metres: 40, weight: 45 })).toMatchObject({ status: 'applied', routine: { saved: true } })
+      expect(p.S.active.entries.at(-1).sets.map(s => [s.m, s.w])).toEqual([[40, 20.4117], [40, 20.4117]])
+      expect(slots()).toEqual([expect.objectContaining({ mode: 'distance', sets: 2, m: 40, weight: 20.4117 })])
+      // Different weights: the metres go in, the weight is said to be left out.
+      const r = await add({ metres: 20, weight: 45 }, { metres: 20, weight: 50 })
+      expect(r.routine, JSON.stringify(r.routine)).toMatchObject({ saved: true, left_alone: [{ op: 'exercise_add', reason: expect.stringMatching(/without a weight/) }] })
+      expect(slots()[1]).toMatchObject({ mode: 'distance', sets: 2, m: 20 })
+      expect(slots()[1].weight || 0).toBe(0)
+      expect(await add({ metres: 40, weight: 45 }, { metres: 60, weight: 45 })).toMatchObject({ status: 'applied', routine: { saved: false } })
+      expect(slots()).toHaveLength(2)
+    } finally { p.stop(); await own.stop() }
+  }, 30000)
+
   test('undo of a change to the workout goes through the phone too', async () => {
     await ai('update_active_session', { operations: [{ op: 'set_update', eid: 'e1', sid: 'a3', weight: 85 }] })
     expect(sets('e1')[2].w).toBe(85)
