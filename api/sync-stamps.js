@@ -70,7 +70,7 @@ const OWN_MERGE = new Set([
   'exWeights', 'balanceOverrides', 'loadKind', 'plates', 'dbLoad', 'dumbbells', 'stackWeights', 'exUnit', 'dayNotes', 'dayPhotos', 'exMerged', 'exGym', 'sessionTargets', 'exMedia', 'recoverySessions', 'gymNotes', 'journalFolders', 'dayForm', 'activities',
 ]);
 // `modules` (frontend lib/modules.js) per module, as the app stamps it.
-const PER_KEY = new Set(['week', 'dayPlan', 'exNotes', 'barWeights', 'exAliases', 'exShownName', 'programmes', 'modules']);
+export const PER_KEY = new Set(['week', 'dayPlan', 'exNotes', 'barWeights', 'exAliases', 'exShownName', 'programmes', 'modules']);
 // The maps whose every entry carries its own edit time (sync-merge.js STAMPED_MAPS): merged per
 // key by the app, so never stamped here as a whole setting. dayNotes is a note per day off,
 // dayPhotos a progress photo filed under a day (#557), one entry per photo.
@@ -249,7 +249,7 @@ function notePrior(cur, next) {
   if (Object.keys(pr).length) next._prior = pr; else delete next._prior;
 }
 // Step 2: what a writer that does not stamp changed against the copy it read, stamped at `now`.
-function stampUnstamped(cur, next, sent, now, own = null) {
+function stampUnstamped(cur, next, sent, now, own = null, knows = false) {
   // Whether `v` is a value the field held before (see notePrior); a field with no history: yes.
   const pr = isMap(cur?._prior) ? cur._prior : {};
   const wasBefore = (key, v) => !Array.isArray(pr[key]) || pr[key].includes(valueHash(v));
@@ -318,7 +318,7 @@ function stampUnstamped(cur, next, sent, now, own = null) {
       const old = before.get(x.id);
       if (!old) { if (f !== 'workouts' && x._ts == null) x._ts = now; continue; }
       if (sameEntry(old, x)) continue;
-      if (isMap(sent) || isMap(x._f)) {
+      if (!knows && (isMap(sent) || isMap(x._f))) {
         const base = isMap(x._f) ? x._f : {}, of = isMap(old._f) ? old._f : {};
         for (const k of new Set([...Object.keys(old), ...Object.keys(x)])) {
           if (ENTRY_META.has(k) || !((Number(of[k]) || 0) > (Number(base[k]) || 0))) continue;
@@ -586,7 +586,9 @@ function keepHeld(next, now) {
 const BOOKKEEPING = new Set(['_ts', '_f', '_u', '_rev', '_wid', '_wids', '_unstamped', '_prior', 'edited', 'deleted', 'undone']);
 const content = S => JSON.stringify(S, (k, v) => (BOOKKEEPING.has(k) ? undefined : v));
 
-export function stampPut(cur, next, { overRead = false, stamped = false, now = Date.now(), report = null } = {}) {
+// `opts.knows`: a writer that does not stamp but edits the very document it read, every field of
+// it (the MCP server, an undo): what it left out it removed, and nothing is put back for it.
+export function stampPut(cur, next, { overRead = false, stamped = false, knows = false, now = Date.now(), report = null } = {}) {
   if (!next || typeof next !== 'object') return next;
   const t = Math.max(Number(now) || 0, highestStamp(cur) + 1, highestStamp(next) + 1);
   const reset = (Number(next.resetAt) || 0) > (Number(cur?.resetAt) || 0);
@@ -607,11 +609,11 @@ export function stampPut(cur, next, { overRead = false, stamped = false, now = D
     if (e) { delete e._wid; delete e._wids; }
     if (e && Object.keys(e).length) next.edited = e; else delete next.edited;
     const before = !stamped && report ? content(next) : null;
-    if (!stamped) keepUnknown(cur, next);
+    if (!stamped && !(knows && overRead)) keepUnknown(cur, next);
     if (!stamped && overRead) {
       const fp = fingerprint(sent);
       const own = isMap(cur._unstamped) && cur._unstamped.fp === fp ? cur._unstamped : null;
-      stampUnstamped(cur, next, sent, t, own);
+      stampUnstamped(cur, next, sent, t, own, knows);
       const rec = ownRecord(next, t, own, fp);
       if (rec) next._unstamped = rec;
     } else if (prevOwn && !reset) {

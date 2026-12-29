@@ -36,6 +36,8 @@ const LABELS = {
   // also the categories it changed. A refused token is throttled like other anonymous failures.
   'auth.token.create': 'Made an API token',
   'auth.token.revoke': 'Revoked an API token',
+  'auth.token.scopes': 'Changed what an API token may do',
+  'live.ops': 'An assistant sent a change for the workout in progress',
   'auth.token.fail': 'An API token was refused',
   'token.write': 'An API token changed the profile',
   'token.denied': 'An API token tried a change outside its scopes',

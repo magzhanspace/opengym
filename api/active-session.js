@@ -52,8 +52,11 @@ const ACKS = new Set(['delivered', 'applied', 'partial', 'rejected', 'expired'])
 const DONE = new Set(['applied', 'partial', 'rejected', 'expired']);
 export const DEVICE_RE = /^[A-Za-z0-9_-]{8,64}$/;
 const ID_RE = /^[A-Za-z0-9._:|~-]{1,80}$/;
-// Never stored, whatever a client sends: pictures, recordings and keys have no use here.
-const PRIVATE_RE = /^media$|photo|video|avatar|voice|audio|clip|secret|token|password/i;
+// Never stored, whatever a client sends: pictures, recordings and keys have no use here, and the
+// notes that belong to an exercise, a gym or a day are the profile's, behind their own right.
+// What was typed about this workout (its `note`, an entry's or a set's, pinned or not) stays, as it
+// does in a finished one.
+const PRIVATE_RE = /^media$|^(ex|gym|day)Notes$|photo|video|avatar|voice|audio|clip|secret|token|password/i;
 
 const isMap = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const refuse = (status, code, error, extra = {}) => ({ status, body: { error, code, ...extra } });
@@ -350,6 +353,8 @@ export function createActiveStore({ fileOf, write, onResult = () => {}, now = Da
     const b = d.batches.find(x => x.id === id);
     return b ? { id: b.id, status: b.status, parts: b.parts || [], exp: b.exp } : null;
   };
+  /** Whether an undo of change "id" is on its way to the phone already. */
+  const undoing = (uid, id) => { const d = load(uid); prune(d); return pendingOf(d).some(b => b.undoes === id); };
   /** GET .../ops: the result now, or once the phone has answered, at most "ms" from now. */
   async function waitResult(uid, id, { ms = 0, signal } = {}) {
     const first = resultOf(uid, id);
@@ -371,5 +376,5 @@ export function createActiveStore({ fileOf, write, onResult = () => {}, now = Da
     closed = true;
     for (const set of [...waiters.values()]) for (const w of [...set]) w.end(null);
   }
-  return { putSnapshot, wait, view, enqueue, waitResult, drop, close, get waiting() { return [...waiters.values()].reduce((n, s) => n + s.size, 0); } };
+  return { putSnapshot, wait, view, enqueue, undoing, waitResult, drop, close, get waiting() { return [...waiters.values()].reduce((n, s) => n + s.size, 0); } };
 }

@@ -30,7 +30,7 @@
  * Pure functions over a `db` and two in-memory maps; server.js mounts the routes. */
 import crypto from 'node:crypto';
 import https from 'node:https';
-import { TOKEN_CATEGORIES, TOKEN_LEVELS, TOKEN_DAYS, cleanTokenScopes, rotateToken, sameHash } from './tokens.js';
+import { TOKEN_CATEGORIES, TOKEN_LEVELS, TOKEN_DAYS, cleanTokenScopes, levelsOf, rotateToken, sameHash } from './tokens.js';
 
 export const CLIENTS_MAX = 300;
 export const REQUEST_TTL_MS = 10 * 60000;
@@ -46,7 +46,7 @@ const b64sha = v => crypto.createHash('sha256').update(v).digest('base64url');
 const rsha = v => crypto.createHash('sha256').update('opengym-refresh:' + v).digest('hex');
 
 /** Scope words for the connector, one per category and level: "workouts:view", "plans:apply". */
-export const SCOPES = TOKEN_CATEGORIES.flatMap(c => (c.max === 'apply' ? [`${c.id}:view`, `${c.id}:apply`] : [`${c.id}:view`]));
+export const SCOPES = TOKEN_CATEGORIES.flatMap(c => levelsOf(c).filter(lv => lv !== 'off').map(lv => `${c.id}:${lv}`));
 /** What the 401 asks for when the assistant asks for nothing: enough to read the training and plan it. */
 export const DEFAULT_SCOPE = 'workouts:view plans:apply bodyweight:view';
 /** A scope string as a token scope map (unknown words ignored, the highest level per category). */

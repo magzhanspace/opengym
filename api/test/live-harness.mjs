@@ -17,7 +17,7 @@ export const session = (uid, sv = 0) => {
 export const bearer = tok => ({ Authorization: 'Bearer ' + tok });
 export const ALL = { workouts: 'apply', plans: 'apply', bodyweight: 'apply', measurements: 'apply', notes: 'view', session: 'apply', delete: 'apply' };
 
-export async function startServer(t, { env = {}, states = {}, dataDir = null } = {}) {
+export async function startServer(t, { env = {}, states = {}, dataDir = null, api = API } = {}) {
   const dir = dataDir || fs.mkdtempSync(path.join(os.tmpdir(), 'gym-live-'));
   if (!dataDir) {
     fs.writeFileSync(path.join(dir, 'secret'), SECRET, { mode: 0o600 });
@@ -25,7 +25,7 @@ export async function startServer(t, { env = {}, states = {}, dataDir = null } =
     for (const [uid, S] of Object.entries(states)) fs.writeFileSync(path.join(dir, 'state-' + uid + '.json'), JSON.stringify(S));
   }
   const child = spawn(process.execPath, ['server.js'], {
-    cwd: API, stdio: ['ignore', 'pipe', 'pipe'],
+    cwd: api, stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, PORT: '0', DATA_DIR: dir, ORIGIN: 'http://localhost:8080', RP_ID: 'localhost', ADMIN_UIDS: 'u_one', ...env }
   });
   const h = { log: '', dir, child, exited: new Promise(r => child.once('exit', (code, signal) => r({ code, signal }))) };
