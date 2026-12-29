@@ -49,6 +49,7 @@ import { effortColor } from '../lib/effort.js'
 import Elapsed from '../components/Elapsed.jsx'
 import LiveHeartRate from '../components/LiveHeartRate.jsx'
 import LiveCard from '../components/LiveCard.jsx'
+import BodyNotesLine from '../components/BodyNotes.jsx'
 import Icon from '../components/Icon.jsx'
 import VoiceNoteButton, { MyNote, VoiceNoteStatus, voiceOnlyNow, useVoiceOnly } from '../components/VoiceNoteButton.jsx'
 import { Button, Check, NumberField } from '../components/ui.jsx'
@@ -2772,6 +2773,7 @@ function ActiveWorkout() {
     <LiveCard />
     {editing && <p className="muted small">{t('Editing a saved workout. Date and duration stay unchanged.')}</p>}
     {A.backfill && <div className="muted small" style={{ marginBottom: 8 }}>{t('Logging a past workout, so no rest timers.')}</div>}
+    {!editing && !A.backfill && <BodyNotesLine />}
     {/* A note pinned at this gym for every workout here (journal → Pin at a gym): the locker code, "squat rack 3 wobbles". */}
     {sessionPin && <div className="exnote gym-pin wk-gym-pin" role="note"><Icon name="mapPin" style={{ fontSize: 'var(--fs-footnote)', marginInlineEnd: 5, verticalAlign: '-2px' }} />
       <b>{sessionPin.gym.name || t('My gym')}:</b> {sessionPin.text}</div>}
