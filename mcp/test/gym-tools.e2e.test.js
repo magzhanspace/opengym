@@ -105,6 +105,20 @@ describe.skipIf(!HAVE_API)('gyms', () => {
     } finally { await two.stop() }
   }, 30000)
 
+  test('find_substitutes: plates per side from a 20 bar, told for the 15 one there, with what they were', async () => {
+    const doc = { ...DOC(), loadType: { '0025': { mode: 'per_side', _ts: T } } }
+    doc.workouts[0].entries[0] = { id: '0025', target: { id: '0025', loadType: 'per_side', loadBase: 20, loadUnit: 'kg' }, sets: [{ w: 25, r: 8, done: true }] }
+    const bars = await startServer({ [UID]: doc })
+    try {
+      const it = await bars.assistant((await bars.token(UID, ALL)).token)
+      const { exercise } = await it('find_substitutes', { exercise_id: '0025' })
+      expect(exercise).toMatchObject({ working_weight: 27.5, recounted: { from_weight: 25, from_base_weight: 20, to_base_weight: 15 } })
+      expect((await it('find_substitutes', { exercise_id: '0025', equipment: ['barbell', 'bench'] })).exercise).not.toHaveProperty('recounted')
+      const plans = await bars.assistant((await bars.token(UID, { plans: 'view' })).token)
+      expect(JSON.stringify(await plans('find_substitutes', { exercise_id: '0025' }))).not.toMatch(/recounted/)
+    } finally { await bars.stop() }
+  }, 30000)
+
   test('update_gym changes only what is named', async () => {
     const before = srv.stored(UID)
     const r = await ai('update_gym', { gym_id: home, patch: { dumbbells: { weights: [5, 10, 15, 20] }, add_equipment: ['kettlebell'] } })
