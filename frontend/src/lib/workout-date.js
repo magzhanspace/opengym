@@ -37,9 +37,11 @@ export const sameWorkout = (a, b) => syncKeyOf(a) === syncKeyOf(b)
 
 // The workout as it is after the move: same session, new position in time. The duration is
 // carried rather than recomputed, so a session that ran 47 minutes still ran 47 minutes.
+// `time` is the wall clock ('HH:MM') here, or the moment itself (a number) from a caller whose own
+// clock is not the person's: the MCP server runs in UTC (lib/workout-patch.js).
 export function retimeWorkout(w, iso, time) {
-  const duration = Math.max(0, (w.end ?? w.start) - w.start)
-  const start = backfillStart(iso, time)
+  const duration = Math.max(0, (w.end ?? w.start) - w.start || 0)
+  const start = typeof time === 'number' ? time : backfillStart(iso, time)
   const moved = { ...w, d: iso, start, end: start + duration }
   if (w.id == null) moved.id = legacySyncKey(w)
   return moved
@@ -79,7 +81,8 @@ export function rebuildPrHistory(workouts, exerciseIds, moved = null) {
     }
     if (!trains) return w
     const prs = [...new Set([...had.filter(id => !ids.has(id)), ...kept])]
-    if (prs.length === had.length && prs.every((id, i) => id === had[i])) return w
+    // The same badges in another order are the same badges: the record is not written again for that.
+    if (prs.length === had.length && prs.every(id => had.includes(id))) return w
     return { ...w, prs }
   })
 }
