@@ -13,7 +13,7 @@ import { isCardio } from './exercises.js'
 import { isPyramid } from './pyramid.js'
 import { isWarmupRow } from './workout-model.js'
 
-const FIELDS = { weight: 'weight', reps: 'reps', seconds: 'seconds' }
+const FIELDS = { weight: 'weight', reps: 'reps', seconds: 'seconds', metres: 'metres' }
 const same = xs => xs.every(x => x === xs[0])
 
 // The routine slot a session entry came from: the same exercise, the same occurrence of it.
@@ -29,8 +29,8 @@ const groupOf = slot => Object.fromEntries(Object.entries(slot).filter(([k]) => 
 function keptFor(S, slot, ref) {
   const hit = resolveExercise(S, ref)
   if (!hit.id || isCardio(hit.id) || isCardio(slot.id) || isPyramid(slot)) return {}
-  const timed = pickedExerciseConfig(hit.id, undefined, S).mode === 'time'
-  return { sets: slot.sets || 1, ...(slot.restSec > 0 ? { rest_sec: slot.restSec } : {}), ...(!timed && slot.mode !== 'time' && slot.reps ? { reps: slot.reps } : {}) }
+  const mode = pickedExerciseConfig(hit.id, undefined, S).mode, plain = m => m !== 'time' && m !== 'distance'
+  return { sets: slot.sets || 1, ...(slot.restSec > 0 ? { rest_sec: slot.restSec } : {}), ...(plain(mode) && plain(slot.mode) && slot.reps ? { reps: slot.reps } : {}), ...(mode === 'distance' && slot.mode === 'distance' && slot.m > 0 ? { metres: slot.m } : {}) }
 }
 
 /**

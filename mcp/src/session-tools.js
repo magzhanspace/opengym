@@ -144,6 +144,17 @@ function baseOf(session, o, S) {
     default: return o
   }
 }
+/* An app from before an operation could set the metres does not say it knows them. It would leave the field out
+   without a word, and it compares a set by `meters`, so its `base` carries that name as well. */
+const knows = (session, field) => Array.isArray(session.knows) && session.knows.includes(field)
+const withOldName = b => ({ ...b, ...('metres' in b ? { meters: b.metres } : {}), ...(b.sets ? { sets: b.sets.map(withOldName) } : {}) })
+const withNewName = parts => JSON.parse(JSON.stringify(parts || []).replaceAll('"meters":', '"metres":'))
+const tooOld = (session, ops) => (knows(session, 'metres') ? [] : ops.flatMap((o, i) => [
+  ...(o.metres !== undefined ? [`operations[${i}].metres`] : []), ...(o.sets || []).flatMap((s, j) => (s.metres !== undefined ? [`operations[${i}].sets[${j}].metres`] : [])),
+]).map(field => ({
+  code: 'app-too-old', field, problem: 'the openGym app on the phone is an older version that cannot take metres from here; nothing was sent',
+  hint: 'Tell the user: update the app, or type the metres in on the phone. Changes without metres can be sent in a call of their own.',
+})))
 /** Each operation with `base`: what this side saw. The phone keeps the user's value where it differs.
     An operation after another of the same call is about what that one leaves, not a value the user changed. */
 export function withBase(session, ops, S) {
@@ -151,7 +162,7 @@ export function withBase(session, ops, S) {
   return withCustomsIndexed(S, () => ops.map(o => {
     const op = baseOf(copy.active, o, S)
     applySessionBatch(copy, { id: 'base', ops: [op], sessionId: session.id })
-    return op
+    return knows(session, 'metres') || !op.base ? op : { ...op, base: withOldName(op.base) }
   }))
 }
 
@@ -165,7 +176,8 @@ const PHONE = {
   rejected: 'The phone did not apply it; nothing changed. The reason is in `left_alone`.',
   expired: 'The phone never took it, and it is no longer waiting. Nothing changed.',
 }
-function resultView(id, r) {
+function resultView(id, answer) {
+  const r = { ...answer, parts: withNewName(answer.parts) }
   const status = r.status || 'queued'
   return {
     saved: status === 'applied' || status === 'partial', status, applied_on_phone: status === 'applied' || status === 'partial',
@@ -192,7 +204,7 @@ async function send(l, { tool, params, ops, seen, summary, needsSession = true }
   console.error(`[opengym-mcp] ${tool} queued ${id}`)
   let res = r.body
   try { res = await result(l, id, r.body.replayed ? 0 : ACK_WAIT_MS) } catch { /* still queued, then: the id says how to ask */ }
-  return { parts: res?.parts || [], view: { ...resultView(id, res || {}), ...(r.body.replayed ? { replayed: true } : {}) } }
+  return { parts: withNewName(res?.parts), view: { ...resultView(id, res || {}), ...(r.body.replayed ? { replayed: true } : {}) } }
 }
 
 function refusedView(b, params) {
@@ -297,6 +309,8 @@ export const updateActiveSession = {
     const seen = await l.now()
     if (!seen.session) return noSession(seen)
     if (p.expected_revision != null && p.expected_revision !== seen.srev) return refusedView(seen, p)
+    const old = tooOld(seen.session, p.operations)
+    if (old.length) return problemsAnswer(old)
     const S = doc(seen.session)
     const ops = withBase(seen.session, p.unit && p.unit !== (S.unit || 'kg') ? p.operations.map(o => inProfileUnit(o, p.unit)) : p.operations, S)
     const tried = tryOut(seen.session, ops, S)

@@ -92,6 +92,23 @@ describe.skipIf(!HAVE_API)('the exercise fields of a routine', () => {
     expect(srv.stored(UID).routines[0].ex[0]).toEqual({ ...DOC().routines[0].ex[0], tempo: null, tRir: null, warmup: null, warmupRows: null })
   })
 
+  test('an own exercise by the metre: made, planned, changed, previewed, and sent back as read', async () => {
+    const sled = await ai('create_exercise', { name: 'Own sled push', body_part: 'upper legs', equipment: 'sled machine', mode: 'distance' })
+    expect(sled.saved, JSON.stringify(sled)).toBe(true)
+    const made = await ai('create_routine', { name: 'Carries', exercises: [{ exercise: 'Own sled push', sets: 4, metres: 40, weight: 80 }] })
+    expect(made.saved, JSON.stringify(made)).toBe(true)
+    expect(JSON.stringify(made.changed)).toContain('4 × 40 m · 80 kg')
+    const mine = () => srv.stored(UID).routines.find(r => r.name === 'Carries')
+    expect(mine().ex[0]).toMatchObject({ mode: 'distance', m: 40, sets: 4, weight: 80 })
+    const { exercises } = await ai('get_routine', { routine_id: mine().id })
+    expect(exercises[0]).toMatchObject({ mode: 'distance', metres: 40, summary: '4 × 40 m · 80 kg' })
+    for (const list of [{ exercises }, { edit_exercises: exercises }]) expect(await ai('update_routine', { routine_id: mine().id, ...list })).toMatchObject({ saved: false, unchanged: true })
+    expect((await ai('update_routine', { routine_id: mine().id, edit_exercises: [{ position: 1, metres: 60 }] })).saved).toBe(true)
+    expect(mine().ex[0].m).toBe(60)
+    expect((await ai('preview_session', { routine_id: mine().id })).exercises[0]).toMatchObject({ planned: { metres: 60, summary: '4 × 60 m · 80 kg' }, opening_sets: [{ metres: 60 }, {}, {}, {}] })
+    expect(await ai('get_exercise', { exercise_id: exercises[0].id })).toMatchObject({ mode: 'distance', routines: [{ policy: 'off' }] })
+  })
+
   test('get_routine straight into update_routine, whole or one by one: a long circuit stays as it is', async () => {
     const made = await ai('create_routine', { name: 'Long', verbose: true, exercises: [
       { id: CAT_COW, seconds: 30, side: true, group: { id: 'a', type: 'circuit', rounds: 30, rest_sec: 60 } }, { id: PLANK, seconds: 30, group: { id: 'a' } }, { id: SQUAT, weight: 60, warmup_sets: [{ weight: 42.5, reps: 10 }], target_rpe: 8 },

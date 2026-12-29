@@ -36,7 +36,7 @@ const inputOf = p => ({
     createCustom: ex.create_custom,
     bodyPart: ex.body_part,
     note: ex.note,
-    sets: (ex.sets || []).map(s => ({ reps: s.reps, seconds: s.seconds, weight: s.weight, warmup: s.warmup, failure: s.failure, rir: s.rir, rpe: s.rpe, minutes: s.minutes, speed: s.speed, distance: s.distance, incline: s.incline })),
+    sets: (ex.sets || []).map(s => ({ reps: s.reps, seconds: s.seconds, metres: s.metres, weight: s.weight, warmup: s.warmup, failure: s.failure, rir: s.rir, rpe: s.rpe, minutes: s.minutes, speed: s.speed, distance: s.distance, incline: s.incline })),
   })),
 })
 
@@ -80,7 +80,7 @@ function viewOf(w, S, resolved, speedUnit = speedUnitOf(S)) {
         } : ({
           label: v.sets[i].label,
           weight: Number(row.w) || 0,
-          ...(row.sec != null ? { seconds: row.sec } : { reps: row.r }),
+          ...(row.sec != null ? { seconds: row.sec } : row.m != null ? { metres: row.m } : { reps: row.r }),
           ...(row.phase === 'warmup' ? { warmup: true } : {}),
           ...(row.failure ? { failure: true } : {}),
           ...(row.rir != null ? { rir: row.rir } : {}),
@@ -93,8 +93,9 @@ function viewOf(w, S, resolved, speedUnit = speedUnitOf(S)) {
 }
 
 const setSchema = z.object({
-  reps: z.number().int().min(1).max(LOG_LIMITS.maxReps).optional().describe('Reps done. Give reps for a rep exercise, or seconds for a hold, never both in one exercise.'),
+  reps: z.number().int().min(1).max(LOG_LIMITS.maxReps).optional().describe('Reps done. Give reps for a rep exercise, seconds for a hold, or metres for a carry or a sled, only one of them in one exercise.'),
   seconds: z.number().min(1).max(LOG_LIMITS.maxSec).optional().describe('Seconds held, for a timed exercise (plank, hang, wall sit).'),
+  metres: z.number().min(1).max(LOG_LIMITS.maxMetres).optional().describe('Metres covered, for an exercise measured in metres (a carry, a sled: search_exercises says mode "distance"), with its weight. Such an exercise takes no reps or seconds.'),
   weight: z.number().min(0).optional().describe('Load in `unit`. Omit or 0 for bodyweight. On an assistance machine it is the help (less is better). For dumbbells: as the profile logs that exercise (see weight_means in the reply).'),
   warmup: z.boolean().optional().describe('A warm-up set: kept out of volume, PRs and the next suggested weight.'),
   failure: z.boolean().optional().describe('Taken to failure.'),
@@ -115,6 +116,7 @@ export const logWorkout = {
     'Exercises are matched against the user\'s library by name or id. A common name resolves to the library\'s default variant ("shoulder press" is the barbell one): when the reply\'s `name` differs from `you_said` and the variant matters (dumbbell vs barbell, machine vs cable), confirm with the user, or pass an id. If a name matches several exercises, or none, nothing is saved and `problems` lists candidates: ask the user which one, then call again with its id.',
     'Only set create_custom for an exercise the user confirms is not in the library.',
     'Call with dry_run: true first when you had to interpret anything, show the user the preview, and log it once they agree.',
+    'A carry or a sled is metres per set: "sled, 40 m at 80 kg" is {metres: 40, weight: 80}.',
     'Cardio is minutes per set plus speed or distance and an optional incline: "20 min treadmill walk at 3.5 mph, incline 7" is {exercise: "treadmill", sets: [{minutes: 20, speed: 3.5, incline: 7}]} with speed_unit "mph".',
     'Each exercise in the reply has `load_type`, what its weights were saved as counting: total, per_side (plates on one side, `base_weight` is the empty bar or machine), per_hand, bodyweight_plus, assisted, or unknown when nobody has said. Cardio has none.',
     'Calling again with the same description does not log it twice. Supersets are not supported here.',
