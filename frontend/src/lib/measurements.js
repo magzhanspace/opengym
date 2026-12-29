@@ -203,6 +203,30 @@ export function latestMeasurement(state, key) {
   return null
 }
 
+/**
+ * Puts typed values into a check-in (`entry` mutated): { key: number | null } for `fields` as
+ * enabledMeasurementFields gives them, each in the unit it is shown in (`unitFor(field)` when it was
+ * given in another of its kind). The logging form and the MCP server's log_measurements both write
+ * through here. Returns the first field that cannot take its value as { field, code: 'percent' }, or null.
+ */
+export function setMeasurementValues(entry, values, fields, lengthUnit, unitFor = () => null) {
+  for (const field of fields) {
+    if (!Object.hasOwn(values, field.key)) continue
+    const raw = values[field.key]
+    const unit = unitFor(field) || measurementUnit(lengthUnit, field)
+    const value = raw == null || (raw === 0 && !zeroIsReading(unit)) ? null : Math.round(+raw * 10) / 10
+    if (unit === '%' && value != null && (value < 0 || value > 100)) return { field, code: 'percent' }
+    const stored = fromMeasurementDisplay(value, unit, field.custom ? { unit } : field)
+    if (!field.custom) { entry[field.key] = stored; continue }
+    const item = (entry.other || []).find(o => o.id === field.key.slice(6))
+    if (item) {
+      item.value = stored
+      if (field.unit) item.unit = field.unit
+    }
+  }
+  return null
+}
+
 export function measurementEntryHasValues(entry) {
   return MEASUREMENT_KEYS.some(k => valid(entry?.[k], builtinUnit(k)) != null) ||
     (entry?.other || []).some(o => valid(o?.value, unitOf(o)) != null)

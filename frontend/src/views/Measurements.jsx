@@ -5,10 +5,10 @@ import { useUI } from '../store/useUI.js'
 import DateField from '../components/DateField.jsx'
 import {
   MEASUREMENT_FIELDS, MEASUREMENT_KEYS, emptyMeasurement, enabledMeasurementFields,
-  fromMeasurementDisplay, latestMeasurement, measurementEntryHasValues,
+  latestMeasurement, measurementEntryHasValues,
   measurementSeries, measurementUnit, measurementValue, normalizeMeasurementEntry,
   toMeasurementDisplay, normalizeMeasurementsState, CUSTOM_MEASUREMENT_UNITS, customMeasurementUnits,
-  measurementUnitLabel, zeroIsReading, lengthUnitOf, BP_KEY, pairKeys, bpOf, bpText, bpSeries, bpProblem,
+  measurementUnitLabel, setMeasurementValues, lengthUnitOf, BP_KEY, pairKeys, bpOf, bpText, bpSeries, bpProblem,
   MEASUREMENT_NOTE_MAX,
 } from '../lib/measurements.js'
 import { CheckinReminderRow } from '../components/CheckinReminder.jsx'
@@ -74,22 +74,9 @@ function MeasurementLog({ sourceDate, close }) {
     const base = source ? normalizeMeasurementEntry(source, S.customMeasurements) : emptyMeasurement(date, S.customMeasurements)
     base.d = date
     base.t = source && date === source.d ? source.t : (date === todayISO() ? Date.now() : new Date(date + 'T12:00:00').getTime())
-    for (const field of fields) {
-      const raw = values[field.key]
-      const shown = measurementUnit(lengthUnitOf(S), field)
-      const percent = shown === '%'
-      const value = raw == null || (raw === 0 && !zeroIsReading(shown)) ? null : Math.round(+raw * 10) / 10
-      if (percent && value != null && (value < 0 || value > 100)) {
-        toast(field.key === 'bodyFat' ? t('Body fat must be between 0 and 100%.') : t('{0} must be between 0 and 100%.', field.label)); return
-      }
-      if (field.custom) {
-        const item = base.other.find(o => o.id === field.key.slice(6))
-        if (item) {
-          item.value = fromMeasurementDisplay(value, lengthUnitOf(S), field)
-          if (field.unit) item.unit = field.unit
-        }
-      } else if (field.key === 'bodyFat') base.bodyFat = value
-      else base[field.key] = value == null ? null : fromMeasurementDisplay(value, lengthUnitOf(S), field)
+    const over = setMeasurementValues(base, values, fields, lengthUnitOf(S))
+    if (over) {
+      toast(over.field.key === 'bodyFat' ? t('Body fat must be between 0 and 100%.') : t('{0} must be between 0 and 100%.', over.field.label)); return
     }
     const cleanNote = note.trim().slice(0, MEASUREMENT_NOTE_MAX)
     if (cleanNote) base.note = cleanNote; else delete base.note
