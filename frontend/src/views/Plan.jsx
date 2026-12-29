@@ -13,7 +13,8 @@ import Icon from '../components/Icon.jsx'
 import EmptyState from '../components/EmptyState.jsx'
 import { Button, Row, Section, Segmented } from '../components/ui.jsx'
 import SwipeRow from '../components/SwipeRow.jsx'
-import { copyRoutine, deleteRoutine, restoreRoutine, routineSnapshot } from '../lib/routines.js'
+import { archiveProblem, archiveRoutine, deleteRoutine, duplicateRoutine, reorderRoutines, restoreRoutine, routineSnapshot, unarchiveRoutine } from '../lib/routines.js'
+import { activeRoutines, isArchived } from '../lib/routine-archive.js'
 import MiniBodyMap from '../components/MiniBodyMap.jsx'
 import { workoutControls } from '../lib/workout-controls.js'
 import { tappable } from '../lib/use-sheet-keyboard.js'
@@ -63,6 +64,31 @@ export function undoDeleteRoutine(snap) {
   // False when a sync brought it back first (another device's Undo, or its later edit).
   if (!ok) useUI.getState().toast(t('It’s already back.'))
   return ok
+}
+
+/** Puts a routine in the archive (lib/routines.js archiveRoutine), with an Undo that also puts back
+ *  the days and the loop it came off, while they are still what the archiving left. */
+const ARCHIVE_MOVES = ['week', 'dayPlan', 'rotation', 'queue', 'scheduleMode', 'programme']
+const movesOf = S => Object.fromEntries(ARCHIVE_MOVES.map(k => [k, S[k] ?? null]))
+export function archiveRoutineWithUndo(id) {
+  const st = useStore.getState()
+  const before = st.S
+  const name = before.routines.find(r => r.id === id)?.name
+  const problem = archiveProblem(before, id)
+  if (problem) {
+    if (problem.code === 'in-programme') useUI.getState().toast(t('“{0}” is part of the running programme. End the programme first.', name))
+    return false
+  }
+  st.update(s => { archiveRoutine(s, id) })
+  const after = useStore.getState().S
+  const left = JSON.stringify(movesOf(after)), marks = undoMarks(before, after)
+  useUI.getState().toast(t('“{0}” is in the archive.', name), { action: t('Undo'), onAction: () => useStore.getState().update(s => {
+    unarchiveRoutine(s, id)
+    if (JSON.stringify(movesOf(s)) !== left) return
+    for (const k of ARCHIVE_MOVES) if (k in before) s[k] = structuredClone(before[k]); else delete s[k]
+    markUndone(s, marks)
+  }) })
+  return true
 }
 
 /** Takes a routine out of the loop (the swipe and the edit-mode minus), with an Undo. The removal
@@ -255,7 +281,7 @@ function Schedule({ S, update, nav, mode }) {
     title: t('Add to the rotation'),
     items: [
       ...(seq.length ? [{ icon: 'moon', label: t('Rest day'), sub: t('A day off before the next one'), onClick: () => setSeq([...seq, REST]) }] : []),
-      ...S.routines.map(r => ({
+      ...activeRoutines(S).map(r => ({
         icon: glyphOf(r.emoji), label: r.name, sub: seq.includes(r.id) ? t('Already in the loop: adds it again') : undefined, onClick: () => setSeq([...seq, r.id]),
       })),
     ],
@@ -316,7 +342,7 @@ function Schedule({ S, update, nav, mode }) {
       </Row>
     </Section>
 
-    {!S.routines.length && <EmptyState className="plan-empty" icon="clipboard" title={t('No routines yet.')} text={t('Make one, or grab the starter plan to get going.')}>
+    {!activeRoutines(S).length && <EmptyState className="plan-empty" icon="clipboard" title={t('No routines yet.')} text={t('Make one, or grab the starter plan to get going.')}>
       <Button variant="tinted" icon="clipboard" onClick={starterPlanSheet}>{t('Load starter plan')}</Button>
       <Button variant="plain" icon="plus" onClick={() => newRoutine(update, nav)}>{t('New routine')}</Button>
       {/* Workouts but no routines, an imported history mostly (#1010): start from those. */}
@@ -344,7 +370,7 @@ function Schedule({ S, update, nav, mode }) {
         {!external && <div className="row plan-sec-acts" style={{ gap: 6 }}>
           {seq.length > 0 && <button className="plan-textbtn" aria-pressed={editLoop} onClick={() => setEditLoop(e => !e)}>{editLoop ? t('Done') : t('Edit')}</button>}
           <Button size="sm" variant="tinted" icon="plus" data-tour="plan-loop-add" aria-label={t('Add routine to the rotation')}
-            disabled={!S.routines.length} onClick={addToSeq}>{t('Add')}</Button>
+            disabled={!activeRoutines(S).length} onClick={addToSeq}>{t('Add')}</Button>
         </div>}
       </div>
       {seq.length ? <div className="list plan-loop" ref={loopReorder.listRef}>
@@ -422,15 +448,15 @@ function Routines({ S, update, nav }) {
   const [openFolders, setOpenFolders] = useState({})
   const toggleFolder = (f, open) => { setFolderOpen(f, open); setOpenFolders(o => ({ ...o, [f.toLowerCase()]: open })) }
   const swipe = workoutControls(S).swipeSets
-  const routines = S.routines
+  const routines = activeRoutines(S)
+  const archived = S.routines.filter(isArchived)
+  const [showArchive, setShowArchive] = useState(false)
   // The order of this list is the order of `S.routines`, and every other screen reads the same
   // array (the Start screen, the day sheets, the routine pickers), so moving a routine here moves
   // it everywhere (#142). Reordering lives behind Edit, like on an iPhone.
-  const reorder = useListReorder(routines.length, (from, to) => update(s => {
-    if (to < 0 || to >= s.routines.length) return
-    const [m] = s.routines.splice(from, 1)
-    s.routines.splice(to, 0, m)
-  }))
+  const reorder = useListReorder(routines.length, (from, to) => {
+    if (to >= 0 && to < routines.length) update(s => { reorderRoutines(s, moved(routines.map(r => r.id), from, to)) })
+  })
 
   const addRoutine = () => newRoutine(update, nav)
   // The same delete as RoutineEdit's "Delete routine" button (lib/routines.js), with an Undo in
@@ -439,11 +465,9 @@ function Routines({ S, update, nav }) {
   // The swipe's other side: a copy right below the original, named the way "Copy routine" names
   // one, and staying on this list rather than opening it.
   const duplicate = r => {
-    const copy = copyRoutine(r, t('Copy'))
-    update(s => {
-      const at = s.routines.findIndex(x => x.id === r.id)
-      s.routines.splice(at < 0 ? s.routines.length : at + 1, 0, copy)
-    })
+    let copy = null
+    update(s => { copy = structuredClone(duplicateRoutine(s, r.id, { suffix: t('Copy') })) })
+    if (!copy) return
     setFlash({ id: copy.id, n: ++flashSeq })
     // With its own Undo: the toast takes the place of any Undo still showing (one toast at a
     // time), so the newest swipe is at least the one you can take back.
@@ -471,6 +495,7 @@ function Routines({ S, update, nav }) {
             <button className="plan-minus" aria-label={t('Delete {0}', r.name)} title={t('Delete routine')} onClick={() => remove(r)}><Icon name="minus" /></button>
             <span className="lrow-i"><Icon name={glyphOf(r.emoji)} /></span>
             <div className="grow"><div className="tt">{r.name}</div><div className="ss">{sub(r)}</div></div>
+            <button className="plan-textbtn" aria-label={t('Move “{0}” to the archive', r.name)} onClick={() => archiveRoutineWithUndo(r.id)}>{t('To archive')}</button>
             {routines.length > 1 && <button className="plan-handle" aria-label={t('Move {0}', r.name)} title={t('Drag to reorder')}
               {...reorder.handle(i)}><Icon name="chevronsUpDown" /></button>}
           </div>)}</div>
@@ -515,5 +540,18 @@ function Routines({ S, update, nav }) {
         <Button variant="tinted" icon="clipboard" onClick={starterPlanSheet}>{t('Load starter plan')}</Button>
       </EmptyState>
     </>}
+    {/* Out of every list and off every day, with their workouts untouched (lib/routines.js archiveRoutine). */}
+    {archived.length > 0 && <div className="plan-folder-sect plan-archive">
+      <button type="button" className="plan-folder" aria-expanded={showArchive} onClick={() => setShowArchive(o => !o)}>
+        <Icon name="folder" /><span className="grow">{t('Archive')}</span><span className="n">{archived.length}</span>
+        <Icon name="chevronRight" className="chev" />
+      </button>
+      {showArchive && <div className="list routine-list">{archived.map(r => <div key={r.id} className="item">
+        <span className="lrow-i"><Icon name={glyphOf(r.emoji)} /></span>
+        <div className="grow"><div className="tt">{r.name}</div><div className="ss">{exCount(r.ex.length)}</div></div>
+        <button className="plan-textbtn" aria-label={t('Bring back {0}', r.name)} onClick={() => update(s => { unarchiveRoutine(s, r.id) })}>{t('Bring back')}</button>
+      </div>)}</div>}
+      {showArchive && <p className="sect-f">{t('Archived routines are on no day. Their workouts stay in your history.')}</p>}
+    </div>}
   </>
 }

@@ -5489,4 +5489,10 @@ export default {
   "Days since last time: {0}. The plan sets the time, so it stays. Consider {1}s (about {2} % less).": "Дней с прошлого раза: {0}. Время задано планом и остаётся прежним. Можно держать {1} с (примерно на {2} % меньше).",
   "Days since last time: {0}. The plan sets every weight, so they stay. Consider about {1} % less.": "Дней с прошлого раза: {0}. Все веса заданы планом и остаются прежними. Можно взять примерно на {1} % меньше.",
   "Days since last time: {0}. There is nothing lighter to load than {1} {2}, so take it easy.": "Дней с прошлого раза: {0}. Легче, чем {1} {2}, поставить нечего, поэтому работай без спешки.",
+  // fork: archived routines (lib/routines.js archiveRoutine)
+  "To archive": "В архив",
+  "Move “{0}” to the archive": "Убрать «{0}» в архив",
+  "“{0}” is in the archive.": "«{0}» теперь в архиве.",
+  "“{0}” is part of the running programme. End the programme first.": "«{0}» входит в запущенный цикл. Сначала заверши цикл.",
+  "Archived routines are on no day. Their workouts stay in your history.": "Архивные программы не стоят ни на одном дне. Тренировки по ним остаются в истории.",
 }
