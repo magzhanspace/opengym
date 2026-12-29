@@ -1,7 +1,10 @@
 // Correcting the history end to end: replace, correct, delete, bring back and undo, through the real
 // api with a scoped token, with the app saving in between.
 import { describe, test, expect, beforeAll, afterAll } from 'vitest'
+import fs from 'node:fs'
+import path from 'node:path'
 import { startServer, HAVE_API, ALL } from './real-server.mjs'
+import { convertStateUnit } from '../../frontend/src/lib/units.js'
 
 const UID = 'u_hist', at = (d, hh) => new Date(`${d}T${hh}:00`).getTime()
 const set = (w, r) => ({ w, r, done: true })
@@ -47,6 +50,43 @@ describe.skipIf(!HAVE_API)('a workout from before workouts had an id', () => {
     expect(await ai('replace_exercise', { workout_id: KEY, eid, exercise: '2664' })).toMatchObject({ saved: true, workout_id: KEY })
     expect(await ai('update_workout', { workout_id: KEY, date: '2026-10-21' })).toMatchObject({ saved: true, workout_id: KEY })
     expect(srv.stored('u_old').workouts[1]).toMatchObject({ id: KEY, d: '2026-10-21', entries: [{ id: '2664' }, { id: '0025' }] })
+  })
+})
+
+describe.skipIf(!HAVE_API)('deleting where the unit changes, or the journal fails', () => {
+  let srv, ai
+  beforeAll(async () => {
+    srv = await startServer({ u_unit: DOC(), u_full: DOC() })
+    ai = await srv.assistant((await srv.token('u_unit', ALL)).token)
+  }, 30000)
+  afterAll(() => srv?.stop())
+
+  test('deleted in kg, back in lb: the numbers follow the profile, and an undo says why it cannot', async () => {
+    const gone = await ai('delete_workout', { workout_id: 'w3', confirm: true })
+    expect(gone.saved).toBe(true)
+    await srv.appSave('u_unit', S => { const lb = convertStateUnit(S, 'lb'); Object.assign(S, lb, { unitSet: { at: Date.now(), convert: true } }) })
+    const undo = await ai('undo_last_change', { change_id: gone.change_id, confirm: true })
+    expect(undo).toMatchObject({ saved: false, problems: [{ code: 'EUNIT', problem: expect.stringContaining('kg'), hint: expect.stringContaining('restore_workout') }] })
+    expect(await ai('restore_workout', { workout_id: 'w3' })).toMatchObject({ saved: true, workout_id: 'w3' })
+    const w = srv.stored('u_unit').workouts.find(x => x.id === 'w3')
+    expect(w.entries.map(e => e.sets[0].w)).toEqual([220.5, 26.5, 176.5])
+  })
+
+  test('the profile is reset: what was deleted before does not come back', async () => {
+    expect((await ai('delete_workout', { workout_id: 'w1', confirm: true })).saved).toBe(true)
+    await srv.appSave('u_unit', S => { S.workouts = []; S.exWeights = {}; S.resetAt = Date.now() })
+    expect(await ai('restore_workout', { workout_id: 'w1' })).toMatchObject({ saved: false, problems: [{ code: 'not_found' }] })
+    expect(srv.stored('u_unit').workouts).toEqual([])
+  })
+
+  test('the journal cannot be written: a workout stays, an ordinary correction goes in', async () => {
+    fs.mkdirSync(path.join(srv.dir, 'changes-u_full.json'))
+    const full = await srv.assistant((await srv.token('u_full', ALL)).token)
+    expect((await full('delete_workout', { workout_id: 'w1', confirm: true })).error).toMatch(/^ENOJOURNAL: .*nothing was deleted/)
+    expect(srv.stored('u_full').workouts).toHaveLength(3)
+    expect(await full('update_workout', { workout_id: 'w1', name: 'X' })).toMatchObject({ saved: true, change_id: null })
+    const rev = srv.stored('u_full')._rev
+    expect(await full('delete_routine', { routine_id: 'r1', confirm: true, expected_revision: rev })).toMatchObject({ saved: true, undoable: false, warning: expect.any(String) })
   })
 })
 
