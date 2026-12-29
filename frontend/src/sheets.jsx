@@ -83,6 +83,7 @@ import { StrengthLevelBlock } from './components/StrengthLevel.jsx'
 import { exerciseHistory } from './lib/exercise-history.js'
 import { relativeSeries } from './lib/relative-strength.js'
 import { isBellEx, dbLoadOf, dbLoadFor, withDbLoad, entryDbLoad, currentDbLoad, isOneArm, dumbbellsOf, ownsDumbbells, withDumbbells, ownsNoDumbbells, withNoDumbbells, presetWeights, cleanWeights, canHaveStack, stackOf, withStack, stackFromStep, parseWeightList } from './lib/dumbbells.js'
+import { loadTypeOf, loadTypesFor, loadTypeWord, restampBase, setLoadType, weightHeading } from './lib/load-type.js'
 import { nextStep } from './lib/weight-step.js'
 import { policyFor, profileRule, defaultIncrement, POLICIES_FOR, POLICY_NAME, POLICY_DESC, MAX_BW_SETS, MAX_TRIPLE_SETS, DENSITY_FLOOR, dupReps } from './lib/progression.js'
 import { normalizeRepRange } from './lib/rep-range.js'
@@ -108,6 +109,7 @@ import { repeatSessionEntries } from './lib/session-repeat.js'
 import { swapActiveExercise } from './lib/active-exercise-swap.js'
 import WarmupConfig from './components/WarmupConfig.jsx'
 import { warmupModeOf, ownRowsOf } from './lib/warmup-ramp.js'
+import { effortFields, effortKey, effortChoices, withEffort } from './lib/target-effort.js'
 import { useSheetKeyboard, useRevealActiveChip, tappable } from './lib/use-sheet-keyboard.js'
 import { useAutoMore } from './lib/use-auto-more.js'
 import { isFav, toggleFav, sortFavouritesFirst, sortYoursFirst } from './lib/favourites.js'
@@ -1070,9 +1072,12 @@ function BarWeightEditor({ ex, cfg, extra }) {
   // a dumbbell's cfg-less 'none' is what a dumbbell row derives, and storing it would freeze
   // 'none' onto the exercise everywhere, override the 'single' an added-weight entry derives,
   // and leave no pick that takes the key off again.
-  const defaults = cfg ? [loadKindFor(null, ctx)]
-    : isBodyweightEq(ex.id) ? [true, false].map(b => loadKindFor(null, { id: ex.id, bodyweight: b }))
-    : [loadKindFor(null, ctx)]
+  // Logged per side (lib/load-type.js), that is the loading, so it is the default here too.
+  const typed = { loadType: st.loadType }
+  const perSide = loadTypeOf(typed, { id: ex.id, bodyweight: ctx.bodyweight }).mode === 'per_side'
+  const defaults = cfg ? [loadKindFor(typed, ctx)]
+    : isBodyweightEq(ex.id) ? [true, false].map(b => loadKindFor(typed, { id: ex.id, bodyweight: b }))
+    : [loadKindFor(typed, ctx)]
   // Picking what the equipment already implies puts the exercise back on it (a stamped null,
   // lib/plates.js), so a later change of the equipment's own default still reaches it.
   const setKind = k => update(s => {
@@ -1082,6 +1087,7 @@ function BarWeightEditor({ ex, cfg, extra }) {
     s.barWeights = s.barWeights || {}
     const n = Math.max(0, Math.round((v || 0) * 100) / 100)
     if (n > 0) s.barWeights[ex.id] = storedBar(s, ex.id, n); else delete s.barWeights[ex.id]
+    restampBase(s, ex.id)
   })
   // A quick pick of the type's own weight takes the override off, so the exercise keeps following
   // your bars instead of freezing today's number onto it.
@@ -1092,10 +1098,12 @@ function BarWeightEditor({ ex, cfg, extra }) {
   const setNoBar = on => update(s => {
     s.barWeights = s.barWeights || {}
     if (on) s.barWeights[ex.id] = 0; else delete s.barWeights[ex.id]
+    restampBase(s, ex.id)
   })
   return <>
+    <LoadTypeRow ex={ex} cfg={cfg} />
     <Segmented className="seg-inline" value={kind} onChange={setKind}
-      options={[{ value: 'pairs', label: t('Per side') }, { value: 'single', label: t('Single stack') }, { value: 'none', label: t('Off') }]} />
+      options={[{ value: 'pairs', label: t('Per side') }, ...(perSide ? [] : [{ value: 'single', label: t('Single stack') }]), { value: 'none', label: t('Off') }]} />
     <div className="small dim" style={{ margin: '8px 0 12px' }}>
       {kind === 'pairs' ? t('Plates split over both sides of a bar.')
         : kind === 'single' ? t('One stack: a belt, a landmine, a plate-loaded machine, a sled.')
@@ -1118,7 +1126,7 @@ function BarWeightEditor({ ex, cfg, extra }) {
         {noBar ? t('Plates are counted from 0. Turn this off for the default ({0}).', fmtNum(def) + ' ' + st.unit)
           : bar ? (explicit ? t('Set to 0 to go back to the default ({0}).', fmtNum(def) + ' ' + st.unit) : mine ? t('Your bar for this type, set in Your bars.') : t('Default for this bar type.'))
             : t('The machine or sled itself, before any plate goes on. 0 if it is all plates.')}
-        {extra ? ' ' + extra : ''}
+        {perSide ? ' ' + t('You log what is on one side. Volume counts both sides and this weight once.') : extra ? ' ' + extra : ''}
       </div>
       {/* The profile-wide side of it: one bar weight per type, for every exercise without its own. */}
       {bar && <div className="list menu-list" style={{ marginBottom: 18 }}>
@@ -1126,6 +1134,33 @@ function BarWeightEditor({ ex, cfg, extra }) {
       </div>}
     </>}
   </>
+}
+
+// How the weight of anything but a dumbbell is counted (lib/load-type.js): one quiet row with what
+// was chosen, and the choices behind it. Nothing for an exercise with only one answer (assistance,
+// body weight). `cfg` as in the editor above.
+const loadTypeName = mode => (mode === 'total' ? t('The whole weight') : mode === 'per_side' ? t('Per side') : mode === 'per_hand' ? t('In each hand')
+  : mode === 'bodyweight_plus' ? t('On top of body weight') : t('Not set'))
+function LoadTypeRow({ ex, cfg }) {
+  const st = useStore(s => s.S)
+  // The exercise's own choice, not the stamp of the session the sheet was opened from.
+  const slot = { id: ex.id, ...(cfg?.bodyweight != null ? { bodyweight: cfg.bodyweight } : {}) }
+  const types = loadTypesFor(slot)
+  if (types.length < 2 || isBellEx(ex)) return null
+  const { mode } = loadTypeOf(st, slot)
+  const says = {
+    total: t('Bar or machine included. Counted as you type it.'),
+    per_side: t('The plates on one side. Volume counts both sides and the bar or machine once.'),
+    per_hand: t('What one hand holds. Volume counts both.'),
+    bodyweight_plus: t('A belt or a vest. Counted as you type it.'),
+  }
+  const pick = m => update(s => { setLoadType(s, slot, m) })
+  return <div className="list menu-list" style={{ marginBottom: 12 }}>
+    <Row icon="scale" title={t('How is the weight counted?')} subtitle={loadTypeName(mode)} accessory="chevron"
+      onClick={() => menuSheet({ title: t('How is the weight counted?'), subtitle: t('For what you log from now on. Past workouts stay as they are.'),
+        items: [...types.map(m => ({ label: loadTypeName(m), sub: says[m], on: m === mode, onClick: () => pick(m) })),
+          { label: t('Not set'), sub: t('Counted as you type it, the way it always was.'), on: mode === 'unknown', onClick: () => pick(null) }] })} />
+  </div>
 }
 
 // What a dumbbell or kettlebell weight means (issue #474, lib/dumbbells.js): as entered (the
@@ -1702,7 +1737,7 @@ function ExerciseHistory({ exId }) {
   ].filter(Boolean).join(' · ')
   return <>
     <h3 className={exerciseNameClass(ex)} style={{ marginBottom: 2 }}>{exerciseNameFor(ex)}</h3>
-    <div className="muted small" style={{ marginBottom: 10 }}>{t('Exercise history')} · {tn('{0} session', '{0} sessions', h.total)}</div>
+    <div className="muted small" style={{ marginBottom: 10 }}>{[t('Exercise history'), tn('{0} session', '{0} sessions', h.total), loadTypeWord(loadTypeOf(st, exId).mode)].filter(Boolean).join(' · ')}</div>
     {/* Only reps work with a load produces an estimate, so the toggle is absent for the rest. */}
     {places.length > 1 && <div className="chips" style={{ marginBottom: 8 }}>
       <button type="button" className={'chip nocap' + (!placeOn ? ' on' : '')} aria-pressed={!placeOn} onClick={() => setPlace('')}>{t('All gyms')}</button>
@@ -2621,6 +2656,8 @@ function ExConfig({ ex, existing, onSave, onDelete, onReplace, close, routine, i
   const [showOther, setShowOther] = useState(false)
   // Both default from the dataset and are then whatever the config says — see isBw.
   const bw = !cardio && isBw({ ...c, id: ex.id })
+  // Its weight field says what the number means once that is known (lib/load-type.js).
+  const loadLabel = weightHeading(t('Weight ({0})', st.unit), loadTypeOf(st, { ...c, id: ex.id }).mode)
   const perSide = isPerSide(c)
   // Bands per set (lib/bands.js): the exercise's own say lives in S.bandEx, for every slot of it.
   const bandsByEq = usesBands({}, ex.id)
@@ -2713,6 +2750,8 @@ function ExConfig({ ex, existing, onSave, onDelete, onReplace, close, routine, i
     // "No timer" is its own `restOff` rather than a 0, which has always meant the default.
     const restSec = Math.max(0, Math.round(c.restSec) || 0)
     const withRest = restSec ? { restSec } : c.restOff === true ? { restOff: true } : {}
+    // The effort the plan asks for (lib/target-effort.js), only when there is one.
+    const withAim = effortFields(c)
     // What a dumbbell weight means in this slot (lib/dumbbells.js): written only when the slot
     // picked its own, so every other config stays the shape it was.
     const dbLoad = isBellEx(ex) && !bw ? dbLoadOf(c.dbLoad) : null
@@ -2740,8 +2779,8 @@ function ExConfig({ ex, existing, onSave, onDelete, onReplace, close, routine, i
     const incline = clampIncline(c.incline)
     const level = clampLevel(c.level)
     if (cardio) saveAs({ sets, min: Math.max(1, Math.round(c.min) || 20), speed: Math.max(0, c.speed || 8), ...(incline > 0 ? { incline } : {}), ...(level > 0 ? { level } : {}), ...withNote, ...withRest, ...withNext, ...withSubs })
-    else if (mode === 'distance') saveAs({ sets, mode: 'distance', m: Math.max(1, Math.round(c.m) || 20), weight: Math.max(0, c.weight || 0), ...flags, ...withNote, ...withWarmups, ...withRest, ...withSetRests, ...withMeant, ...withFailure, ...withSubs })
-    else if (mode === 'time') saveAs({ sets, mode: 'time', sec: Math.max(1, Math.round(c.sec) || 45), weight: Math.max(0, c.weight || 0), ...flags, ...(perSide ? { side: true } : {}), ...prog, ...withNote, ...withWarmups, ...withRest, ...withSetRests, ...withMeant, ...withFailure, ...withSubs })
+    else if (mode === 'distance') saveAs({ sets, mode: 'distance', m: Math.max(1, Math.round(c.m) || 20), weight: Math.max(0, c.weight || 0), ...flags, ...withAim, ...withNote, ...withWarmups, ...withRest, ...withSetRests, ...withMeant, ...withFailure, ...withSubs })
+    else if (mode === 'time') saveAs({ sets, mode: 'time', sec: Math.max(1, Math.round(c.sec) || 45), weight: Math.max(0, c.weight || 0), ...flags, ...(perSide ? { side: true } : {}), ...prog, ...withAim, ...withNote, ...withWarmups, ...withRest, ...withSetRests, ...withMeant, ...withFailure, ...withSubs })
     else {
       // A unilateral target is stored even: the split has to divide, and a typed 15 would
       // otherwise plan seven reps on one side and eight on the other, every session.
@@ -2755,7 +2794,7 @@ function ExConfig({ ex, existing, onSave, onDelete, onReplace, close, routine, i
       }
       // The bands each set starts with (lib/bands.js), only on a band exercise and only when picked.
       const planBands = bandsOn && !perSide ? setBandsOf({ bands: c.bands }) : []
-      const out = { sets, mode: 'reps', reps, weight: Math.max(0, c.weight || 0), ...flags, ...(perSide ? { side: true } : {}), ...prog, ...withNote, ...withWarmups, ...withRest, ...withSetRests, ...withMeant, ...withSubs, ...(planBands.length ? { bands: planBands } : {}) }
+      const out = { sets, mode: 'reps', reps, weight: Math.max(0, c.weight || 0), ...flags, ...(perSide ? { side: true } : {}), ...prog, ...withAim, ...withNote, ...withWarmups, ...withRest, ...withSetRests, ...withMeant, ...withSubs, ...(planBands.length ? { bands: planBands } : {}) }
       const tempo = normalizeTempo(c.tempo)
       if (tempo) out.tempo = tempo
       // The list is the prescription; sets and reps follow it, so everything that reads the
@@ -2833,13 +2872,13 @@ function ExConfig({ ex, existing, onSave, onDelete, onReplace, close, routine, i
         {/* A carry or a sled (Reddit, #1011): metres per set, and the load. */}
         <Stepper label={t('Sets')} value={c.sets} step={1} min={1} max={PLAN_MAX_SETS} decimal={false} onChange={v => setC(x => ({ ...x, sets: v }))} />
         <Stepper label={t('Metres')} value={c.m} step={5} decimal={false} onChange={v => setC(x => ({ ...x, m: v }))} />
-        {!bw && <Stepper label={t('Weight ({0})', st.unit)} value={c.weight} step={2.5} onChange={v => setC(x => ({ ...x, weight: v }))} />}
+        {!bw && <Stepper label={loadLabel} value={c.weight} step={2.5} onChange={v => setC(x => ({ ...x, weight: v }))} />}
       </> : mode === 'time' ? <>
         <Stepper label={t('Sets')} value={c.sets} step={1} min={1} max={PLAN_MAX_SETS} decimal={false} onChange={v => setC(x => ({ ...x, sets: v }))} />
         <Stepper label={t('Seconds')} value={c.sec} step={5} decimal={false} onChange={v => setC(x => ({ ...x, sec: v }))} />
         {/* A bodyweight hold's load is the "Added" row below — showing both put two fields on
             one value. */}
-        {!bw && <Stepper label={t('Weight ({0})', st.unit)} value={c.weight} step={2.5} onChange={v => setC(x => ({ ...x, weight: v }))} />}
+        {!bw && <Stepper label={loadLabel} value={c.weight} step={2.5} onChange={v => setC(x => ({ ...x, weight: v }))} />}
       </> : <>
         {/* Rest-pause always trains as exactly two rows — a warm-up at this rep count, then one
             rest-pause work set — so "Sets" has nothing left to mean and only invites a mismatch. */}
@@ -2848,7 +2887,7 @@ function ExConfig({ ex, existing, onSave, onDelete, onReplace, close, routine, i
         {!ranged && !pyramid && <Stepper label={t('Reps')} value={c.reps} step={perSide ? 2 : 1} max={PLAN_MAX_REPS} decimal={false} onChange={v => setC(x => ({ ...x, reps: v }))} />}
         {/* On bodyweight work the weight stepper is the click #32 is about, so it is not here
             until there is a belt to describe — see the added-weight row below. */}
-        {!bw && !pyramid && <Stepper label={t('Weight ({0})', st.unit)} value={c.weight} step={2.5} onChange={v => setC(x => ({ ...x, weight: v }))} />}
+        {!bw && !pyramid && <Stepper label={loadLabel} value={c.weight} step={2.5} onChange={v => setC(x => ({ ...x, weight: v }))} />}
       </>}
     </div>
     {/* Pyramid sets: a row per set, each with its own reps or Max, rest and weight. A set left
@@ -2874,7 +2913,7 @@ function ExConfig({ ex, existing, onSave, onDelete, onReplace, close, routine, i
         </div>
         {/* Bodyweight work has its one "Added" load below instead. */}
         {!bw && <div className="row cfgrow" style={{ marginBottom: 4 }}>
-          <Stepper label={t('Weight ({0})', st.unit)} of={t('Set {0}', i + 1)} value={(c.pyramidWeight || [])[i] || 0} step={2.5}
+          <Stepper label={loadLabel} of={t('Set {0}', i + 1)} value={(c.pyramidWeight || [])[i] || 0} step={2.5}
             onChange={v => setC(x => {
               const weight = Array.from({ length: x.pyramid.length }, (_, j) => (x.pyramidWeight || [])[j] || 0)
               weight[i] = v
@@ -3081,6 +3120,10 @@ function ExConfig({ ex, existing, onSave, onDelete, onReplace, close, routine, i
         subtitle={normalizeTempo(c.tempo) ? t('{0} s per rep, a guide in the workout counts it for you.', repSec(c.tempo)) : t('Like 3-1-1-0: three seconds down, one at the bottom, one up.')}
         value={normalizeTempo(c.tempo) || t('None')} accessory="chevron"
         onClick={() => tempoSheet({ value: normalizeTempo(c.tempo), onDone: v => setC(x => ({ ...x, tempo: v || undefined })) })} />}
+      {/* The effort to aim for (lib/target-effort.js), shown beside the goal in the workout. */}
+      {mode !== 'cardio' && <SelectRow icon="gauge" iconTint="var(--orange)" title={t('Target effort')} sheetTitle={t('Target effort')}
+        value={effortKey(c)} onChange={v => setC(x => withEffort(x, v))}
+        options={[{ value: '', label: t('None'), subtitle: t('Shown beside the goal in the workout. You still rate each set yourself.') }, ...effortChoices(c, effortOf(st))]} />}
     </div>}
     {/* A stepper is too wide to sit in a list row next to a label — it squeezes the text to
         one word per line — so added weight gets the same full-width treatment as sets and

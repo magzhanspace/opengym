@@ -1,7 +1,7 @@
 // How a weight is counted (P1.2): the choice per exercise, what a session stamps, volume, records and
 // the suggestion comparing like with like, and nothing logged before it read any differently.
 import { describe, expect, it } from 'vitest'
-import { canHaveBase, entryLoadType, loadTypeFields, loadTypeOf, loadTypesFor, setLoadType, weightHeading } from './load-type.js'
+import { canHaveBase, entryLoadType, loadColumn, loadTypeFields, loadTypeOf, loadTypesFor, setLoadType, weightHeading } from './load-type.js'
 import { currentDbLoad, entryAs, historyAs, withMeaning } from './dumbbells.js'
 import { setLabel, workoutVolume, bestWeightFor } from './history.js'
 import { exerciseHistory } from './exercise-history.js'
@@ -70,6 +70,8 @@ describe('what an exercise says', () => {
     expect(loadTypeFields({ mode: 'per_side', base: 45 })).toEqual({ load_type: 'per_side', base_weight: 45 })
     expect(loadTypeFields({ mode: 'unknown', base: null })).toEqual({ load_type: 'unknown' })
     expect([weightHeading('Weight', 'unknown'), weightHeading('Weight', 'total'), weightHeading('Weight', 'per_side')]).toEqual(['Weight', 'Weight', 'Weight · per side'])
+    expect(['unknown', 'total', 'per_side', 'per_hand', 'bodyweight_plus', 'assisted'].map(m => loadColumn(m, 'kg'))).toEqual([null, null, 'Per side (kg)', 'Each (kg)', 'Added (kg)', 'Assistance (kg)'])
+    expect(loadColumn('total', 'kg', true)).toBe('Both (kg)')
   })
 })
 
@@ -108,6 +110,10 @@ describe('a workout logged with the choice', () => {
     const later = choose({ ...S, workouts: [w], barWeights: { [PRESS]: 50 } }, PRESS, 'total', NOW + 5)
     expect(workoutVolume(later.workouts[0])).toBe(kept)
     expect(entryLoadType(later.workouts[0].entries[0])).toMatchObject({ mode: 'per_side', base: 45 })
+  })
+  it('says it for an exercise deleted since, too', () => {
+    expect(entryLoadType(entry('c-gone', [set(20, 8)], { loadType: 'per_side', loadBase: 10 }))).toMatchObject({ mode: 'per_side', base: 10 })
+    expect(entryLoadType(entry('c-gone', [set(20, 8)])).mode).toBe('unknown')
   })
   it('counts both sides and the base once, both hands, and a total as typed', () => {
     const vol = (id, target) => workoutVolume(workout('2026-12-29', [entry(id, [set(20, 10)], target)]))

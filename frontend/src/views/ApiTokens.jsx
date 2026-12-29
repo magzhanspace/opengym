@@ -14,14 +14,14 @@ import { Section, Row, SelectRow, Button, TextField } from '../components/ui.jsx
    server keeps only a hash, so a new token is shown once. */
 
 export const MCP_REMOTE_DOCS = 'https://github.com/DuarteSantos8/openGym/blob/main/docs/MCP_REMOTE.md'
-export const ICON = { workouts: 'dumbbell', plans: 'calendar', bodyweight: 'scale', measurements: 'ruler', notes: 'pencil', session: 'play', delete: 'trash' }
-export const TINT = { workouts: 'var(--green)', plans: 'var(--orange)', bodyweight: 'var(--teal)', measurements: 'var(--indigo)', notes: 'var(--yellow)', session: 'var(--acc)', delete: 'var(--red)' }
+export const ICON = { workouts: 'dumbbell', plans: 'calendar', bodyweight: 'scale', measurements: 'ruler', notes: 'pencil', session: 'play', setup: 'gear', delete: 'trash' }
+export const TINT = { workouts: 'var(--green)', plans: 'var(--orange)', bodyweight: 'var(--teal)', measurements: 'var(--indigo)', notes: 'var(--yellow)', session: 'var(--acc)', setup: 'var(--grey)', delete: 'var(--red)' }
 const sheet = render => useUI.getState().openSheet(render)
 const errText = e => e?.message || t('Something went wrong')
 
 /** One row per right, for a new token, the consent screen and changing the rights of either. */
 export function ScopeRows({ categories, scopes, onChange }) {
-  return <Section title={t('It can')} footer={t('See reads. Change directly also writes, over the exact version it read. Delete entries works for what it may change.')}>
+  return <Section title={t('It can')} footer={t('See reads. Change directly also writes, over the exact version it read. Delete entries works for what it may change. Exercise settings & gyms covers how a weight is counted, names, favourites and the equipment of your gyms.')}>
     {categories.map(c => {
       const opts = levelsOf(c).map(lv => ({ value: lv, label: levelLabel(lv, c.id) }))
       // A token from before the right to delete: as it was, until somebody picks.

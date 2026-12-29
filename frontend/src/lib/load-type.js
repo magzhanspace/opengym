@@ -64,8 +64,10 @@ export function loadTypeOf(S, cfgOrId) {
 }
 /** The same for a logged entry: what it was logged as, whatever the exercise says today. */
 export function entryLoadType(entry) {
-  const r = loadTypeOf(null, { ...(entry?.target || {}), id: entry?.id })
-  return { ...r, base: entry?.target?.loadBase ?? null }
+  const { loadType, loadBase, dbLoad } = entry?.target || {}
+  // Its stamp says it even when the exercise is not in the library any more.
+  if (!exerciseOf(entry?.id) && (LOAD_TYPES.includes(loadType) || BELL[dbLoad])) return { mode: LOAD_TYPES.includes(loadType) ? loadType : BELL[dbLoad], base: loadBase ?? null, source: 'own' }
+  return { ...loadTypeOf(null, { ...(entry?.target || {}), id: entry?.id }), base: loadBase ?? null }
 }
 /** What an answer of the MCP server says of a weight: { load_type, base_weight? }. */
 export const loadTypeFields = ({ mode, base }) => ({ load_type: mode, ...(base != null ? { base_weight: base } : {}) })
@@ -75,8 +77,11 @@ export const loadTypeFields = ({ mode, base }) => ({ load_type: mode, ...(base !
  * the workout in progress it holds for what was not said yet: an entry nothing was ticked in, or
  * one whose weights had no meaning so far. Returns false for a type the exercise cannot have.
  */
-export function setLoadType(s, exId, mode, now = Date.now()) {
-  if (mode != null && !loadTypesFor(exId).includes(mode) && !slotTypes(s, exId).includes(mode)) return false
+export function setLoadType(s, cfgOrId, mode, now = Date.now()) {
+  const exId = cfgOf(cfgOrId).id
+  const types = [...new Set([...loadTypesFor(cfgOrId), ...slotTypes(s, exId)])]
+  if (mode != null && !types.includes(mode)) return false
+  if (types.length === 1) return true   // the catalogue's own answer, nothing to keep
   if (isBellEx(exId)) { s.dbLoad = withDbLoad(s.dbLoad, exId, mode === 'per_hand' ? 'each' : mode, now); return true }
   if (mode == null && !storedLoadType(s, exId)) return true
   // Always later than the choice it replaces, whatever this device's clock says (sync-stamps.js).
@@ -91,7 +96,19 @@ export function setLoadType(s, exId, mode, now = Date.now()) {
   return true
 }
 // A bodyweight exercise a routine loads as an ordinary one ("Bodyweight" off) can be asked about.
-const slotTypes = (S, exId) => (S?.routines || []).flatMap(r => r?.ex || []).filter(c => c?.id === exId && c.bodyweight === false).slice(0, 1).flatMap(loadTypesFor)
+const slotTypes = (S, exId) => [...(S?.routines || []).flatMap(r => r?.ex || []), ...(S?.active?.entries || []).map(e => ({ ...(e?.target || {}), id: e?.id }))]
+  .filter(c => c?.id === exId && c.bodyweight === false).slice(0, 1).flatMap(loadTypesFor)
+
+/** The empty bar or frame was set: a workout in progress that logs per side counts with it from now on. */
+export function restampBase(s, exId) {
+  if (!s.active || s.active.editingWorkoutId != null) return
+  const base = loadBaseOf(s, exId)
+  for (const e of s.active.entries || []) {
+    if (e?.id !== exId || e.target?.loadType !== 'per_side') continue
+    const { loadBase: _b, ...target } = e.target
+    e.target = base != null ? { ...target, loadBase: base } : target
+  }
+}
 
 /** Whether the exercise can have an empty weight of its own: a bar, or anything plates go on. */
 export const canHaveBase = exId => usesBar(exId) || loadTypesFor(exId).includes('per_side')
@@ -100,6 +117,12 @@ export const canHaveBase = exId => usesBar(exId) || loadTypesFor(exId).includes(
 export function loadTypeWord(mode) {
   return mode === 'per_side' ? t('per side') : mode === 'per_hand' ? t('in each hand')
     : mode === 'bodyweight_plus' ? t('+ body weight') : mode === 'assisted' ? t('assistance') : ''
+}
+/** The heading of a narrow weight column ("Per side (kg)"), or null where the plain one says it all. */
+export function loadColumn(mode, unit, bells = false) {
+  return mode === 'per_side' ? t('Per side ({0})', unit) : mode === 'per_hand' ? t('Each ({0})', unit)
+    : mode === 'bodyweight_plus' ? t('Added ({0})', unit) : mode === 'assisted' ? t('Assistance ({0})', unit)
+      : mode === 'total' && bells ? t('Both ({0})', unit) : null
 }
 /** The heading of a weight field: "Weight (kg)", with what it means behind it when that is known. */
 export const weightHeading = (label, mode) => (loadTypeWord(mode) ? label + ' · ' + loadTypeWord(mode) : label)

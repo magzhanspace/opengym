@@ -10,7 +10,7 @@ import { EXIDX } from '../lib/exercises.js'
 import { exerciseNameText, fmtNum } from '../lib/format.js'
 import { viewRow, exUnitOf } from '../lib/ex-unit.js'
 import { runStep, stepEndsAt, leftOf, nextWorkAfter, stationNow, stationSuggestions, compareResult, previousResult, plannedLength, stepAt, cleanCircuit, nextProgram } from '../lib/circuit.js'
-import { circuitLine, roundLabel, resultLine, compareLine, fmtClock } from '../lib/circuit-copy.js'
+import { circuitLine, roundLabel, resultLine, compareLine, fmtClock, sideName } from '../lib/circuit-copy.js'
 import { useWakeLock } from '../lib/wakelock.js'
 import { setOverlayBack } from '../lib/back.js'
 import { circuitUnitAt } from '../store/useCircuit.js'
@@ -22,15 +22,17 @@ import { Button } from './ui.jsx'
 
 const nameOf = id => (EXIDX[id] ? exerciseNameText(EXIDX[id]) : String(id ?? ''))
 
-/** "12 reps · 20 kg", "0:30", "2 min": what one round of a station asks for. */
-function targetLine(S, st, now) {
+/** "12 reps · 20 kg", "0:30", "2 min": what one round of a station asks for. A per-side station's
+ *  numbers are one side's, and it says so where no side is named beside it (`sides`). */
+function targetLine(S, st, now, sides = !!st?.side) {
   if (!st) return ''
   const s = now || st
-  if (st.mode === 'time') return st.sec > 0 ? fmtClock(st.sec) : ''
+  const each = sides ? ` · ${t('per side')}` : ''
+  if (st.mode === 'time') return st.sec > 0 ? fmtClock(st.sec) + each : ''
   if (st.mode === 'cardio') return ''
   const parts = [st.mode === 'distance' ? fmtMetres(st.m) : tn('{0} rep', '{0} reps', s.reps)].filter(Boolean)
   if (s.w > 0) parts.push(`${fmtNum(viewRow(S, st.id, { w: s.w }).w)} ${exUnitOf(S, st.id)}`)
-  return parts.join(' · ')
+  return parts.join(' · ') + each
 }
 
 // The ring: a full circle is the step, the arc what is left of it. Updated with the clock.
@@ -86,7 +88,7 @@ function Ask({ S, run, m }) {
   const [reps, setReps] = useState(0)
   return <div className="cp-body cp-ask">
     <h2 className="cp-ready-h">{t('Time!')}</h2>
-    <p className="cp-ready-s">{t('How many reps of {0} did you get in?', nameOf(st?.id))}</p>
+    <p className="cp-ready-s">{t('How many reps of {0} did you get in?', sideName(nameOf(st?.id), run.partial))}</p>
     <div className="cp-ask-n" aria-live="polite">{reps}</div>
     <div className="cp-ask-row">
       <button type="button" className="cp-round-btn" aria-label={t('Fewer reps')} onClick={() => setReps(r => Math.max(0, r - 1))}><Icon name="minus" /></button>
@@ -110,7 +112,7 @@ function Result({ S, run, result, close }) {
       if (!r) return
       for (const x of sugg) {
         const slot = r.ex.find(e => e.id === x.id && e.sg === run.sg) || r.ex.find(e => e.id === x.id)
-        if (slot) slot[x.field] = x.to
+        if (slot) slot[x.field] = x.value ?? x.to
       }
     })
     setApplied(true)
@@ -167,7 +169,7 @@ function Running({ S, run, close }) {
   const after = ahead ? (upNext ? nextWorkAfter(run.cfg, run.stations, stepIndexOf(run, upNext)) : null) : upNext
   const total = step.sec
   const frac = end != null && total ? (end - (run.paused ?? now)) / (total * 1000) : run.capEndsAt ? (run.capEndsAt - (run.paused ?? now)) / (run.cfg.cap * 1000) : null
-  const word = phase === 'prep' ? t('Get ready') : phase === 'rest' ? (step.warm ? t('Warm-up walk') : t('Rest')) : t('Work')
+  const word = phase === 'prep' ? t('Get ready') : phase === 'rest' ? (step.warm ? t('Warm-up walk') : step.switch ? t('Switch sides') : t('Rest')) : t('Work')
   // An AMRAP's open station shows the cap, which is the clock that matters; a circuit's open
   // station counts up, so you see how long you have been at it.
   const capLeft = run.capEndsAt ? leftOf({ ...run, i: -1 }, now) : null
@@ -188,19 +190,19 @@ function Running({ S, run, close }) {
       </div>
     </div>
     {/* A screen reader hears the step change, not every second. */}
-    <span className="vh" aria-live="polite">{word} {nameOf(focusSt?.id)}</span>
-    <section className="cp-station" aria-label={showRest ? t('Up next') : nameOf(focusSt?.id)}>
+    <span className="vh" aria-live="polite">{word} {sideName(nameOf(focusSt?.id), focus)}</span>
+    <section className="cp-station" aria-label={showRest ? t('Up next') : sideName(nameOf(focusSt?.id), focus)}>
       {showRest && <span className="cp-kicker">{t('Up next')}</span>}
       {ex && <div className="cp-media"><Media ex={ex} compact /></div>}
-      <h2 className="cp-name">{nameOf(focusSt?.id)}</h2>
+      <h2 className="cp-name" data-side={focus.side}>{sideName(nameOf(focusSt?.id), focus)}</h2>
       {repsStation ? <div className="cp-reps">
         <button type="button" className="cp-round-btn" aria-label={t('Fewer reps')} onClick={() => c.adjust(step.m, { reps: (st.reps || 0) - 1 })}><Icon name="minus" /></button>
-        <span className="cp-target">{targetLine(S, base, st)}</span>
+        <span className="cp-target">{targetLine(S, base, st, base.side && !step.side)}</span>
         <button type="button" className="cp-round-btn" aria-label={t('More reps')} onClick={() => c.adjust(step.m, { reps: (st.reps || 0) + 1 })}><Icon name="plus" /></button>
-      </div> : <span className="cp-target">{focus.k === 'work' && focus.sec != null && focusSt?.mode !== 'reps' ? fmtClock(focus.sec) : targetLine(S, run.stations[focus.m], focusSt)}</span>}
+      </div> : <span className="cp-target">{focus.k === 'work' && focus.sec != null && focusSt?.mode !== 'reps' ? fmtClock(focus.sec) : targetLine(S, run.stations[focus.m], focusSt, !!focusSt?.side && !focus.side)}</span>}
       {emomDone && <span className="cp-cap">{t('Nice. The rest of the minute is yours.')}</span>}
     </section>
-    {after && <div className="cp-after"><span className="cp-kicker">{t('Then')}</span><span>{nameOf(run.stations[after.m]?.id)}</span></div>}
+    {after && <div className="cp-after"><span className="cp-kicker">{t('Then')}</span><span>{sideName(nameOf(run.stations[after.m]?.id), after)}</span></div>}
     <div className="cp-ctrl">
       {run.paused != null
         ? <button type="button" className="cp-side" onClick={() => c.resume()}><Icon name="play" /><span>{t('Resume')}</span></button>
@@ -215,10 +217,10 @@ function Running({ S, run, close }) {
 
 // The index of a step, by walking from the current one (cheap: the next few only).
 function stepIndexOf(run, s) {
-  for (let i = run.i; i < run.i + 4 + run.stations.length * 3; i++) {
+  for (let i = run.i; i < run.i + 4 + run.stations.length * 5; i++) {
     const x = stepAt(run.cfg, run.stations, i)
     if (!x) return run.i
-    if (x.k === s.k && x.m === s.m && x.r === s.r) return i
+    if (x.k === s.k && x.m === s.m && x.r === s.r && x.side === s.side) return i
   }
   return run.i
 }

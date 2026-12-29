@@ -14,6 +14,7 @@ import { writeProfile, writeFields } from './write-core.js'
 import { buildLoggedWorkout, appendLoggedWorkout, findDuplicate, BODY_PARTS, LOG_LIMITS } from '../../frontend/src/lib/log-workout.js'
 import { syncKeyOf } from '../../frontend/src/lib/workout-date.js'
 import { stampOf } from '../../frontend/src/lib/dumbbells.js'
+import { entryLoadType, loadTypeFields } from '../../frontend/src/lib/load-type.js'
 import { friendlyDuration } from './labels.js'
 import { toSpeed, speedUnitOf, KMH_PER_MPH } from '../../frontend/src/lib/speed.js'
 
@@ -65,6 +66,7 @@ function viewOf(w, S, resolved, speedUnit = speedUnitOf(S)) {
         ...(r?.input !== undefined && r.input !== v.name ? { you_said: r.input } : {}),
         ...(r?.created ? { new_custom_exercise: true } : {}),
         ...(r?.weightMeans ? { weight_means: r.weightMeans === 'each' ? 'per dumbbell' : 'both dumbbells together' } : {}),
+        ...(e.target?.loadType ? loadTypeFields(entryLoadType(e)) : {}),
         // The numbers spelled out next to the app's own label ("12×10 F": 12 kg, 10 reps, to
         // failure), so reading it back to the user cannot swap the weight and the reps.
         sets: e.sets.map((row, i) => row.min != null ? {

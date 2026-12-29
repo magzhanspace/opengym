@@ -125,6 +125,17 @@ function entryIndexOf (A, ev) {
   return A.entries.findIndex(e => String(e.id) === String(ev.exId))
 }
 
+// The numbers the widget showed, put into the row. On a per-side set with one side ticked already
+// they are the set's together: the side that was done stays exactly as it was logged, the open one
+// gets the rest of the reps and the weight.
+function withWidgetNumbers (row, { w, r, sec }) {
+  const open = isSideSet(row) ? ['L', 'R'].filter(k => row.sides[k].done !== true) : []
+  if (open.length !== 1) return withNumbers(row, { w, r, sec })
+  const [k] = open, was = row.sides[k === 'L' ? 'R' : 'L']
+  const side = { ...row.sides[k], ...(w != null ? { w } : {}), ...(r != null ? { r: Math.max(0, r - (Number(was.r) || 0)) } : {}) }
+  return syncSideAggregate({ ...row, sides: { ...row.sides, [k]: side } })
+}
+
 /**
  * One widget tick applied to a store draft `s` without the workout screen: the numbers, the tick,
  * when it happened, and the exercise's best weight once all its sets are done (as the screen's own
@@ -137,7 +148,7 @@ export function applyWidgetSet (s, ev) {
   const e = idx >= 0 ? A.entries[idx] : null
   const row = e?.sets?.[ev.setIdx]
   if (!row || row.done) return false
-  let next = withNumbers(row, { w: num(ev.w), r: num(ev.r), sec: num(ev.sec) })
+  let next = withWidgetNumbers(row, { w: num(ev.w), r: num(ev.r), sec: num(ev.sec) })
   if (isSideSet(next)) next = syncSideAggregate({ ...next, sides: { L: { ...next.sides.L, done: true }, R: { ...next.sides.R, done: true } } })
   next = { ...next, done: true, at: num(ev.at) || Date.now() }
   delete next.planSec
@@ -170,7 +181,7 @@ export function applyWidgetEvents (events, getState) {
           st.update(s => {
             const a = s.active
             const nums = { w: num(ev.w), r: num(ev.r), sec: num(ev.sec) }
-            s.active = { ...a, entries: a.entries.map((x, k) => (k === idx ? { ...x, sets: x.sets.map((y, i) => (i === ev.setIdx ? withNumbers(y, nums) : y)) } : x)) }
+            s.active = { ...a, entries: a.entries.map((x, k) => (k === idx ? { ...x, sets: x.sets.map((y, i) => (i === ev.setIdx ? withWidgetNumbers(y, nums) : y)) } : x)) }
           })
           handlers.setDone(idx, ev.setIdx, { at: num(ev.at) })
         } else {

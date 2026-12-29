@@ -8,9 +8,9 @@ import { categoryLabel } from './scope-labels.js'
 export const TOKEN_CATEGORIES = [
   { id: 'workouts', max: 'apply' }, { id: 'plans', max: 'apply' }, { id: 'bodyweight', max: 'apply' },
   { id: 'measurements', max: 'apply' }, { id: 'notes', max: 'view' }, { id: 'session', max: 'apply' },
-  { id: 'delete', max: 'apply', levels: ['off', 'apply'] },
+  { id: 'setup', max: 'apply', levels: ['off', 'apply'] }, { id: 'delete', max: 'apply', levels: ['off', 'apply'] },
 ]
-const SEEING = TOKEN_CATEGORIES.filter(c => c.id !== 'delete')
+const SEEING = TOKEN_CATEGORIES.filter(c => c.id !== 'delete' && c.id !== 'setup')
 /** The levels a category offers. */
 export const levelsOf = c => c.levels || (c.max === 'apply' ? ['off', 'view', 'apply'] : ['off', 'view'])
 /** The rows to offer: what this server knows (`known`, its own list), so an older one is never
@@ -18,7 +18,7 @@ export const levelsOf = c => c.levels || (c.max === 'apply' ? ['off', 'view', 'a
 export const categoriesFor = known => (Array.isArray(known) ? TOKEN_CATEGORIES.filter(c => known.some(k => k?.id === c.id)) : TOKEN_CATEGORIES)
 /** Whether this server can change the rights of a token that exists. */
 export const canEditScopes = known => Array.isArray(known) && known.some(k => k?.id === 'delete')
-/** Deleting alone shows nothing, so it does not count as something to see. */
+/** Deleting, or exercise settings and gyms, alone show nothing, so they do not count as something to see. */
 export const grantsNothing = scopes => SEEING.every(c => (scopes?.[c.id] || 'off') === 'off')
 export const TOKEN_DAYS = [7, 30, 90, 365, 0]
 
@@ -41,7 +41,7 @@ const DELETABLE = ['workouts', 'plans', 'bodyweight', 'measurements']
 export function tokenLine(scopes) {
   const at = lv => SEEING.filter(c => (lv === 'view' ? ['view', 'apply'].includes(scopes?.[c.id]) : scopes?.[c.id] === lv)).map(c => categoryLabel(c.id)).join(', ')
   const parts = []
-  const sees = at('view'), changes = at('apply')
+  const sees = at('view'), changes = [at('apply'), sees && scopes?.setup === 'apply' ? categoryLabel('setup') : ''].filter(Boolean).join(', ')
   if (sees) parts.push(t('Sees: {0}', sees))
   if (changes) parts.push(t('May change: {0}', changes))
   // A token from before this right says nothing of it and deletes as it always could.

@@ -58,6 +58,7 @@ import { rpeAs } from '../lib/programmes.js'
 import { buildPlannedEntry, buildSessionEntry, plannedConfigOf, builtOutOfProgression } from '../lib/session-start.js'
 import { routineChangesFromEntry, updateRoutineFromEntry, routineSlotIndex, ownWarmupsChange, keepOwnWarmups, replaceSlotExercise } from '../lib/routines.js'
 import { ownRowsLine } from '../lib/warmup-ramp.js'
+import { targetEffort } from '../lib/target-effort.js'
 import { splitLabel } from '../lib/gym-split.js'
 import { sessionNoProg, setSessionNoProg, setEntryNoProg, joinSessionNoProg } from '../lib/session-noprog.js'
 import { glyphOf } from '../lib/glyphs.js'
@@ -74,7 +75,8 @@ import { MUSCLE_NAME } from '../lib/muscles.js'
 import FocusView from './FocusView.jsx'
 import { startOrPreview, startPlanned } from '../components/StartSheets.jsx'
 import { isPaused, canPause, pauseWorkout, resumeWorkout } from '../lib/workout-pause.js'
-import { entryDbLoad, bellsIn, ownedWeightsFor, stepOwned, withStampOf } from '../lib/dumbbells.js'
+import { entryLoadType, loadColumn } from '../lib/load-type.js'
+import { entryDbLoad, isBellEx, bellsIn, ownedWeightsFor, stepOwned, withStampOf } from '../lib/dumbbells.js'
 import { sessionGymView, gymsOf, activeGym, gymLabel, switchGym, reRoundOpenSets } from '../lib/gym-inventory.js'
 import { gymNoteFor } from '../lib/journal.js'
 import { exView, viewEntry, inEntryUnit, shownWeight } from '../lib/ex-unit.js'
@@ -375,9 +377,11 @@ function ExerciseBlock({ entryIdx, compact, listed, dense, editing, onToggle, on
   const planLine = (() => {
     if (!planned) return null
     const today = entry.target || {}
+    // The effort the plan asks for, beside its reps: "Plan: 3 × 8 · aim for RIR 2".
+    const aim = targetEffort(today) ? ' · ' + t('aim for {0}', targetEffort(today)) : ''
     // A pyramid reads as its targets, as on the routine row: "12 · 8 · 6 · Max · 12", never the
     // set count times the first target (#367). Its rows are the plan; nothing moves them.
-    if (isPyramid(today)) return <div className="small dim planline" style={{ marginBottom: 4 }}>{t('Plan: {0}', pyramidLabel(today.pyramid))}</div>
+    if (isPyramid(today)) return <div className="small dim planline" style={{ marginBottom: 4 }}>{t('Plan: {0}', pyramidLabel(today.pyramid))}{aim}</div>
     const todaySets = today.sets || planned.sets || 1
     const inPlan = timed
       ? today.sec == null || today.sec === planned.sec
@@ -394,7 +398,7 @@ function ExerciseBlock({ entryIdx, compact, listed, dense, editing, onToggle, on
     const note = [todayBits.length && t('today {0}', todayBits.join(' · ')), !shape && entry.carried && t('reps from your last session')].filter(Boolean).join(' · ')
     return <div className="small dim planline" style={{ marginBottom: 4 }}>
       {/* A session stamped before `planned` kept a carry's metres: today's, not the 20 m default. */}
-      {t('Plan: {0}', setsRepsOf({ ...(mode === 'distance' && today.m > 0 ? { m: today.m } : {}), ...planned, mode }) + (planW ? ' · ' + fmtWeight(planW, S.unit) : ''))}{note ? ' · ' + note : ''}
+      {t('Plan: {0}', setsRepsOf({ ...(mode === 'distance' && today.m > 0 ? { m: today.m } : {}), ...planned, mode }) + (planW ? ' · ' + fmtWeight(planW, S.unit) : ''))}{aim}{note ? ' · ' + note : ''}
     </div>
   })()
   // What the rows are held against (#173): the last time in this routine (#216), or the best set
@@ -451,9 +455,10 @@ function ExerciseBlock({ entryIdx, compact, listed, dense, editing, onToggle, on
   const stepLoad = (v, step, dir) => { const c = cleanNum(v, step); return owned ? stepOwned(owned, c, dir) : stepWeight(c, step, dir) }
   // The weight column says what a dumbbell weight means when the exercise has said (#474): one
   // bell or both together. A one-arm exercise holds one bell, so its plain heading is already true.
-  const bells = !bw && bellsIn(cfg) === 2 ? meaning : 'as'
-  const loadCol = { f: 'w', step: loadStep, dec: true, hd: bw ? t('Added ({0})', S.unit)
-    : bells === 'each' ? t('Each ({0})', S.unit) : bells === 'total' ? t('Both ({0})', S.unit) : t('Weight ({0})', S.unit) }
+  // The same for anything else that has said (lib/load-type.js): per side, help from the machine.
+  const oneBell = isBellEx(ex) && bellsIn(cfg) === 1
+  const known = oneBell ? null : loadColumn(entryLoadType(entry).mode, S.unit, isBellEx(ex))
+  const loadCol = { f: 'w', step: loadStep, dec: true, hd: bw ? t('Added ({0})', S.unit) : known || t('Weight ({0})', S.unit) }
   // The reps column is the total in every mode, unilateral included — the stepper walks in
   // twos there so the number you land on is one you can actually split evenly.
   const repCol = { f: 'r', step: repStep(cfg), dec: false, hd: t('Reps') }
