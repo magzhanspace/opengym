@@ -77,6 +77,26 @@ test('srev moves with the snapshot only, and never goes back over a lost file', 
   assert.ok(put({ entries: [2] }, {}, make()).srev > b);
 });
 
+test('the rest timer alone is stored and told, and is no new revision', async t => {
+  const { store, put, ops, make } = setup(t);
+  const session = (timer, w = 60) => ({ entries: [{ eid: 'e1', sets: [{ sid: 'x1', w }] }], ...(timer !== undefined ? { timer } : {}) });
+  const running = { eid: 'e1', running: true, ends_at: 1_800_000_090_000, total_sec: 90 };
+  const { srev } = put(session());
+  const held = store.wait('u', { device: PHONE, srev });
+  for (const timer of [null, running, { eid: 'e1', running: false, remaining_sec: 40, total_sec: 90 }, null, running]) {
+    assert.equal(put(session(timer)).srev, srev);
+    assert.deepEqual([store.view('u').session.timer, store.view('u').srev], [timer, srev]);
+  }
+  assert.deepEqual(make().view('u').session.timer, running, 'and it is on disk');
+  assert.equal((await held).status, 204, 'the phone is not told of its own timer');
+  assert.equal(ops(SET, { expectedRevision: srev }).status, 202, 'whoever read before the rest began may still change a set');
+  // A set along with the timer is a new revision, and so is a set alone.
+  const both = put(session(null, 65)).srev;
+  assert.ok(both > srev);
+  assert.ok(put(session(null, 70)).srev > both);
+  assert.equal(ops(SET, { expectedRevision: both }).status, 409);
+});
+
 test('pictures, recordings and keys never reach the file', t => {
   const { put, store, dir } = setup(t);
   put({ entries: [{ id: '1', media: ['h'], note: 'ok', voiceClips: ['x'] }], photo: 'p', accessToken: 'k' });

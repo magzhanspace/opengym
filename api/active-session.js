@@ -61,6 +61,8 @@ const PRIVATE_RE = /^media$|^(ex|gym|day)Notes$|photo|video|avatar|voice|audio|c
 const isMap = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const refuse = (status, code, error, extra = {}) => ({ status, body: { error, code, ...extra } });
 const size = v => { try { return Buffer.byteLength(JSON.stringify(v) ?? ''); } catch { return Infinity; } };
+/** A snapshot as text, without its rest timer. */
+const untimed = s => JSON.stringify(isMap(s) ? { ...s, timer: undefined } : s ?? null);
 /** The hash a repeated request is told apart by, when the caller sends none of its own. */
 const hashOf = v => crypto.createHash('sha256').update(JSON.stringify(v)).digest('hex');
 
@@ -267,7 +269,9 @@ export function createActiveStore({ fileOf, write, onResult = () => {}, now = Da
             if (!b.sent) Object.assign(b, { status: 'rejected', done: now(), parts: [{ status: 'rejected', reason: 'session_ended' }] });
           }
         }
-        v.srev = ++d.srev;
+        // The rest timer starts, stops and ends by itself between two sets. Whoever read the workout
+        // before that still knows it, so it is stored and told, and is no reason for a conflict.
+        if (!v.srev || v.sessionId !== sid || untimed(v.session) !== untimed(text && JSON.parse(text))) v.srev = ++d.srev;
         v.sessionId = sid;
         v.session = text ? JSON.parse(text) : null;
       }
