@@ -26,9 +26,12 @@ import { MAX_OWN_WARMUPS, OWN_REPS_MAX, OWN_PCT_MIN, OWN_PCT_MAX, ownRowsOf, war
 import { supersetMeta, setSupersetMeta, SG_NAME_MAX } from './superset-meta.js'
 import { circuitOf, setCircuit, defaultCircuit } from './circuit.js'
 import { isWarmupRow } from './workout-model.js'
+import { effortFields } from './target-effort.js'
 
 const LB_TO_KG = 0.45359237
-export const ROUTINE_LIMITS = { maxExercises: 40, maxSets: 20, maxReps: 100, maxSec: 3600, maxRestSec: 900, maxKg: 2000, maxName: 80, maxNote: 500, maxMinutes: 360, maxKmh: 60, maxIncline: INCLINE_MAX, maxLevel: LEVEL_MAX, maxTargets: MAX_PYRAMID_SETS, maxWarmups: MAX_OWN_WARMUPS, maxWarmupReps: OWN_REPS_MAX, maxRounds: 50, maxGapSec: 300, maxGroupName: SG_NAME_MAX }
+// `readSets` and `readReps` are the most the app itself stores (an EMOM's count, the editor's
+// Reps): above the limit for a new number, and taken back only where the slot has it already.
+export const ROUTINE_LIMITS = { maxExercises: 40, maxSets: 20, maxReps: 100, readSets: 99, readReps: 1000, maxSec: 3600, maxRestSec: 900, maxKg: 2000, maxName: 80, maxNote: 500, maxMinutes: 360, maxKmh: 60, maxIncline: INCLINE_MAX, maxLevel: LEVEL_MAX, maxTargets: MAX_PYRAMID_SETS, maxWarmups: MAX_OWN_WARMUPS, maxWarmupReps: OWN_REPS_MAX, maxRounds: 50, maxGapSec: 300, maxGroupName: SG_NAME_MAX }
 // What a group of neighbours can be described as; the timed kinds are only read back (set in the app).
 export const GROUP_TYPES = ['superset', 'circuit', 'amrap', 'emom', 'intervals']
 // JS getDay() order, the state's own (S.week is keyed 0 Sunday … 6 Saturday).
@@ -50,6 +53,15 @@ export function weekdaysOf(list) {
 }
 
 const given = v => v !== undefined
+// What a server from before the exercise fields lets a write leave out of a routine's exercise
+// (its sync-stamps.js V139_DROPS): any other key that is missing it takes for one the writer does
+// not know, and puts back. So where the slot had such a key and the write takes it off, it stays
+// as null, which every reader here takes for absent.
+const CAN_GO_MISSING = new Set(['id', 'sg', 'sets', 'min', 'speed', 'mode', 'sec', 'weight', 'bodyweight', 'prog', 'inc', 'deloadFactor', 'note', 'warmupSets', 'restSec', 'reps', 'side', 'repsMin', 'repsMax', 'intensifier'])
+function sayGone(was, slot) {
+  for (const k of Object.keys(was || {})) if (!(k in slot) && was[k] !== undefined && !CAN_GO_MISSING.has(k)) slot[k] = null
+  return slot
+}
 const profileUnitOf = S => (S.unit === 'lb' ? 'lb' : 'kg')
 // A load in the call's unit as the profile stores it.
 const toProfile = (S, w, unit) => (unit === profileUnitOf(S) ? w : Math.round((unit === 'lb' ? w * LB_TO_KG : w / LB_TO_KG) * 10) / 10)
@@ -156,9 +168,9 @@ function repsScale(ex, slot, base, whole, at, put) {
   return one == null && whole && isPerSide(base) && ex?.side == null ? 1 : 2
 }
 
-const NOT_CARDIO = ['side', 'reps_min', 'reps_per_side', 'set_targets', 'warmup_sets', 'target_rir', 'target_rpe', 'tempo', 'increment']
+const NOT_CARDIO = ['side', 'reps_min', 'reps_min_per_side', 'reps_per_side', 'set_targets', 'warmup_sets', 'target_rir', 'target_rpe', 'tempo', 'increment']
 const CARDIO_ONLY = ['minutes', 'speed', 'incline', 'level']
-const REPS_ONLY = ['reps_min', 'reps_per_side', 'set_targets', 'tempo']
+const REPS_ONLY = ['reps_min', 'reps_min_per_side', 'reps_per_side', 'set_targets', 'tempo']
 
 // One described exercise as a slot. `base` is the slot it edits (its settings stay), else a fresh
 // pick. `whole`: it is one of the whole list update_routine was given. Weight is in `unit` and stored
@@ -204,10 +216,12 @@ function slotOf(S, ex, base, unit, at, problems, { whole = false, groups = null 
       if (on) slot.side = true; else delete slot.side
     }
   }
-  const sets = check('sets', ex?.sets, 1, ROUTINE_LIMITS.maxSets)
+  // A group's rounds are the sets of its members, so in one the limit is that of the rounds.
+  const grouped = ex?.group != null || (!given(ex?.group) && !!base?.sg)
+  const sets = ex?.sets != null && ex.sets === slot.sets ? slot.sets : check('sets', ex?.sets, 1, grouped ? ROUTINE_LIMITS.maxRounds : ROUTINE_LIMITS.maxSets)
   const times = repsScale(ex, slot, base && base.id === hit.id ? base : null, whole, at, put)
   const said = ex?.reps != null ? 'reps' : 'reps_per_side'
-  const reps = check(said, ex?.[said], 1, ROUTINE_LIMITS.maxReps * (times === 1 && isPerSide(slot) ? 2 : 1))
+  const reps = ex?.[said] != null && ex[said] * times === slot.reps ? ex[said] : check(said, ex?.[said], 1, ROUTINE_LIMITS.maxReps * (times === 1 && isPerSide(slot) ? 2 : 1))
   if (given(ex?.set_targets) && mode === 'reps') setTargets(S, slot, ex.set_targets, unit, at + '.set_targets', put)
   const perSet = isPyramid(slot)
   if (perSet && (Array.isArray(ex?.set_targets) || !whole)) {
@@ -220,13 +234,20 @@ function slotOf(S, ex, base, unit, at, problems, { whole = false, groups = null 
     if (sets != null) slot.sets = Math.round(sets)
     if (reps != null) { slot.reps = Math.round(reps * times); if (slot.repsMin >= slot.reps) delete slot.repsMin }
   }
-  if (given(ex?.reps_min) && mode === 'reps') {
-    if (ex.reps_min === null) delete slot.repsMin
-    else if (perSet) put(at + '.reps_min', 'not with a target for every set (set_targets)')
+  const low = ex?.reps_min_per_side != null || !given(ex?.reps_min) ? 'reps_min_per_side' : 'reps_min'
+  if (given(ex?.[low]) && mode === 'reps') {
+    const one = ex.reps_min_per_side
+    // Of one side always; reps_min counts as reps does, and beside reps_per_side the two numbers
+    // the slot has already are the ones get_routine read, both sides together.
+    const readBack = low === 'reps_min' && ex.reps == null && ex.reps_per_side != null && ex.reps_per_side * 2 === base?.reps && ex.reps_min === base.repsMin && isPerSide(base) && isPerSide(slot)
+    const by = low === 'reps_min' ? (readBack ? 1 : times) : isPerSide(slot) ? 2 : 1
+    if (ex[low] === null) delete slot.repsMin
+    else if (perSet) put(`${at}.${low}`, 'not with a target for every set (set_targets)')
+    else if (one != null && ex.reps_min != null && ex.reps_min !== one && ex.reps_min !== one * 2) put(at + '.reps_min', 'reps_min and reps_min_per_side disagree; give one of them')
     else {
-      const lo = check('reps_min', ex.reps_min, 1, ROUTINE_LIMITS.maxReps * 2)
-      if (lo != null && Math.round(lo) * times >= slot.reps) put(at + '.reps_min', 'must be below reps, the top of the range')
-      else if (lo != null) Object.assign(slot, normalizeRepRange(slot.reps, Math.round(lo) * times, repStep(slot)))
+      const lo = ex[low] * by === slot.repsMin ? ex[low] : check(low, ex[low], 1, ROUTINE_LIMITS.maxReps * 2)
+      if (lo != null && Math.round(lo * by) >= slot.reps) put(`${at}.${low}`, 'must be below reps, the top of the range' + (low === 'reps_min' && by === 2 ? ' (counted for one side here, like reps_min_per_side)' : ''))
+      else if (lo != null) Object.assign(slot, normalizeRepRange(slot.reps, Math.round(lo * by), repStep(slot)))
     }
   }
   const sec = check('seconds', ex?.seconds, 1, ROUTINE_LIMITS.maxSec)
@@ -307,7 +328,7 @@ function slotOf(S, ex, base, unit, at, problems, { whole = false, groups = null 
   if (ex?.note === null) delete slot.note
   else if (ex?.note != null && ex.note !== slot.note) { const n = clean(ex.note, ROUTINE_LIMITS.maxNote); if (n) slot.note = n; else delete slot.note }
   if (given(ex?.group) && groups) groups.set(slot, { g: ex.group, at: at + '.group' })
-  return slot
+  return base && base.id === hit.id ? sayGone(base, slot) : slot
 }
 const toProfileExact = (w, unit) => (unit === 'lb' ? w * LB_TO_KG : w / LB_TO_KG)
 
@@ -424,14 +445,14 @@ function applyGroups(ex, groups, problems) {
 function finishedList(list, groups, problems) {
   const ex = list.map(s => { const c = { ...s }; if (groups.has(s)) groups.set(c, groups.get(s)); return c })
   applyGroups(ex, groups, problems)
-  if (!problems.length) cleanupSg(ex)
+  if (!problems.length) { cleanupSg(ex); ex.forEach((s, i) => sayGone(list[i], s)) }
   return ex
 }
 
 /**
  * One slot's settings under the names create_routine and update_routine take, for reading back:
  * everything here can be passed back as it is. reps stays the stored number (both sides together),
- * with reps_per_side beside it; set_targets are per side. `list` is the routine's whole list.
+ * with reps_per_side and reps_min_per_side beside it; set_targets are per side. `list` is the routine's whole list.
  */
 export function slotFields(S, slot, list = []) {
   const mode = modeOf(slot)
@@ -446,7 +467,7 @@ export function slotFields(S, slot, list = []) {
         reps: typeof r === 'number' && side ? r / 2 : r,
         ...(slot.pyramidRest?.[i] > 0 ? { rest_sec: slot.pyramidRest[i] } : {}),
       }))
-    } else if (slot.repsMin > 0) out.reps_min = slot.repsMin
+    } else if (slot.repsMin > 0) Object.assign(out, { reps_min: slot.repsMin }, side ? { reps_min_per_side: slot.repsMin / 2 } : {})
     const tempo = normalizeTempo(slot.tempo)
     if (tempo) out.tempo = tempo
   }
@@ -465,8 +486,9 @@ export function slotFields(S, slot, list = []) {
       out.warmup_sets = ownRowsOf(slot).map(r => (r.w != null ? { weight: exactWarmupWeight(r, unit), reps: r.r } : r.wb ? { bar: true, reps: r.r } : { percent: r.wp, reps: r.r }))
       if (!out.warmup_sets.length) out.warmup_sets = 0
     } else if (slot.warmupSets > 0) out.warmup_sets = Math.min(MAX_PLANNED_WARMUPS, Math.round(slot.warmupSets))
-    if (Number.isFinite(slot.tRir)) out.target_rir = slot.tRir
-    else if (slot.rpeMin > 0) out.target_rpe = slot.rpeMin
+    const aim = effortFields(slot)
+    if (aim.tRir != null) out.target_rir = aim.tRir
+    else if (aim.rpeMin) out.target_rpe = aim.rpeMin
     if (slot.inc > 0) out.increment = slot.inc
   }
   if (slot.sg) {

@@ -34,7 +34,7 @@ const warmLine = v => (v == null ? '' : v === 0 ? 'no warm-ups' : v === 'auto' ?
 const groupLine = g => (g ? [`${g.type}${g.name ? ` "${g.name}"` : ''} (${g.id})`, g.rounds ? `${g.rounds} rounds` : '', g.rest_sec ? `${g.rest_sec} s between rounds` : '', g.gap_sec != null ? `${g.gap_sec} s between stations` : ''].filter(Boolean).join(' ') : '')
 const lineOf = x => [
   x.summary,
-  x.side ? (x.reps_per_side != null && !x.set_targets ? `${fmtNum(x.reps_per_side)} reps per side` : 'per side') : '',
+  x.side ? (x.reps_per_side != null && !x.set_targets ? `${x.reps_min_per_side ? fmtNum(x.reps_min_per_side) + '–' : ''}${fmtNum(x.reps_per_side)} reps per side` : 'per side') : '',
   x.set_targets ? 'set targets ' + x.set_targets.map(s => `${s.weight != null ? fmtNum(s.weight) + ' × ' : ''}${s.reps}${s.rest_sec ? ` (rest ${s.rest_sec} s)` : ''}`).join(', ') : '',
   warmLine(x.warmup_sets),
   x.target_rir != null ? `RIR ${fmtNum(x.target_rir)}` : x.target_rpe != null ? `RPE ${fmtNum(x.target_rpe)}` : '',
@@ -69,10 +69,11 @@ const off = 'null takes it off.'
 // What can be set on an exercise. Absent: as it was (the app's default on a new one). The stored
 // shapes are routine-write.js's; get_routine reads the same names, so what it says fits here.
 const fields = {
-  sets: z.number().int().min(1).max(L.maxSets).optional().describe('Number of sets. Omit for the profile\'s default (3 unless they set their own).'),
-  reps: z.number().int().min(1).max(L.maxReps * 2).optional().describe('Reps per set, for a rep exercise. On a per-side exercise: reps of EACH side ("10 per side" is 10). Only when a routine is passed back whole in `exercises` without `side` is it both sides together, as get_routine\'s reps is.'),
-  reps_per_side: z.number().min(0.5).max(L.maxReps).optional().describe('Reps of one side, on a per-side exercise. Always one side, so use it when reps could be misread.'),
-  reps_min: z.number().int().min(1).max(L.maxReps * 2).nullable().optional().describe('Bottom of a rep range whose top is `reps`: reps_min 8, reps 12 is "8 to 12". Same counting as reps. The rules double, steady and triple climb inside it. ' + off),
+  sets: z.number().int().min(1).max(L.readSets).optional().describe(`Number of sets, up to ${L.maxSets}, in a group up to ${L.maxRounds}. Omit for the profile's default (3 unless they set their own).`),
+  reps: z.number().int().min(1).max(L.readReps).optional().describe('Reps per set, for a rep exercise. On a per-side exercise: reps of EACH side ("10 per side" is 10). Only when a routine is passed back whole in `exercises` without `side` is it both sides together, as get_routine\'s reps is.'),
+  reps_per_side: z.number().min(0.5).max(L.readReps / 2).optional().describe('Reps of one side, on a per-side exercise. Always one side, so use it when reps could be misread.'),
+  reps_min: z.number().int().min(1).max(L.readReps).nullable().optional().describe('Bottom of a rep range whose top is `reps`: reps_min 8, reps 12 is "8 to 12". Same counting as reps. The rules double, steady and triple climb inside it. ' + off),
+  reps_min_per_side: z.number().min(0.5).max(L.readReps / 2).nullable().optional().describe('Bottom of the range for one side, beside reps_per_side: reps_min_per_side 8, reps_per_side 12 is "8 to 12 per side".'),
   seconds: z.number().int().min(1).max(L.maxSec).optional().describe('Seconds per set, for a hold (plank). Not with reps. With side: true, seconds of each side.'),
   weight: z.number().min(0).nullable().optional().describe('Planned load in `unit`; omit or 0 to start from what the user lifted last time.'),
   rest_sec: z.number().int().min(0).max(L.maxRestSec).nullable().optional().describe('Rest after each set, seconds. 0 or null: the global rest timer.'),
@@ -113,12 +114,16 @@ const fields = {
   increment: z.number().positive().max(600).nullable().optional().describe('The step it progresses by: load in `unit`, or seconds for a hold. ' + off),
   note: z.string().max(L.maxNote).nullable().optional().describe('A note shown with this exercise in the workout. ' + off),
 }
+// The name get_routine gives it by, so that what it says goes back without a field renamed.
+const idField = z.string().min(1).max(120).optional().describe('The exercise id, as get_routine gives it; the same as passing it in `exercise`.')
 const exerciseSchema = z.object({
-  exercise: z.string().min(1).max(120).describe('Exercise name as the user said it ("barbell squat"), or an exercise id from search_exercises or an earlier answer (an id never matches the wrong exercise).'),
+  id: idField,
+  exercise: z.string().min(1).max(120).optional().describe('Which exercise (this or id is needed): its name as the user said it ("barbell squat"), or an exercise id from search_exercises or an earlier answer (an id never matches the wrong exercise).'),
   ...fields,
 })
 const editSchema = z.object({
   position: z.number().int().min(1).max(L.maxExercises).optional().describe('Where it stands in the routine now, from 1 (get_routine). Needed when the routine has the exercise twice.'),
+  id: idField,
   exercise: z.string().min(1).max(120).optional().describe('Or which exercise it is, by id or name. It is not swapped for another one here.'),
   ...fields,
 })
