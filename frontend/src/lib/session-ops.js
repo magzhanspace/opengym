@@ -96,6 +96,12 @@ function movedOn(ctx, entry, row, base, fields, side) {
 }
 const SET_VALUES = ['weight', 'reps', 'seconds', 'minutes', 'speed', 'incline', 'rir', 'rpe', 'type']
 
+// What the person hangs on a set besides its numbers, as it stands in the snapshot. It goes when the
+// set goes, so `base` may name it too: null for none, and one it does not name is not judged.
+const SET_MARKS = ['note', 'tag', 'bands']
+const markOf = v => (v == null || v.length === 0 ? null : JSON.stringify(v))
+const marksMoved = (row, base) => isObj(base) && SET_MARKS.some(k => base[k] !== undefined && markOf(base[k]) !== markOf(row[k]))
+
 // Why an operation on one set has to be left out, or null.
 function setGuard(ctx, op, entry, row, fields) {
   if (typing(ctx.focus, entry.eid, row.sid)) return KEPT
@@ -108,9 +114,9 @@ function setGuard(ctx, op, entry, row, fields) {
 }
 
 // Whether the person changed the sets of an exercise since `base.sets` was read ([{ sid, weight, reps,
-// seconds, ... }], the words of readSet): one that waits to be done holds other values, was ticked,
-// was unticked, was added or is gone. Taking a whole exercise out takes its sets along, so one touched set
-// is enough to leave it. Values of a set that is done count only with `all`, when those go too.
+// seconds, ... }], the words of readSet, with SET_MARKS beside them): one that waits to be done holds
+// other values, was ticked, was unticked, was added or is gone. Taking a whole exercise out takes its
+// sets along, so one touched set is enough to leave it. Values of a set that is done count only with `all`, when those go too.
 // The batch's own earlier operations are not the person's: the sets have to differ both from what
 // they were before the batch and from what they are now.
 function setsMoved(ctx, op, entry, all = false) {
@@ -121,13 +127,16 @@ function setsMoved(ctx, op, entry, all = false) {
     if (!b) return true
     const done = readSet(ctx.S, e, row, ctx).L ? ['L', 'R'].map(sd => [row.sides[sd]?.done === true, isObj(b[sd]) ? b[sd].done : b.done]) : [[rowDone(row), b.done]]
     if (done.some(([is, was]) => was !== undefined && is !== (was === true))) return true
-    return (all || !rowDone(row)) && movedOn(ctx, e, row, b, [...SET_VALUES, 'meters'])
+    return (all || !rowDone(row)) && (marksMoved(row, b) || movedOn(ctx, e, row, b, [...SET_VALUES, 'meters']))
   })
   const first = ctx.first && findEntry(ctx.first, entry.eid)
   return moved(entry) && !(first && first.id === entry.id && !moved(first))
 }
 // The sets of an exercise for the `base.sets` of a way back.
-const seenSets = (ctx, e) => list(e.sets).map(row => ({ sid: row.sid, ...(isSideSet(row) ? {} : { rir: null, rpe: null }), ...readSet(ctx.S, e, row, ctx) }))
+const seenSets = (ctx, e) => list(e.sets).map(row => ({
+  sid: row.sid, ...(isSideSet(row) ? {} : { rir: null, rpe: null }), ...readSet(ctx.S, e, row, ctx),
+  ...Object.fromEntries(SET_MARKS.map(k => [k, clone(row[k]) ?? null])),
+}))
 
 const isWork = s => !isWarmupRow(s)
 // Working sets the way the person counts them: a hold per side is two rows and one set.
@@ -201,7 +210,7 @@ const RUN = {
   set_remove(ctx, op) {
     const e = findEntry(ctx.A, op.eid), row = findSet(e, op.sid)
     if (!row) return missing(ctx, op)
-    const no = setGuard(ctx, op, e, row, SET_VALUES)
+    const no = setGuard(ctx, op, e, row, SET_VALUES) || (marksMoved(row, op.base) ? KEPT : null)
     if (no) return skip(no)
     const inverse = [takenOut(e, e.sets.indexOf(row))]
     const done = entryOps(ctx, [op])

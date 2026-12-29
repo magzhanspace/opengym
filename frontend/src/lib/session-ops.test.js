@@ -368,6 +368,58 @@ describe('an exercise whose sets the person changed since they were read', () =>
     sets(L)[0].sides.R.done = false
     expect(run(L, swap(L, 0, both)).status).toBe('applied')
   })
+  it('stays when a note, a tag or bands were put on a set, changed or taken off after that', () => {
+    const marks = { note: ['grip slipped', 'left felt odd'], tag: ['red', 'blue'], bands: [['b1'], ['b1', 'b2']] }
+    // As they stand in the snapshot, null for none.
+    const marked = S => sessionSnapshot(S).entries[1].sets.map((s, k) => ({ ...seen(S, 1)[k], note: s.note ?? null, tag: s.tag ?? null, bands: s.bands ?? null }))
+    const put = (S, key, v) => { if (v === undefined) delete sets(S, 1)[1][key]; else sets(S, 1)[1][key] = v }
+    for (const make of [swap, drop]) for (const [key, [one, other]] of Object.entries(marks)) {
+      for (const [was, now] of [[undefined, one], [one, other], [one, undefined]]) {
+        const S = two()
+        put(S, key, was)
+        const base = marked(S), plain = seen(S, 1)
+        put(S, key, now)
+        const before = JSON.stringify(S.active.entries[1])
+        expect([key, was, now, run(S, make(S, 1, base)).parts[0].reason]).toEqual([key, was, now, KEPT])
+        expect(JSON.stringify(S.active.entries[1])).toBe(before)
+        // A base that does not name the field does not judge it.
+        expect(run(S, make(S, 1, plain)).status).toBe('applied')
+      }
+      const S = two()
+      put(S, key, one)
+      expect([key, run(S, make(S, 1, marked(S))).status]).toEqual([key, 'applied'])
+      const none = two()   // an emptied field is none
+      put(none, key, key === 'bands' ? [] : '')
+      expect([key, run(none, make(none, 1, marked(two()))).status]).toEqual([key, 'applied'])
+    }
+  })
+  it('a set taken out by itself keeps a note put on it since the same way', () => {
+    const S = two(), op = { op: 'set_remove', eid: 'e~1', sid: 's~1.1', base: { weight: 30, reps: 10, done: false, note: null } }
+    sets(S, 1)[1].note = 'grip slipped'
+    expect(run(S, op).parts[0].reason).toBe(KEPT)
+    delete sets(S, 1)[1].note
+    expect(run(S, op).status).toBe('applied')
+  })
+  it('the way back of a swap or an added exercise leaves a note, a tag or bands put on it since', () => {
+    for (const op of [{ op: 'exercise_replace', eid: 'e~1', exercise: CURL }, { op: 'exercise_add', exercise: CURL }]) {
+      for (const [key, v] of [['note', 'light'], ['tag', 'red'], ['bands', ['b1']]]) {
+        const S = two(), { inverse } = run(S, op)
+        sets(S, S.active.entries.findIndex(e => e.id === CURL))[0][key] = v
+        expect([key, run(S, inverse).parts[0].reason]).toEqual([key, KEPT])
+      }
+    }
+  })
+  it('one side of a set that was done stays with a swap, and the other exercise comes in next to it', () => {
+    const half = () => state([{ id: BENCH, target: target(1, 8, 20), sets: [{ sid: 'x', sides: { L: { w: 20, r: 8, done: true }, R: { w: 20, r: 6, done: false } } }] }])
+    const S = half()
+    const res = run(S, { op: 'exercise_replace', eid: 'e~0', exercise: CURL })
+    expect(res.status).toBe('applied')
+    expect(S.active.entries.map(e => e.id)).toEqual([BENCH, CURL])
+    expect(sets(S)[0]).toMatchObject({ sid: 'x', sides: { L: { w: 20, r: 8, done: true }, R: { w: 20, r: 6, done: false } } })
+    expect(run(S, res.inverse).status).toBe('applied')
+    expect(S.active.entries.map(e => e.id)).toEqual([BENCH])
+    expect(sets(S)[0].sides.L.done).toBe(true)
+  })
   it('the way back of a swap or an added exercise leaves what was typed into it since', () => {
     for (const op of [{ op: 'exercise_replace', eid: 'e~1', exercise: CURL }, { op: 'exercise_add', exercise: CURL }]) {
       const S = two(), { inverse } = run(S, op)
