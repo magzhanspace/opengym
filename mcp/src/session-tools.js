@@ -15,11 +15,11 @@ import { missingOf, scopeError, scopeAnswer } from './access.js'
 import { sessionOps, OPS_TEXT } from './op-schema.js'
 import { routineChanges, routineView } from './routine-tools.js'
 import { friendlyDuration } from './labels.js'
-import { applySessionBatch, workSetCount } from '../../frontend/src/lib/session-ops.js'
+import { applySessionBatch, rowsOfSet, rowsOverCount, workSetCount } from '../../frontend/src/lib/session-ops.js'
 import { readSet } from '../../frontend/src/lib/entry-ops.js'
 import { findEntry, findSet } from '../../frontend/src/lib/session-ids.js'
 import { ownExerciseRest } from '../../frontend/src/lib/supersetFlow.js'
-import { effectiveRoutineIds, doneUnits } from '../../frontend/src/lib/history.js'
+import { effectiveRoutineIds, doneUnits, setsDoneActive, setUnitsTotal } from '../../frontend/src/lib/history.js'
 import { sessionOpsToRoutines } from '../../frontend/src/lib/routine-from-session.js'
 
 // The phone holds a request open while the app is on screen, so its answer comes in a second or
@@ -27,6 +27,20 @@ import { sessionOpsToRoutines } from '../../frontend/src/lib/routine-from-sessio
 const ACK_WAIT_MS = 10000
 
 /* ---------- reading ---------- */
+
+// The rest on the phone: null when none runs, one that ran out since the phone last spoke (it may be
+// locked), and from an app that does not tell.
+function restView(tm) {
+  if (!tm) return null
+  const left = tm.running ? Math.ceil((tm.ends_at - Date.now()) / 1000) : tm.remaining_sec
+  if (!(left > 0)) return null
+  return { eid: tm.eid ?? null, running: !!tm.running, ...(tm.running ? { ends_at: new Date(tm.ends_at).toISOString() } : {}), remaining_sec: left, total_sec: tm.total_sec ?? null }
+}
+/** How much of the session is done, counted as the phone counts it: each side of a set per side. */
+export function sessionCounts(session) {
+  const sets_done = setsDoneActive(session)
+  return { sets_done, sets_left: setUnitsTotal(session.entries) - sets_done }
+}
 
 /** The session as get_active_session tells it: get_workout's shape, with where the user is in it. */
 export function sessionView(session, S) {
@@ -41,6 +55,7 @@ export function sessionView(session, S) {
     running_for: session.start ? friendlyDuration(Math.max(0, Date.now() - session.start)) : null,
     routine_ids: session.routineIds || [], unit: S.unit || 'kg',
     current_eid: cur?.eid || null,
+    timer: restView(session.timer),
     exercises: entries,
   }
 }
@@ -78,7 +93,7 @@ const viewOfLive = l => ({
 export const getActiveSession = {
   name: 'get_active_session',
   description: [
-    'See the workout the user is doing right now, as it is on their phone: every exercise with its eid, every set with its sid and whether it is done, the current exercise, and `session_revision`.',
+    'See the workout the user is doing right now, as it is on their phone: every exercise with its eid, every set with its sid and whether it is done, the current exercise, the rest running on the screen (`timer`, null when none runs or the app does not tell), and `session_revision`.',
     'Call it before update_active_session, and again when the user has gone on training since.',
     '`state`: "active" (this is on the phone now), "none" (the phone says no workout is going on), "stale" (the phone is not connected; the last it said, from `as_of`), "unknown" (no phone ever reported). With "stale" and "unknown" do not say there is no workout: say it cannot be seen, and ask.',
     'With operation_id it tells what became of a change sent earlier. Weights are in the profile\'s unit.',
@@ -101,6 +116,7 @@ function seenSet(S, e, row) {
   const v = { ...readSet(S, e, row), note: row.note ?? null, tag: row.tag ?? null, bands: row.bands ?? null }
   return v.L ? { ...v, L: { ...NOT_GIVEN, ...v.L }, R: { ...NOT_GIVEN, ...v.R } } : { ...NOT_GIVEN, ...v }
 }
+const seenSets = (S, e, rows) => rows.map(s => ({ sid: s.sid, ...seenSet(S, e, s) }))
 // What an operation is about, as it is in `session`: weights in the profile's unit, as the operations are.
 function baseOf(session, o, S) {
   const e = findEntry(session, o.eid)
@@ -109,15 +125,21 @@ function baseOf(session, o, S) {
   if (row) {
     // Of a set done side by side the phone asks about the side named, or whether any was done.
     const base = seenSet(S, e, row)
+    // The whole set goes, whichever side is named, and both rows of a hold per side.
+    if (o.op === 'set_remove') return { ...o, base: { ...base, done: doneUnits(row) > 0, sets: seenSets(S, e, rowsOfSet(e, o.sid)) } }
     return { ...o, base: { ...base, done: base[o.side] ? base[o.side].done : doneUnits(row) > 0 } }
   }
   switch (o.op) {
     // The sets go with the exercise, so a number the user put in one of them meanwhile counts too. All
     // of them, warm-ups and done ones as well: one that is missing here reads as added since.
     case 'exercise_replace': case 'exercise_remove':
-      return { ...o, base: { exercise: e.id, done: (e.sets || []).filter(s => doneUnits(s) > 0).length, sets: (e.sets || []).map(s => ({ sid: s.sid, ...seenSet(S, e, s) })) } }
+      return { ...o, base: { exercise: e.id, done: (e.sets || []).filter(s => doneUnits(s) > 0).length, sets: seenSets(S, e, e.sets || []) } }
     case 'exercise_update': return { ...o, base: { note: e.note || null } }
-    case 'set_add': case 'set_count': return { ...o, base: { count: workSetCount(e) } }
+    case 'set_add': return { ...o, base: { count: workSetCount(e) } }
+    case 'set_count': {
+      const gone = o.count >= 1 ? rowsOverCount(e, o.count) : []
+      return { ...o, base: { count: workSetCount(e), ...(gone.length ? { sets: seenSets(S, e, gone) } : {}) } }
+    }
     case 'rest_set': return { ...o, base: { seconds: ownExerciseRest(e.target) } }
     default: return o
   }
@@ -203,6 +225,9 @@ export function sessionChanges(before, after, S) {
       const told = x => x && x.label + (x.type ? ' (warm-up)' : '') + (x.rir != null ? ` RIR ${x.rir}` : '') + (x.rpe != null ? ` RPE ${x.rpe}` : '') + (x.done ? ', done' : '')
       if (told(w) !== told(s)) out.push({ what: `${e.name}: set ${i + 1}`, eid: e.eid, sid: s.sid, before: told(w) ?? null, after: told(s) })
     })
+    const both = (v, other) => v.sets.filter(s => other.sets.some(x => x.sid === s.sid))
+    const from = both(was, e), to = both(e, was)
+    if (from.some((s, i) => s.sid !== to[i].sid)) out.push({ what: `${e.name}: order of the sets`, eid: e.eid, before: from.map(s => s.label), after: to.map(s => s.label) })
     for (const s of sets.values()) out.push({ what: `${e.name}: set removed`, eid: e.eid, sid: s.sid, before: s.label, after: null })
   }
   for (const e of old.values()) out.push({ what: e.name, eid: e.eid, before: e.sets.map(s => s.label), after: null })
@@ -353,9 +378,9 @@ const ending = (name, op, { description, ask, summary }) => ({
     const seen = await l.now()
     if (!seen.session) return p.idempotency_key && seen.sessionId === null ? { ...noSession(seen), hint: 'If this repeats an earlier call, ask get_active_session with its operation_id.' } : noSession(seen)
     if (p.expected_revision != null && p.expected_revision !== seen.srev) return refusedView(seen, p)
-    const v = sessionView(seen.session, doc(seen.session))
-    const op1 = { op, ...(op === 'finish' && p.allow_empty ? { allow_empty: true } : {}), ...(op === 'discard' ? { base: { done: v.exercises.reduce((n, e) => n + e.sets_done, 0) } } : {}) }
-    const about = { workout: { name: v.name, started_at: v.started_at, sets_done: v.exercises.reduce((n, e) => n + e.sets_done, 0), sets_left: v.exercises.reduce((n, e) => n + e.sets.length - e.sets_done, 0) } }
+    const v = sessionView(seen.session, doc(seen.session)), counts = sessionCounts(seen.session)
+    const op1 = { op, ...(op === 'finish' && p.allow_empty ? { allow_empty: true } : {}), ...(op === 'discard' ? { base: { done: counts.sets_done } } : {}) }
+    const about = { workout: { name: v.name, started_at: v.started_at, ...counts } }
     if (op === 'finish' && !about.workout.sets_done && !p.allow_empty) return problemsAnswer([{ code: 'nothing_logged', field: 'allow_empty', problem: 'no set is done yet', hint: 'ask the user: allow_empty: true saves it anyway, discard_session throws it away' }])
     if (p.dry_run) return { saved: false, dry_run: true, [op === 'finish' ? 'would_finish' : 'would_discard']: about.workout, session_revision: seen.srev, ...staleNote(seen) }
     const sent = await send(l, { tool: name, params: p, ops: [op1], seen, summary: `${summary} ${v.name || 'the workout'}` })

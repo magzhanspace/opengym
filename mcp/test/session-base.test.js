@@ -1,7 +1,7 @@
 // What an operation on the workout in progress says it saw (`base`), which the phone holds against
 // what is there by then (frontend/src/lib/session-ops.js, run here as the phone runs it).
 import { describe, test, expect } from 'vitest'
-import { withBase } from '../src/session-tools.js'
+import { withBase, sessionChanges, sessionView, sessionCounts } from '../src/session-tools.js'
 import { applySessionBatch, sessionSnapshot } from '../../frontend/src/lib/session-ops.js'
 
 const S = { unit: 'kg', customEx: [], routines: [], workouts: [] }
@@ -27,6 +27,38 @@ test('an operation after another one of the call is about what that one leaves; 
   expect(ops[0].base).toMatchObject({ weight: 90 })
   expect(ops[1].base.sets[2]).toMatchObject({ sid: 'c', weight: 80 })
   expect(s).toEqual(session())
+})
+
+test('fewer sets, and a set taken out, carry the values of every row that goes', () => {
+  const [op] = withBase(session(), [{ op: 'set_count', eid: 'e1', count: 1 }], S)
+  expect(op.base).toMatchObject({ count: 3, sets: [{ sid: 'b', weight: 100, done: false }, { sid: 'c', weight: 90, reps: 8, rir: null, note: null }] })
+  expect(withBase(session(), [{ op: 'set_count', eid: 'e1', count: 5 }], S)[0].base).toEqual({ count: 3 })
+  const hold = { id: 's1', cur: 0, entries: [{ eid: 'e1', id: '0025', target: { mode: 'time' }, sets: [{ sid: 'l', side: 'L', sec: 30, w: 0, done: true }, { sid: 'r', side: 'R', sec: 30, w: 0 }] }] }
+  expect(withBase(hold, [{ op: 'set_remove', eid: 'e1', sid: 'r' }], S)[0].base).toMatchObject({ done: false, sets: [{ sid: 'l', done: true }, { sid: 'r', done: false }] })
+})
+
+test('sets in another order are a change', () => {
+  const s = session(), after = session()
+  after.entries[0].sets.push(after.entries[0].sets.splice(1, 1)[0])
+  expect(sessionChanges(s, after, S)).toEqual([{ what: expect.stringMatching(/order of the sets$/), eid: 'e1', before: ['100×5', '100×5', '90×8'], after: ['100×5', '90×8', '100×5'] }])
+  expect(sessionChanges(s, session(), S)).toEqual([])
+})
+
+test('done sets are counted as the phone counts them: each side of a set per side', () => {
+  const s = session()
+  s.entries[0].sets[1] = { sid: 'b', sides: { L: { w: 20, r: 8, done: true }, R: { w: 20, r: 8, done: true } }, done: true }
+  s.entries[0].sets[2] = { sid: 'c', sides: { L: { w: 20, r: 8, done: true }, R: { w: 20, r: 8 } } }
+  expect(sessionCounts(s)).toEqual({ sets_done: 4, sets_left: 1 })
+  expect(applySessionBatch({ ...S, active: s }, { id: 'b', sessionId: 's1', ops: [{ op: 'discard', base: { done: sessionCounts(s).sets_done } }] }).status).toBe('applied')
+})
+
+test('the rest that is running is told by its end, one held by what is left, none as null', () => {
+  const now = Date.now(), at = timer => sessionView({ ...session(), ...(timer === undefined ? {} : { timer }) }, S).timer
+  expect(at({ eid: 'e1', running: true, ends_at: now + 60000, total_sec: 90 })).toEqual({ eid: 'e1', running: true, ends_at: new Date(now + 60000).toISOString(), remaining_sec: expect.any(Number), total_sec: 90 })
+  expect(at({ eid: null, running: false, remaining_sec: 40, total_sec: 90 })).toEqual({ eid: null, running: false, remaining_sec: 40, total_sec: 90 })
+  expect(at({ eid: 'e1', running: true, ends_at: now - 1000, total_sec: 90 })).toBe(null)   // over, and the phone was locked
+  expect(at(null)).toBe(null)
+  expect(at(undefined)).toBe(null)                                                          // an app from before this
 })
 
 describe('the phone, given what this side saw', () => {
