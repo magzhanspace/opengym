@@ -10,6 +10,7 @@
    Without expected_revision a change that met another device's push is built again on the current
    document, so a phone saving in the same second loses nothing and neither does this. */
 import crypto from 'node:crypto'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { z } from 'zod'
 import { localUid, invalidate, currentProfile } from './state.js'
 import { apiConfig, apiFetch, profilePaths } from './api-client.js'
@@ -128,6 +129,16 @@ const NO_WAY_BACK = { undoable: false, warning: 'The openGym server keeps no cop
 // The documents without the save's own stamp: a call that changed nothing is not a save.
 const sameDocument = (a, b) => JSON.stringify({ ...a, _ts: 0 }) === JSON.stringify({ ...b, _ts: 0 })
 
+// A batch asks each of its tools for the change it would make, and saves them together (batch-tools.js).
+const collecting = new AsyncLocalStorage()
+/** What the tool call `run` would write, unwritten: { write: { needs, change, current, journal, restores } },
+ *  or { answer } when it answered without coming to writeProfile. */
+export async function collectWrite(run) {
+  const got = { write: null }
+  const answer = await collecting.run(got, run)
+  return got.write ? got : { answer }
+}
+
 /**
  * `change(S, { now, dryRun })` changes the copy `S` and answers one of
  *   { problems }                               nothing is saved
@@ -143,6 +154,8 @@ const sameDocument = (a, b) => JSON.stringify({ ...a, _ts: 0 }) === JSON.stringi
  * `current(S)` is what a conflict shows of the document as it is now, inside what the token reads.
  */
 export async function writeProfile({ tool, params = {}, env = process.env, fetchImpl, needs = [], change, current, journal, restores }) {
+  const collector = collecting.getStore()
+  if (collector) { collector.write = { needs, change, current, journal, restores }; return {} }
   const cfg = apiConfig(env)
   const opts = fetchImpl ? { fetchImpl } : {}
   const paths = profilePaths(cfg)

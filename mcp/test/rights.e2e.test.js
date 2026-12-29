@@ -22,6 +22,7 @@ const ARGS = rev => ({
   update_workout: { workout_id: 'w1', name: 'X' }, replace_exercise: { workout_id: 'w1', from: '0025', exercise: '0289' }, delete_workout: { workout_id: 'w1', confirm: true }, restore_workout: { workout_id: 'w1' },
   create_routine: { name: 'New', exercises: [{ exercise: '0025', sets: 3, reps: 5 }] }, update_routine: { routine_id: 'r1', name: 'X' }, delete_routine: { routine_id: 'r2', confirm: true, expected_revision: rev },
   set_day_plan: { date: '2099-01-01', rest: true }, pin_session: { routine_id: 'r1', date: '2099-01-02' }, skip_session: { routine_id: 'r1' }, move_day_plan: { from: '2099-01-01', to: '2099-01-03' }, update_week_plan: { days: { friday: ['r1'] } },
+  batch: { operations: [{ tool: 'update_workout', params: { workout_id: 'w1', name: 'Y' } }] },
   undo_last_change: { confirm: true }, start_session: { routine_ids: ['r1'] }, finish_session: { confirm: true }, discard_session: { confirm: true },
   update_active_session: { operations: [{ op: 'exercise_remove', eid: 'e1' }] },
 })
