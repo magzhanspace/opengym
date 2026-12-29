@@ -3479,12 +3479,13 @@ function DayOverride({ iso, close }) {
   }
   const row = r => {
     const skip = skipped.includes(r.id)
-    return <div key={r.id} className="item" aria-pressed={several ? effIds.includes(r.id) : undefined} {...tappable(() => (several ? toggle(r.id) : set(r.id)))}>
+    // The row holds Skip or Bring back, so it is no button itself: the name is, stretched over it (index.css .tap-host).
+    return <div key={r.id} className="item tap-host">
       <span className="lrow-i"><Icon name={glyphOf(r.emoji)} /></span>
-      <div className="grow"><div className="tt">{r.name}</div><div className="ss">{skip ? t('Skipped') : pinnedOn[r.id] && pinnedOn[r.id] !== iso ? fmtDate(pinnedOn[r.id], true) : exCount(r.ex.length)}</div></div>
+      <button type="button" className="grow item-open tap-main" aria-pressed={several ? effIds.includes(r.id) : undefined} onClick={() => (several ? toggle(r.id) : set(r.id))}><span className="tt">{r.name}</span><span className="ss">{skip ? t('Skipped') : pinnedOn[r.id] && pinnedOn[r.id] !== iso ? fmtDate(pinnedOn[r.id], true) : exCount(r.ex.length)}</span></button>
       {effIds.includes(r.id) && <Icon name="check" className="accent" />}
-      {!past && !several && skip && <Button size="sm" variant="ghost" aria-label={t('Bring back {0}', r.name)} onClick={e => { e.stopPropagation(); write(s => skipSession(s, r.id, false)) }}>{t('Bring back')}</Button>}
-      {!past && !several && remaining.includes(r.id) && <Button size="sm" variant="ghost" aria-label={t('Skip {0}', r.name)} onClick={e => { e.stopPropagation(); close(); skipWithUndo(r.id) }}>{t('Skip')}</Button>}
+      {!past && !several && skip && <Button size="sm" variant="ghost" aria-label={t('Bring back {0}', r.name)} onClick={() => write(s => skipSession(s, r.id, false))}>{t('Bring back')}</Button>}
+      {!past && !several && remaining.includes(r.id) && <Button size="sm" variant="ghost" aria-label={t('Skip {0}', r.name)} onClick={() => { close(); skipWithUndo(r.id) }}>{t('Skip')}</Button>}
     </div>
   }
   return <>
