@@ -360,7 +360,6 @@ const RUN = {
     return { changes: [{ op: op.op, eid: put.eid, what: 'exercise', before: null, after: { id: put.id } }], inverse: [{ op: 'exercise_remove', eid: put.eid, base: { exercise: put.id, done: doneRows(put) }, ...(doneRows(put) ? { allow_done: true } : {}) }] }
   },
 }
-RUN.sets_put.own = RUN.entry_put.own = true
 
 // The way back of a set taken out, its rows as they were.
 function takenOut(e, i) {
