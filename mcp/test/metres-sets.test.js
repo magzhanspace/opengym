@@ -114,6 +114,17 @@ describe.skipIf(!HAVE_API)('sets in metres, end to end', () => {
     await ai('undo_last_change', { confirm: true, change_id: r.routine.change_id })
   })
 
+  test('an exercise added with 40 and 60 m does not go into the routine as another distance, and the answer says so', async () => {
+    await open()
+    const was = srv.stored(UID).routines[0].ex, go = metres => ai('update_active_session', { save_to_routine: true, operations: [{ op: 'exercise_add', exercise: SLED, sets: metres.map(m => ({ metres: m, weight: 30 })) }] })
+    const r = await go([40, 60])
+    expect(tel.S.active.entries[2].sets.map(s => s.m)).toEqual([40, 60])
+    expect(r.routine, JSON.stringify(r.routine)).toMatchObject({ saved: false, left_alone: [{ op: 'exercise_add', reason: expect.stringMatching(/one metres for all sets/) }] })
+    expect(srv.stored(UID).routines[0].ex).toEqual(was)
+    expect((await go([40, 40])).routine.saved).toBe(true)
+    expect(srv.stored(UID).routines[0].ex[2]).toMatchObject({ id: SLED, sets: 2, m: 40, weight: 30 })
+  })
+
   /* The app of before this field: the operations of commit fc9bc33ff, and a snapshot that does not say it knows metres. */
   const OLD = 'fc9bc33ff'
   const has = (() => { try { execFileSync('git', ['cat-file', '-e', OLD + '^{commit}'], { cwd: REPO, stdio: 'ignore' }); return true } catch { return false } })()

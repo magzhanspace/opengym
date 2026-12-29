@@ -11,9 +11,13 @@ import { resolveExercise } from './log-workout.js'
 import { cleanupSg, pickedExerciseConfig } from './history.js'
 import { isCardio } from './exercises.js'
 import { isPyramid } from './pyramid.js'
+import { toSpeed, speedUnitOf } from './speed.js'
 import { isWarmupRow } from './workout-model.js'
 
-const FIELDS = { weight: 'weight', reps: 'reps', seconds: 'seconds', metres: 'metres' }
+// What a set says, and where a slot keeps it.
+const FIELDS = { weight: 'weight', reps: 'reps', seconds: 'sec', metres: 'm', minutes: 'min', speed: 'speed', incline: 'incline' }
+// Without one of these a slot would open at the app's own number, which nobody asked for.
+const TARGETS = ['reps', 'seconds', 'metres', 'minutes', 'speed']
 const same = xs => xs.every(x => x === xs[0])
 
 // The routine slot a session entry came from: the same exercise, the same occurrence of it.
@@ -29,8 +33,8 @@ const groupOf = slot => Object.fromEntries(Object.entries(slot).filter(([k]) => 
 function keptFor(S, slot, ref) {
   const hit = resolveExercise(S, ref)
   if (!hit.id || isCardio(hit.id) || isCardio(slot.id) || isPyramid(slot)) return {}
-  const mode = pickedExerciseConfig(hit.id, undefined, S).mode, plain = m => m !== 'time' && m !== 'distance'
-  return { sets: slot.sets || 1, ...(slot.restSec > 0 ? { rest_sec: slot.restSec } : {}), ...(plain(mode) && plain(slot.mode) && slot.reps ? { reps: slot.reps } : {}), ...(mode === 'distance' && slot.mode === 'distance' && slot.m > 0 ? { metres: slot.m } : {}) }
+  const mode = pickedExerciseConfig(hit.id, undefined, S).mode, both = m => mode === m && slot.mode === m, plain = m => m !== 'time' && m !== 'distance'
+  return { sets: slot.sets || 1, ...(slot.restSec > 0 ? { rest_sec: slot.restSec } : {}), ...(plain(mode) && plain(slot.mode) && slot.reps ? { reps: slot.reps } : {}), ...(both('distance') && slot.m > 0 ? { metres: slot.m } : {}), ...(both('time') && slot.sec > 0 ? { seconds: slot.sec } : {}) }
 }
 
 /**
@@ -45,7 +49,7 @@ export function sessionOpsToRoutines(S, session, ops) {
     if (plans.has(rid)) return plans.get(rid)
     const routine = (S.routines || []).find(r => r?.id === rid)
     if (!routine) return null
-    const items = (routine.ex || []).map(slot => ({ slot, patch: {}, values: [] }))
+    const items = (routine.ex || []).map(slot => ({ slot, patch: {}, values: [], adds: [] }))
     plans.set(rid, { routine, items, order: items.slice() })
     return plans.get(rid)
   }
@@ -57,11 +61,14 @@ export function sessionOpsToRoutines(S, session, ops) {
       const plan = ids.length === 1 ? planOf(ids[0]) : null
       if (!plan) { skip(o, 'which routine it belongs to is not clear: use update_routine'); continue }
       const work = (o.sets || []).filter(s => s.type !== 'warmup')
-      const item = { slot: null, values: [], patch: { exercise: o.exercise, ...(work.length ? { sets: work.length } : {}) } }
-      for (const k of Object.keys(FIELDS)) {
-        const v = work.map(s => s[k]).filter(x => x != null)
-        if (v.length && v.length === work.length && same(v)) item.patch[k] = v[0]
-      }
+      if (o.sets && !work.length) { skip(o, 'not added to the routine: it plans working sets, and these are warm-ups'); continue }
+      const given = Object.keys(FIELDS).filter(k => work.some(s => s[k] != null && !(k === 'speed' && !s[k])))
+      const mixed = given.filter(k => !same(work.map(s => s[k] ?? null))), target = mixed.find(k => TARGETS.includes(k))
+      if (target) { skip(o, `not added to the routine: it has one ${target} for all sets, and these differ. Ask the user which it should be, then add it with update_routine${target === 'reps' ? ' (set_targets holds different reps)' : ''}`); continue }
+      if (mixed.length) skip(o, `added to the routine without a ${mixed.join(' and ')}: it has one for all sets, and these differ`)
+      if (given.includes('minutes') && !given.includes('speed')) skip(o, "added to the routine at the app's usual speed, since no speed was given: update_routine changes it")
+      const item = { slot: null, values: [], adds: [], patch: { exercise: o.exercise, ...(work.length ? { sets: work.length } : {}) } }
+      for (const k of given) if (!mixed.includes(k)) item.patch[k] = work[0][k]
       plan.items.push(item)
       plan.order.splice(Number.isInteger(o.at) ? Math.min(o.at, plan.order.length) : plan.order.length, 0, item)
       continue
@@ -73,7 +80,7 @@ export function sessionOpsToRoutines(S, session, ops) {
     if (!item) { skip(o, 'this exercise is not in the routine'); continue }
     const row = o.sid && entry.sets?.find(s => s.sid === o.sid)
     const warm = row && isWarmupRow(row)
-    if (o.op === 'exercise_replace') { item.patch = { ...keptFor(S, slot, o.exercise), ...(item.patch.rest_sec != null ? { rest_sec: item.patch.rest_sec } : {}), exercise: o.exercise }; item.values = []; item.replaced = true } else if (o.op === 'exercise_remove') item.gone = true
+    if (o.op === 'exercise_replace') { item.patch = { ...keptFor(S, slot, o.exercise), ...(item.patch.rest_sec != null ? { rest_sec: item.patch.rest_sec } : {}), exercise: o.exercise }; item.values = []; item.adds = []; item.replaced = true } else if (o.op === 'exercise_remove') item.gone = true
     else if (o.op === 'exercise_move') {
       if (plan.order.length !== session.entries.length) { skip(o, 'the workout has other exercises than the routine, so the place is not the same'); continue }
       plan.order.splice(plan.order.indexOf(item), 1)
@@ -82,7 +89,7 @@ export function sessionOpsToRoutines(S, session, ops) {
     else if (o.op === 'rest_set') item.patch.rest_sec = o.seconds
     else if (isPyramid(slot)) skip(o, 'this exercise has a target per set in the routine: change it there')
     else if (o.op === 'set_count') item.patch.sets = o.count
-    else if (o.op === 'set_add' && o.type !== 'warmup') item.patch.sets = (item.patch.sets ?? slot.sets ?? 1) + 1
+    else if (o.op === 'set_add' && o.type !== 'warmup') { item.patch.sets = (item.patch.sets ?? slot.sets ?? 1) + 1; item.adds.push(o) }
     else if (o.op === 'set_remove' && !warm) item.patch.sets = Math.max(1, (item.patch.sets ?? slot.sets ?? 1) - 1)
     else if (o.op === 'set_update' && !warm && o.type !== 'warmup' && Object.keys(FIELDS).some(k => o[k] != null)) item.values.push({ o, entry })
     else skip(o, 'the routine does not hold this')
@@ -91,14 +98,18 @@ export function sessionOpsToRoutines(S, session, ops) {
   // One target per exercise: taken when every set still to do got it, and the same one.
   for (const { items } of plans.values()) {
     for (const item of items) {
-      if (!item.values.length) continue
-      const { entry } = item.values[0]
-      const open = entry.sets.filter(s => !isWarmupRow(s) && !s.done).map(s => s.sid)
+      const entry = item.values[0]?.entry
+      const open = !entry ? [] : entry.sets.filter(s => !isWarmupRow(s) && !s.done).map(s => s.sid)
       for (const k of Object.keys(FIELDS)) {
         const with_ = item.values.filter(v => v.o[k] != null)
         if (!with_.length) continue
         if (same(with_.map(v => v.o[k])) && open.every(sid => with_.some(v => v.o.sid === sid))) item.patch[k] = with_[0].o[k]
         else skip(with_[0].o, `the routine has one ${k} for all sets, and this was for some of them: use update_routine if all should change`)
+      }
+      const planned = k => item.patch[k] ?? (item.replaced ? 0 : k === 'speed' ? toSpeed(item.slot.speed || 0, speedUnitOf(S)) : item.slot[FIELDS[k]] || 0)
+      for (const o of item.adds) {
+        const own = Object.keys(FIELDS).filter(k => o[k] != null && Math.abs(o[k] - planned(k)) > 0.051)
+        if (own.length) skip(o, `the routine has one more set, like its others: its own ${own.join(' and ')} is left out`)
       }
     }
   }
