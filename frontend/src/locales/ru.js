@@ -5477,4 +5477,7 @@ export default {
   "Assistant: {0}, set {1} is now {2}.": "Ассистент: {0}, подход {1} теперь {2}.",
   "Assistant changed {0}.": "Ассистент изменил: {0}.",
   "Assistant changed the workout while you were away.": "Пока тебя не было, ассистент изменил тренировку.",
+  // fork: the effort a routine asks for (lib/target-effort.js)
+  "Target effort": "Целевое усилие",
+  "Shown beside the goal in the workout. You still rate each set yourself.": "Видно рядом с целью на тренировке. Каждый подход ты по-прежнему оцениваешь сам.",
 }

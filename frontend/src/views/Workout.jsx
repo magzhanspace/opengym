@@ -58,6 +58,7 @@ import { rpeAs } from '../lib/programmes.js'
 import { buildPlannedEntry, buildSessionEntry, plannedConfigOf, builtOutOfProgression } from '../lib/session-start.js'
 import { routineChangesFromEntry, updateRoutineFromEntry, routineSlotIndex, ownWarmupsChange, keepOwnWarmups, replaceSlotExercise } from '../lib/routines.js'
 import { ownRowsLine } from '../lib/warmup-ramp.js'
+import { targetEffort } from '../lib/target-effort.js'
 import { splitLabel } from '../lib/gym-split.js'
 import { sessionNoProg, setSessionNoProg, setEntryNoProg, joinSessionNoProg } from '../lib/session-noprog.js'
 import { glyphOf } from '../lib/glyphs.js'
@@ -375,9 +376,11 @@ function ExerciseBlock({ entryIdx, compact, listed, dense, editing, onToggle, on
   const planLine = (() => {
     if (!planned) return null
     const today = entry.target || {}
+    // The effort the plan asks for, beside its reps: "Plan: 3 × 8 · aim for RIR 2".
+    const aim = targetEffort(today) ? ' · ' + t('aim for {0}', targetEffort(today)) : ''
     // A pyramid reads as its targets, as on the routine row: "12 · 8 · 6 · Max · 12", never the
     // set count times the first target (#367). Its rows are the plan; nothing moves them.
-    if (isPyramid(today)) return <div className="small dim planline" style={{ marginBottom: 4 }}>{t('Plan: {0}', pyramidLabel(today.pyramid))}</div>
+    if (isPyramid(today)) return <div className="small dim planline" style={{ marginBottom: 4 }}>{t('Plan: {0}', pyramidLabel(today.pyramid))}{aim}</div>
     const todaySets = today.sets || planned.sets || 1
     const inPlan = timed
       ? today.sec == null || today.sec === planned.sec
@@ -394,7 +397,7 @@ function ExerciseBlock({ entryIdx, compact, listed, dense, editing, onToggle, on
     const note = [todayBits.length && t('today {0}', todayBits.join(' · ')), !shape && entry.carried && t('reps from your last session')].filter(Boolean).join(' · ')
     return <div className="small dim planline" style={{ marginBottom: 4 }}>
       {/* A session stamped before `planned` kept a carry's metres: today's, not the 20 m default. */}
-      {t('Plan: {0}', setsRepsOf({ ...(mode === 'distance' && today.m > 0 ? { m: today.m } : {}), ...planned, mode }) + (planW ? ' · ' + fmtWeight(planW, S.unit) : ''))}{note ? ' · ' + note : ''}
+      {t('Plan: {0}', setsRepsOf({ ...(mode === 'distance' && today.m > 0 ? { m: today.m } : {}), ...planned, mode }) + (planW ? ' · ' + fmtWeight(planW, S.unit) : ''))}{aim}{note ? ' · ' + note : ''}
     </div>
   })()
   // What the rows are held against (#173): the last time in this routine (#216), or the best set
