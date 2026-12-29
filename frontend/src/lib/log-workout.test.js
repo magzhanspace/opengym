@@ -87,6 +87,9 @@ describe('what the user said becomes the workout Finish would have saved', () =>
 describe('the numbers', () => {
   it('pounds into a kilo profile and kilos into a pound one, to the tenth the importer keeps', () => {
     expect(build(profile(), curls({ unit: 'lb', exercises: [{ exercise: '0294', sets: [{ reps: 10, weight: 25 }] }] })).workout.entries[0].sets[0].w).toBe(11.3)
+    // One pinned to pounds keeps them exactly, as the app stores it (ex-unit.js); its body weight does not.
+    const own = build(profile({ exUnit: { '0294': { unit: 'lb', _ts: 1 } } }), curls({ unit: 'lb', bodyweight: 176, exercises: [{ exercise: '0294', sets: [{ reps: 10, weight: 45 }] }, { exercise: '0025', sets: [{ reps: 5, weight: 45 }] }] })).workout
+    expect([own.entries[0].sets[0].w, own.entries[1].sets[0].w, own.bw]).toEqual([20.4117, 20.4, 79.8])
     expect(build(profile({ unit: 'lb' }), curls({ unit: 'kg', exercises: [{ exercise: '0294', sets: [{ reps: 10, weight: 20 }] }] })).workout.entries[0].sets[0].w).toBe(44.1)
     expect(build(profile({ unit: 'lb' }), curls({ exercises: [{ exercise: '0294', sets: [{ reps: 10, weight: 25 }] }] })).workout.entries[0].sets[0].w).toBe(25)
   })

@@ -28,6 +28,19 @@ describe('createRoutine', () => {
     const r = createRoutine(S, { name: 'X', unit: 'lb', exercises: [{ exercise: 'squat', weight: 225 }] })
     expect(r.routine.ex[0].weight).toBe(102.1)
   })
+  test('an exercise pinned to pounds keeps them exactly, in every weight of its slot', () => {
+    const S = { ...base(), exUnit: { '0043': { unit: 'lb', _ts: 1 } } }
+    const r = createRoutine(S, { name: 'X', unit: 'lb', exercises: [
+      { exercise: '0043', weight: 45, increment: 5, warmup_sets: [{ weight: 25, reps: 5 }] },
+      { exercise: '0043', set_targets: [{ reps: 5, weight: 45 }, { reps: 5, weight: 50 }] }, { exercise: '0025', weight: 45, increment: 5 },
+    ] })
+    const [a, b, c] = r.routine.ex
+    expect([a.weight, a.inc, a.warmupRows[0].w, b.pyramidWeight]).toEqual([20.4117, 2.5, 11.3398, [20.4117, 22.6796]])
+    expect([c.weight, c.inc]).toEqual([20.4, 2.27])
+    const id = r.routine.id
+    expect(updateRoutine(S, id, { unit: 'lb', edit_exercises: [{ position: 1, weight: 50 }] }).problems).toBeUndefined()
+    expect(S.routines.find(x => x.id === id).ex[0].weight).toBe(22.6796)
+  })
   test('every problem at once, and nothing changed', () => {
     const S = base()
     const before = JSON.stringify(S)

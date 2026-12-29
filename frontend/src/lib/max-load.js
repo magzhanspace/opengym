@@ -8,6 +8,8 @@ import { exView, shownWeight, storedWeight } from './ex-unit.js'
 import { ownsPlates, inventoryFor, loadKindFor, baseWeightFor, dropGrid } from './plates.js'
 
 const tidy = w => Math.round(w * 1000) / 1000
+// The most that rounding to a tenth moves a weight (units.js givenWeight).
+const TENTH = 0.05 + 1e-6
 
 /** Everything the counted plates add up to, both sides together; null with no plates counted. */
 export const platesTotal = S => (ownsPlates(S) ? tidy(2 * inventoryFor(S).reduce((sum, p) => sum + p.w * p.n, 0)) : null)
@@ -40,7 +42,7 @@ export function listedLoadFor(S, cfgOrId, w) {
   const V = viewOf(S, cfg.id)
   if (maxIn(V, cfg) == null) return null
   if (V === S) return tidy(Number(dropGrid(S, cfg)(w)))
-  // To the hundredth: 34.019 kg is the 75 lb it was rounded from, not a little under it.
-  const shown = Math.round(shownWeight(S, cfg.id, w) * 100) / 100
-  return storedWeight(S, cfg.id, tidy(Number(dropGrid(V, cfg)(shown))), w)
+  // One saved to the tenth is still the load it was rounded from: 20.4 kg is 45 lb, not a little under it.
+  const near = storedWeight(S, cfg.id, tidy(Number(dropGrid(V, cfg)(shownWeight(S, cfg.id, w + TENTH)))))
+  return Math.abs(near - w) <= TENTH ? w : near
 }

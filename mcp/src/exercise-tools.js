@@ -49,7 +49,7 @@ function applySettings(S, p, now) {
     else {
       const map = { ...(isMap(S.barWeights) ? S.barWeights : {}) }
       if (p.base_weight === null) delete map[id]
-      else map[id] = U.store(p.base_weight)
+      else map[id] = U.store(p.base_weight, id)
       if (p.base_weight !== null || isMap(S.barWeights)) S.barWeights = map
       restampBase(S, id)
     }
