@@ -53,6 +53,47 @@ describe.skipIf(!HAVE_API)('a workout from before workouts had an id', () => {
   })
 })
 
+describe.skipIf(!HAVE_API)('two workouts from before the ids with one day and start', () => {
+  let srv, ai
+  const KEY = `2026-10-20|${at('2026-10-20', '18:00')}`
+  beforeAll(async () => {
+    const doc = DOC()
+    delete doc.workouts[1].id
+    const { id: _, ...other } = workout('x', '2026-10-20', [['0294', [set(12, 12)]]], 'Arms')
+    doc.workouts.splice(2, 0, other)
+    srv = await startServer({ u_twins: doc })
+    ai = await srv.assistant((await srv.token('u_twins', ALL)).token)
+  }, 30000)
+  afterAll(() => srv?.stop())
+  const names = () => srv.stored('u_twins').workouts.map(w => w.name)
+  const refused = { saved: false, problems: [{ code: 'ambiguous', field: 'workout_id', candidates: [{ name: 'Push', exercises: [expect.stringContaining('5'), expect.any(String)] }, { name: 'Arms', exercises: [expect.any(String)] }] }] }
+
+  test('reading shows both, and nothing that writes picks one', async () => {
+    for (const by of [{ workout_id: KEY }, { date: '2026-10-20' }]) {
+      const r = await ai('get_workout', by)
+      expect(r).toMatchObject({ ambiguous: true, workouts: [{ routine_name: 'Push', entries: [{ id: '2265' }, { id: '0025' }] }, { routine_name: 'Arms', entries: [{ id: '0294' }] }] })
+    }
+    const was = srv.stored('u_twins')
+    for (const dry_run of [true, false]) {
+      expect(await ai('delete_workout', { workout_id: KEY, confirm: true, dry_run })).toMatchObject(refused)
+      expect(await ai('update_workout', { workout_id: KEY, note: 'x', dry_run })).toMatchObject(refused)
+      expect(await ai('replace_exercise', { workout_id: KEY, from: '0294', exercise: '2664', dry_run })).toMatchObject(refused)
+    }
+    expect(srv.stored('u_twins')).toEqual(was)
+  })
+
+  test('nor does restoring, with one of them deleted in the app or both', async () => {
+    await srv.appSave('u_twins', S => { S.workouts = S.workouts.filter(w => w.name !== 'Arms') })
+    expect(await ai('restore_workout', { workout_id: KEY })).toMatchObject(refused)
+    expect(names()).toEqual(['Push', 'Push', 'Twice'])
+    await srv.appSave('u_twins', S => { S.workouts = S.workouts.filter(w => w.id) })
+    const r = await ai('restore_workout', { workout_id: KEY })
+    expect(r).toMatchObject({ saved: false, problems: [{ code: 'ambiguous' }] })
+    expect(r.problems[0].candidates.map(c => c.name).sort()).toEqual(['Arms', 'Push'])
+    expect(names()).toEqual(['Push', 'Twice'])
+  })
+})
+
 describe.skipIf(!HAVE_API)('deleting where the unit changes, or the journal fails', () => {
   let srv, ai
   beforeAll(async () => {

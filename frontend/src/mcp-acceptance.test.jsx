@@ -1,7 +1,6 @@
 // @vitest-environment happy-dom
 // What the assistant's tools were built to do, criterion by criterion: the whole app, the real
 // api/server.js on a temp data directory, and the real MCP server with a scoped token (mcp-e2e.js).
-// Criterion 6 (a routine per side without a progression) belongs to the next stage.
 import fs from 'node:fs'
 import path from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -20,7 +19,7 @@ import { readingsOf } from './lib/weigh-ins.js'
 import { effectiveRoutineIds } from './lib/history.js'
 import { act, HAVE_SERVERS, net, openApp, plainFetch, until, usePageNetwork } from './mcp-e2e.js'
 
-const BENCH = '0025', CURL = '0294', PRESS = '0426', ROW = '2265', PLATE_ROW = '2664'
+const CAT_COW = '4580', BENCH = '0025', CURL = '0294', PRESS = '0426', ROW = '2265', PLATE_ROW = '2664'
 const clone = v => JSON.parse(JSON.stringify(v))
 const day = n => { const d = new Date(); d.setHours(12, 0, 0, 0); d.setDate(d.getDate() + n); return isoOf(d) }
 const TODAY = day(0), TOMORROW = day(1)
@@ -241,6 +240,59 @@ describe.skipIf(!HAVE_SERVERS)('the acceptance criteria, app and assistant toget
     expect(days.slice(0, 2).map(d => [d.date, d.planned_by])).toEqual([[TODAY, 'override'], [TOMORROW, 'weekday']])
   }, 30000)
 
+  it('criterion 6: a yoga circuit per side opens a week later as it was planned, rule named or not; the lift beside it grows', async () => {
+    await open()
+    const opened = () => S().active.entries.map(e => e.sets.map(s => (s.sides ? [s.sides.L.r, s.sides.R.r] : [s.side || '', s.sec ?? s.r])))
+    const load = () => S().active.entries[2].sets[0].w
+    for (const [name, rule] of [['Yoga', {}], ['Yoga, off', { policy: 'off' }]]) {
+      const made = await ai('create_routine', { name, verbose: true, exercises: [
+        { exercise: CAT_COW, reps: 8, side: true, ...rule, group: { id: 'flow', type: 'circuit', rounds: 3, rest_sec: 60, gap_sec: 5 } },
+        { exercise: CAT_COW, seconds: 30, side: true, ...rule, group: { id: 'flow' } },
+        { exercise: BENCH, sets: 3, reps: 5, weight: 60, policy: 'linear' },
+      ] })
+      expect(made.saved, JSON.stringify(made)).toBe(true)
+      const id = stored().routines.at(-1).id
+      await pull()
+      // Written three weeks ago: a weight planned after the last session is the one that opens.
+      await change(s => { for (const x of s.routines.at(-1).ex) if (x.wAt) x.wAt -= 21 * 864e5 })
+      const start = async () => {
+        const r = await answer(ai('start_session', { routine_ids: [id] }))
+        expect(r, JSON.stringify(r)).toMatchObject({ status: 'applied' })
+        await until(() => S().active?.routineIds?.[0] === id && !!app.host.querySelector('.setrow, .circuit, [data-sid]'))
+      }
+      let first, from
+      const own = new Set()
+      for (const week of [2, 1, 0]) {
+        await start()
+        if (!first) { first = opened(); from = load() }
+        expect(opened(), name).toEqual(first)
+        if (week === 0) { expect(load()).toBeGreaterThan(from); break }
+        // Every side of every round done, and more than was asked.
+        await change(s => { for (const e of s.active.entries) for (const row of e.sets) {
+          if (row.sides) for (const x of Object.values(row.sides)) { x.r += 3; x.done = true }
+          else if (row.sec) row.sec += 15
+          row.done = true
+        } })
+        await until(async () => (await ai('finish_session', { confirm: true, dry_run: true })).would_finish?.sets_left === 0)
+        const r = await answer(ai('finish_session', { confirm: true }))
+        await until(async () => (await ai('get_active_session', { operation_id: r.operation_id })).status === 'applied')
+        expect(S().active).toBeNull()
+        // The summary is closed: while a sheet is open, the next start would wait for it.
+        await act(() => useUI.setState({ sheets: [] }))
+        // A week goes by: this one was a week ago now, the one before it two. More than that between
+        // two of them is a break, which opens lighter (lib/layoff.js).
+        own.add(S().workouts.at(-1).id)
+        await change(s => { for (const x of s.workouts) if (own.has(x.id)) { x.d = day(-7 * (3 - week - [...own].indexOf(x.id))); x.start -= 7 * 864e5; x.end -= 7 * 864e5 } })
+        await push()
+      }
+      expect(first).toEqual([[[8, 8], [8, 8], [8, 8]], [0, 1, 2].flatMap(() => [['L', 30], ['R', 30]]), [['', 5], ['', 5], ['', 5]]])
+      await answer(ai('discard_session', { confirm: true }))
+      await until(() => !S().active)
+      await change(s => { s.workouts = s.workouts.filter(x => x.routineIds[0] !== id) ; delete s.exWeights[BENCH] })
+      await push()
+    }
+  }, 60000)
+
   it('criterion 7: dry_run of every writing tool changes nothing, on the server or on the phone', async () => {
     await srv.appSave('me', s => { s.queue = { ids: ['push', 'pull'], since: Date.now() - 1000, startsOn: TODAY }; withBody(s) })
     await ai('delete_workout', { workout_id: 'w0', confirm: true })
@@ -259,7 +311,7 @@ describe.skipIf(!HAVE_SERVERS)('the acceptance criteria, app and assistant toget
       log_bodyweight: { weight: 81 }, delete_bodyweight: { date: day(-20), confirm: true },
       log_measurements: { values: { waist: 84 } }, delete_measurements: { date: day(-20), confirm: true },
       create_exercise: { name: 'Belt squat of our gym', body_part: 'upper legs', equipment: 'leverage machine' }, update_exercise: { exercise: 'c1', name: 'Attic press' },
-      set_exercise_settings: { exercise_id: BENCH, favourite: true, aliases: ['Flat bench'] },
+      set_exercise_settings: { exercise_id: BENCH, load_type: 'per_side', base_weight: 15, favourite: true, aliases: ['Flat bench'] },
       create_gym: { name: 'Hotel', dumbbells: { weights: [5] } }, update_gym: { gym_id: 'big', patch: { dumbbells: { weights: [10, 20, 30] } } }, set_active_gym: { gym_id: 'home' },
       log_wellbeing_note: { text: 'Slept badly' }, update_wellbeing_note: { note_id: 'n1', resolved: true },
       batch: { operations: [{ tool: 'log_bodyweight', params: { weight: 81 } }, { tool: 'update_routine', params: { routine_id: 'legs', name: 'X' } }] },
@@ -287,8 +339,8 @@ describe.skipIf(!HAVE_SERVERS)('the acceptance criteria, app and assistant toget
 
   // The profile without what only the sync and the journal count: revisions and stamps (`t` is a day's own).
   // A day's weigh-ins count as they are read, with their times, whichever way the day holds them; an
-  // entry with only its time is one taken back. The open app picks the month's challenges by itself.
-  const kept = m => Object.fromEntries(Object.entries(m).filter(([, x]) => Object.keys(x).some(k => k !== '_ts')))
+  // entry with nothing but its time is one taken back. The open app picks the month's challenges by itself.
+  const kept = m => Object.fromEntries(Object.entries(m).filter(([, x]) => Object.keys(x).some(k => k !== '_ts' && x[k] != null)))
   const plain = v => JSON.parse(JSON.stringify(v, (k, x) => (/^_/.test(k) || k === 't' || k === 'edited' || k === 'deleted' || k === 'challenges' ? undefined
     : k === 'bodyweight' && Array.isArray(x) ? x.map(e => ({ d: e.d, w: e.w, readings: readingsOf(e) }))
       : ['bodyNotes', 'loadType'].includes(k) && x ? kept(x) : x)))
@@ -309,7 +361,7 @@ describe.skipIf(!HAVE_SERVERS)('the acceptance criteria, app and assistant toget
       log_bodyweight: { date: day(-20), weight: 81 }, delete_bodyweight: { date: day(-20), confirm: true },
       log_measurements: { date: day(-20), values: { waist: 84, chest: null } }, delete_measurements: { date: day(-20), confirm: true },
       create_exercise: { name: 'Belt squat of our gym', body_part: 'upper legs', equipment: 'leverage machine' }, update_exercise: { exercise: 'c1', name: 'Attic press', mode: 'time' },
-      set_exercise_settings: { exercise_id: BENCH, load_type: 'total', favourite: true, aliases: ['Flat bench'] },
+      set_exercise_settings: { exercise_id: BENCH, load_type: 'per_side', base_weight: 15, favourite: true, aliases: ['Flat bench'] },
       create_gym: { name: 'Hotel', dumbbells: { weights: [5] } }, update_gym: { gym_id: 'big', patch: { name: 'Bigger', dumbbells: { weights: [10, 20, 30] } } }, set_active_gym: { gym_id: 'home' },
       log_wellbeing_note: { text: 'Slept badly' }, update_wellbeing_note: { note_id: 'n1', level: 1, resolved: true },
       duplicate_routine: { routine_id: 'push' }, archive_routine: { routine_id: 'legs', archived: true }, reorder_routines: { routine_ids: ['pull'] },

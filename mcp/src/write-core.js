@@ -143,8 +143,10 @@ export async function collectWrite(run) {
  * `change(S, { now, dryRun })` changes the copy `S` and answers one of
  *   { problems }                               nothing is saved
  *   { answer }                                 a ready answer, nothing is saved (a duplicate, say)
- *   { summary, changed, shown?, full?, dry? }  `shown` is always in the answer, `full` with verbose,
- *                                              `dry` instead of { would_save: shown } on a dry run
+ *   { summary, changed, shown?, full?, dry?, lost? }
+ *                                              `shown` is always in the answer, `full` with verbose,
+ *                                              `dry` instead of { would_save: shown } on a dry run,
+ *                                              `lost` when it turns out that no copy was kept
  * and with any of them but `answer` { notes }: warnings, at the top of the answer whatever it is.
  * It may be async: what it reads then is read after the document it is given, on every attempt, so a
  * save over that document's revision holds for both.
@@ -211,7 +213,8 @@ export async function writeProfile({ tool, params = {}, env = process.env, fetch
       console.error(`[opengym-mcp] ${tool} saved ${out.trail || ''}${out.trail ? ', ' : ''}rev ${put.body?.rev ?? '?'}`)
       return {
         ...answer, ...extra, revision: put.body?.rev ?? null, change_id: put.body?.change_id ?? null,
-        ...(journal && !put.body?.change_id ? NO_WAY_BACK : {}),
+        // The server may have been rolled back since it was asked whether it keeps a journal.
+        ...(journal && !put.body?.change_id ? { ...NO_WAY_BACK, ...out.lost } : {}),
         ...(idem && !put.body?.change_id ? { idempotency: 'not supported by this openGym server yet: repeating the call may repeat the change' } : {}),
       }
     }

@@ -131,7 +131,7 @@ export const createRoutineTool = {
     'Exercises are matched against the library like log_workout: when a name matches several or none, nothing is saved and `problems` lists candidates to put to the user.',
     'Each exercise starts the way picking it in the app starts it; only what you pass is set on top: warm-ups, a target per set, per side, supersets and circuits, tempo, target RIR or RPE, progression rule, cardio minutes and speed.',
     'A yoga circuit: exercises [{ exercise: "4580", seconds: 30, side: true, group: { id: "a", type: "circuit", rounds: 3, rest_sec: 60 } }, { exercise: "plank", seconds: 30, group: { id: "a" } }]. `weekdays` puts it on those days of the weekly plan, next to whatever is planned there already.',
-    'Call with dry_run: true first when you interpreted anything, show the preview, and save once the user agrees. Returns saved, the changes, a change_id for undo_change and, with verbose, the routine.',
+    'Call with dry_run: true first when you interpreted anything, show the preview, and save once the user agrees. Returns saved, the changes, a change_id for undo_last_change and, with verbose, the routine.',
   ].join(' '),
   schema: {
     name: z.string().min(1).max(ROUTINE_LIMITS.maxName),
@@ -158,7 +158,7 @@ export const updateRoutineTool = {
     'Change a routine: rename it, change single exercises in place, replace its exercise list, append exercises, or move it to other weekdays. Use routine_id from list_routines.',
     'For one or a few exercises use `edit_exercises`: [{ position: 2, warmup_sets: [{ weight: 40, reps: 10 }], target_rir: 2 }]. What you leave out stays as it was, null takes a setting off, and the other exercises are not touched. The same exercise twice without a position is refused with the candidates.',
     '`exercises` is the whole new list in order; an exercise named again keeps everything its slot had (rest, warm-ups, progression, notes) except what you pass, and an exercise left out is removed, so ask first. `add_exercises` appends. `weekdays` is every day it should be on (it leaves the others); omit it to leave the schedule alone.',
-    'Pass expected_revision (from get_routine) when the user confirmed a change against what they saw: if the profile moved since, nothing is saved and you get a conflict to read again. Preview with dry_run: true and save after the user\'s yes. Returns the changes and a change_id for undo_change.',
+    'Pass expected_revision (from get_routine) when the user confirmed a change against what they saw: if the profile moved since, nothing is saved and you get a conflict to read again. Preview with dry_run: true and save after the user\'s yes. Returns the changes and a change_id for undo_last_change.',
   ].join(' '),
   schema: {
     routine_id: z.string().min(1),

@@ -1224,14 +1224,17 @@ function tokenAuth(req, res) {
 }
 
 /* ---------- the workout in progress (active-session.js) ---------- */
+const unread = (uid, S) => !S && fs.existsSync(stateFile(uid));
 const LIVE = createActiveStore({
   fileOf: activeFile, write: (f, content) => atomicWrite(f, content, 0o600),
   // What the phone applied gets its line in the journal, and is undone through the phone too.
-  // One told late, after the profile was reset, is from before it and gone with it.
   onResult: (uid, r) => {
     const S = readStateCached(uid);
-    if (!(r.at <= S?.resetAt)) JOURNAL.recordSession(uid, S?._rev || 0, { ...r, unit: S?.unit === 'lb' ? 'lb' : 'kg' });
+    if (unread(uid, S)) throw new Error('the profile cannot be read');   // told again later
+    JOURNAL.recordSession(uid, S, { ...r, unit: S?.unit === 'lb' ? 'lb' : 'kg' });
   },
+  // By which reset, not by when: that stamp is the clock of the device that reset.
+  eraOf: uid => { const S = readStateCached(uid); return unread(uid, S) ? null : Number(S?.resetAt) || 0; },
   waitMs: Math.max(50, +(process.env.LIVE_WAIT_MS || 25000) || 25000)
 });
 // The phone's own calls: a wait every 25 s and a push per change stay far below it, a client
@@ -1299,7 +1302,7 @@ const liveToken = (req, res, level) => {
 // A repeat of a request the journal knows by its key is answered from there, before anything else
 // is judged: the revision it was made over is gone by then. True once answered.
 function replayed(res, uid, cur, change, who, scopes = null) {
-  const hit = JOURNAL.replay(uid, cur?._rev || 0, change?.idem, who);
+  const hit = JOURNAL.replay(uid, cur, change?.idem, who);
   if (!hit) return false;
   if (hit.mismatch) json(res, 422, { error: 'this idempotency key was used for another request', code: 'idempotency-mismatch' });
   else json(res, 200, { ok: true, replayed: true, result: JOURNAL.sees(hit.entry, scopes) ? hit.entry.result ?? null : null, change_id: hit.entry.id, ...(hit.entry.undoes ? { undoes: hit.entry.undoes, undone: hit.entry.undoes } : {}), rev: cur?._rev || 0, ...(cur?._wid ? { wid: cur._wid } : {}) });
@@ -1309,7 +1312,7 @@ const badChange = res => json(res, 400, { error: 'change has to be { via, tool, 
 // "restores": what is put back still lies in the bin of the revision it is written over. After a
 // reset, or once somebody else brought it back, it does not. True once answered.
 function notInBin(res, uid, cur, change, scopes = null) {
-  if (!change?.restores || JOURNAL.holds(uid, cur?._rev || 0, change.restores, scopes)) return false;
+  if (!change?.restores || JOURNAL.holds(uid, cur, change.restores, scopes)) return false;
   json(res, 410, { error: 'what this brings back is not among the deleted entries any more; nothing was saved', code: 'EGONE', rev: cur?._rev || 0 });
   return true;
 }
@@ -1324,7 +1327,7 @@ const changesOf = who => async (req, res) => {
   const w = who(req, res); if (!w) return;
   const q = query(req);
   LIVE.settle(w.user.id);
-  json(res, 200, JOURNAL.read(w.user.id, readStateCached(w.user.id)?._rev || 0, {
+  json(res, 200, JOURNAL.read(w.user.id, readStateCached(w.user.id), {
     limit: q.get('limit'), idem: q.get('idem'), deleted: q.get('deleted') === '1', scopes: w.scopes, who: w.id
   }));
 };
@@ -1346,7 +1349,7 @@ const undoChange = who => async (req, res) => {
   if (replayed(res, uid, cur, change, w.id, w.scopes)) return;
   const asked = LIVE.replay(uid, change?.idem, w.id);
   if (asked) return json(res, asked.status, asked.status === 202 ? { ...asked.body, queued: true } : asked.body);
-  const found = JOURNAL.target(uid, rev, { id: body.id ?? null, scopes: w.scopes });
+  const found = JOURNAL.target(uid, cur, { id: body.id ?? null, scopes: w.scopes });
   if (found.miss) return scopeRefused(req, res, w, found.miss.category, found.miss.level);
   if (found.refuse) return json(res, found.refuse.status, found.refuse.body);
   if (body.expectedRev != null && body.expectedRev !== rev) {

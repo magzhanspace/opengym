@@ -1,6 +1,7 @@
 // What every write tool shares (write-core.js), against a stand-in api that keeps a journal the way
 // the server does: dry runs, revisions, idempotency keys, budgets and what a token lacks.
 import { describe, test, expect, beforeEach, afterEach } from 'vitest'
+import fs from 'node:fs'
 import http from 'node:http'
 import { writeProfile, idemOf, _resetWriteWindow } from '../src/write-core.js'
 import { updateRoutineTool, createRoutineTool, deleteRoutineTool, routineChanges } from '../src/routine-tools.js'
@@ -257,6 +258,21 @@ describe('what a token lacks', () => {
       expect(said, t.name).toBeTruthy()
       // Only what the tool takes.
       for (const [, k] of said.slice(1, -1).replace(/\[[^\]]*\]|\{.*\}/g, '').matchAll(/(?:^|, )([a-z_]+)/g)) expect(Object.keys(t.schema), t.name).toContain(k)
+    }
+  })
+  test('a tool named anywhere exists, and every tool is in the instructions, the README and docs/MCP_REMOTE.md', () => {
+    const names = new Set(ALL_TOOLS.map(t => t.name))
+    const verbs = /\b(?:get|list|set_day|set_exercise|create|update|delete|restore|replace|undo|finish|discard|pin|skip|search|log|preview|estimate)_[a-z0-9_]+\b/g
+    const fields = new Set(ALL_TOOLS.flatMap(t => Object.keys(t.schema)))
+    const said = instructionsFor(null)
+    for (const [where, text] of [['instructions', said], ...ALL_TOOLS.map(t => [t.name, t.description])]) {
+      for (const [w] of text.matchAll(verbs)) if (w !== 'create_custom' && !fields.has(w)) expect(names.has(w), `${where} names ${w}`).toBe(true)
+    }
+    const rows = f => fs.readFileSync(new URL(f, import.meta.url), 'utf8').split('\n').filter(l => l.startsWith('|')).join('\n')
+    const readme = rows('../README.md'), docs = rows('../../docs/MCP_REMOTE.md')
+    for (const n of names) {
+      const word = new RegExp(`\\b${n}\\b`)
+      expect([n, word.test(said), word.test(readme), word.test(docs)]).toEqual([n, true, true, true])
     }
   })
   test('the instructions follow the scopes', () => {

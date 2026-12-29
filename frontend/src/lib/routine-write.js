@@ -157,7 +157,7 @@ function repsScale(ex, slot, base, whole, at, put) {
   return one == null && whole && isPerSide(base) && ex?.side == null ? 1 : 2
 }
 
-const NOT_CARDIO = ['side', 'reps_min', 'reps_per_side', 'set_targets', 'warmup_sets', 'target_rir', 'target_rpe', 'tempo', 'policy', 'policy_override', 'increment']
+const NOT_CARDIO = ['side', 'reps_min', 'reps_per_side', 'set_targets', 'warmup_sets', 'target_rir', 'target_rpe', 'tempo', 'increment']
 const CARDIO_ONLY = ['minutes', 'speed', 'incline', 'level']
 const REPS_ONLY = ['reps_min', 'reps_per_side', 'set_targets', 'tempo']
 
@@ -282,16 +282,6 @@ function slotOf(S, ex, base, unit, at, problems, { whole = false, groups = null 
         if (tempo) slot.tempo = tempo; else put(at + '.tempo', 'four counts: down, bottom, up, top, each 0 to 9 or X, e.g. "3-1-1-0"')
       }
     }
-    // policy_override is how get_routine names the exercise's own rule (its policy is the one in
-    // force, its own or inherited), so a routine passed back keeps following what it followed.
-    const rule = given(ex?.policy_override) ? ex.policy_override : ex?.policy
-    if (rule === null) delete slot.prog
-    else if (rule != null) {
-      const allowed = POLICIES_FOR[mode] || ['off']
-      if (!allowed.includes(rule)) put(at + '.policy', `must be one of ${allowed.join(', ')} for this exercise, or null to follow the routine`)
-      else if (perSet && rule !== 'off') put(at + '.policy', 'an exercise with a target for every set does not progress on its own')
-      else slot.prog = rule
-    }
     if (ex?.increment === null) delete slot.inc
     else if (ex?.increment != null) {
       const inc = mode === 'time' ? check('increment', ex.increment, 1, 600) : check('increment', ex.increment, 0.1, 100)
@@ -303,6 +293,17 @@ function slotOf(S, ex, base, unit, at, problems, { whole = false, groups = null 
       const work = plannedLoad(S, slot)
       slot.warmupRows = slot.warmupRows.map(r => (r.w != null ? { ...r, wp: warmupPct(exactWarmupWeight(r, profileUnitOf(S)), work) } : r))
     }
+  }
+  // policy_override is how get_routine names the exercise's own rule (its policy is the one in
+  // force, its own or inherited), so a routine passed back keeps following what it followed. Where
+  // nothing progresses anyway (cardio, metres) "off" is what get_routine says and nothing to store.
+  const rule = given(ex?.policy_override) ? ex.policy_override : ex?.policy
+  const allowed = POLICIES_FOR[mode] || ['off']
+  if (rule === null) delete slot.prog
+  else if (rule != null && rule !== slot.prog && !(rule === 'off' && allowed.length === 1)) {
+    if (!allowed.includes(rule)) put(at + '.policy', `must be one of ${allowed.join(', ')} for this exercise, or null to follow the routine`)
+    else if (isPyramid(slot) && rule !== 'off') put(at + '.policy', 'an exercise with a target for every set does not progress on its own')
+    else slot.prog = rule
   }
   if (ex?.note === null) delete slot.note
   else if (ex?.note != null && ex.note !== slot.note) { const n = clean(ex.note, ROUTINE_LIMITS.maxNote); if (n) slot.note = n; else delete slot.note }

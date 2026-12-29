@@ -16,8 +16,7 @@ import { sessionOps, OPS_TEXT } from './op-schema.js'
 import { routineChanges, routineView } from './routine-tools.js'
 import { friendlyDuration } from './labels.js'
 import { openNotes } from './wellbeing.js'
-import { applySessionBatch, rowsOfSet, rowsOverCount, workSetCount } from '../../frontend/src/lib/session-ops.js'
-import { readSet } from '../../frontend/src/lib/entry-ops.js'
+import { applySessionBatch, rowsOfSet, rowsOverCount, seenSet, seenSets, workSetCount } from '../../frontend/src/lib/session-ops.js'
 import { findEntry, findSet } from '../../frontend/src/lib/session-ids.js'
 import { ownExerciseRest } from '../../frontend/src/lib/supersetFlow.js'
 import { effectiveRoutineIds, doneUnits, setsDoneActive, setUnitsTotal } from '../../frontend/src/lib/history.js'
@@ -110,15 +109,6 @@ export const getActiveSession = {
 
 /* ---------- sending ---------- */
 
-// A set as this side saw it. The phone compares only the fields named here, so an effort or a grade
-// nobody gave is named too: one the user adds meanwhile is then their change. The note, the tag and the
-// bands go when the set goes, so they are named as well.
-const NOT_GIVEN = { rir: null, rpe: null, incline: null }
-function seenSet(S, e, row) {
-  const v = { ...readSet(S, e, row), note: row.note ?? null, tag: row.tag ?? null, bands: row.bands ?? null }
-  return v.L ? { ...v, L: { ...NOT_GIVEN, ...v.L }, R: { ...NOT_GIVEN, ...v.R } } : { ...NOT_GIVEN, ...v }
-}
-const seenSets = (S, e, rows) => rows.map(s => ({ sid: s.sid, ...seenSet(S, e, s) }))
 // What an operation is about, as it is in `session`: weights in the profile's unit, as the operations are.
 function baseOf(session, o, S) {
   const e = findEntry(session, o.eid)
@@ -126,21 +116,21 @@ function baseOf(session, o, S) {
   const row = findSet(e, o.sid)
   if (row) {
     // Of a set done side by side the phone asks about the side named, or whether any was done.
-    const base = seenSet(S, e, row), rows = rowsOfSet(e, o.sid)
+    const base = seenSet({ S }, e, row), rows = rowsOfSet(e, o.sid)
     // The whole set goes, whichever side is named, and both rows of a hold per side.
-    if (o.op === 'set_remove') return { ...o, base: { ...base, done: doneUnits(row) > 0, sets: seenSets(S, e, rows) } }
-    return { ...o, base: { ...base, done: base[o.side] ? base[o.side].done : doneUnits(row) > 0, ...(o.type && rows.length > 1 ? { sets: seenSets(S, e, rows) } : {}) } }
+    if (o.op === 'set_remove') return { ...o, base: { ...base, done: doneUnits(row) > 0, sets: seenSets({ S }, e, rows) } }
+    return { ...o, base: { ...base, done: base[o.side] ? base[o.side].done : doneUnits(row) > 0, ...((o.type || o.op === 'set_move') && rows.length > 1 ? { sets: seenSets({ S }, e, rows) } : {}) } }
   }
   switch (o.op) {
     // The sets go with the exercise, so a number the user put in one of them meanwhile counts too. All
     // of them, warm-ups and done ones as well: one that is missing here reads as added since.
     case 'exercise_replace': case 'exercise_remove':
-      return { ...o, base: { exercise: e.id, done: (e.sets || []).filter(s => doneUnits(s) > 0).length, sets: seenSets(S, e, e.sets || []) } }
+      return { ...o, base: { exercise: e.id, done: (e.sets || []).filter(s => doneUnits(s) > 0).length, sets: seenSets({ S }, e, e.sets || []) } }
     case 'exercise_update': return { ...o, base: { note: e.note || null } }
     case 'set_add': return { ...o, base: { count: workSetCount(e) } }
     case 'set_count': {
       const gone = o.count >= 1 ? rowsOverCount(e, o.count) : []
-      return { ...o, base: { count: workSetCount(e), ...(gone.length ? { sets: seenSets(S, e, gone) } : {}) } }
+      return { ...o, base: { count: workSetCount(e), ...(gone.length ? { sets: seenSets({ S }, e, gone) } : {}) } }
     }
     case 'rest_set': return { ...o, base: { seconds: ownExerciseRest(e.target) } }
     default: return o

@@ -82,6 +82,17 @@ describe('the phone, given what this side saw', () => {
     'a warm-up': [reps, [{ sid: 'x', w: 10, r: 10, phase: 'warmup' }, { sid: 'y', w: 20, r: 8 }], s => { s.w = 12 }],
     'a set that is done, next to one that is not': [reps, [{ sid: 'x', w: 20, r: 8 }, { sid: 'y', w: 20, r: 8, done: true }], s => { s.r = 7 }],
     'a set without an effort': [reps, [{ sid: 'x', w: 20, r: 8 }], s => { s.rir = 2 }],
+    'a set without an effort, given RIR 0': [reps, [{ sid: 'x', w: 20, r: 8 }], s => { s.rir = 0 }],
+    'a set with RIR 0, taken off': [reps, [{ sid: 'x', w: 20, r: 8, rir: 0 }], s => { delete s.rir }],
+    'a side without an effort, given RIR 0': [reps, [{ sid: 'x', sides: { L: side(20, 8), R: side(20, 8) } }], s => { s.sides.R.rir = 0 }],
+    'a set given a drop': [reps, [{ sid: 'x', w: 20, r: 8 }], s => { Object.assign(s, { type: 'dropset', drops: [{ w: 15, r: 6 }] }) }],
+    'a set with a drop, changed': [reps, [{ sid: 'x', w: 20, r: 8, type: 'dropset', drops: [{ w: 15, r: 6 }] }], s => { s.drops = [{ w: 15, r: 0 }] }],
+    'a side given a drop': [reps, [{ sid: 'x', sides: { L: side(20, 8), R: side(20, 8) } }], s => { Object.assign(s.sides.L, { type: 'dropset', drops: [{ w: 15, r: 6 }] }) }],
+    'a set given a burst': [reps, [{ sid: 'x', w: 20, r: 8 }], s => { Object.assign(s, { type: 'restpause', clusters: [{ r: 0, restSec: 15 }] }) }],
+    'a set marked as taken to failure': [reps, [{ sid: 'x', w: 20, r: 8 }], s => { s.failure = true }],
+    'a set given no rest timer': [reps, [{ sid: 'x', w: 20, r: 8 }], s => { s.restSec = 0 }],
+    'a set given a tempo': [reps, [{ sid: 'x', w: 20, r: 8 }], s => { s.tempo = '3010' }],
+    'cardio without a level': [{ mode: 'cardio', sets: 1, min: 10, speed: 8 }, [{ sid: 'x', min: 10, speed: 8 }], s => { s.level = 5 }],
     'a set with an effort': [reps, [{ sid: 'x', w: 20, r: 8, rir: 1 }], s => { s.rir = 3 }],
     'a side without an effort': [reps, [{ sid: 'x', sides: { L: side(20, 8), R: side(20, 8) } }], s => { s.sides.L.rpe = 9 }],
     'a hold': [{ mode: 'time', sets: 1, sec: 30 }, [{ sid: 'x', sec: 30, w: 0 }], s => { s.sec = 45 }],
@@ -117,8 +128,32 @@ describe('the phone, given what this side saw', () => {
       expect(P.active.entries[0].sets).toHaveLength(2)
     })
   }
+  test('RIR 0 the user typed is not replaced by an RPE, and a set with a new drop is not counted out', () => {
+    const run = (touch, op) => {
+      const P = phone(reps, [{ sid: 'x', w: 20, r: 8 }, { sid: 'y', w: 20, r: 8 }])
+      const ops = withBase(sessionSnapshot(P), [op], S)
+      expect(applySessionBatch(structuredClone(P), { id: 'b1', ops, sessionId: 's1' }).status).toBe('applied')
+      touch(P.active.entries[0].sets[1])
+      const was = structuredClone(P.active.entries)
+      expect(applySessionBatch(P, { id: 'b2', ops, sessionId: 's1' }).parts[0]).toMatchObject({ status: 'skipped', reason: 'kept_user_value' })
+      expect(P.active.entries).toEqual(was)
+    }
+    run(s => { s.rir = 0 }, { op: 'set_update', eid: 'e1', sid: 'y', rpe: 9 })
+    run(s => { s.failure = true }, { op: 'set_update', eid: 'e1', sid: 'y', type: 'warmup' })
+    for (const op of [{ op: 'set_count', eid: 'e1', count: 1 }, { op: 'set_remove', eid: 'e1', sid: 'y' }]) {
+      run(s => { s.rir = 0 }, op)
+      run(s => { Object.assign(s, { type: 'dropset', drops: [{ w: 15, r: 6 }] }) }, op)
+    }
+  })
+  test('a hold per side is not moved once its other side was ticked', () => {
+    const P = phone({ mode: 'time', sets: 2, sec: 30, perSide: true }, ['a', 'b', 'c', 'd'].map((sid, i) => ({ sid, side: i % 2 ? 'R' : 'L', sec: 30, w: 0 })))
+    const ops = withBase(sessionSnapshot(P), [{ op: 'set_move', eid: 'e1', sid: 'b', to: 2, allow_done: true }], S)
+    expect(applySessionBatch(structuredClone(P), { id: 'b1', ops, sessionId: 's1' }).status).toBe('applied')
+    P.active.entries[0].sets[0].done = true
+    expect(applySessionBatch(P, { id: 'b2', ops, sessionId: 's1' }).parts[0]).toMatchObject({ status: 'skipped', reason: 'kept_user_value' })
+  })
   test('an empty note, tag or list of bands is none: neither there nor added is it a change', () => {
-    const empty = { note: '', tag: '', bands: [] }, plain = { sid: 'x', w: 20, r: 8 }
+    const empty = { note: '', tag: '', bands: [], drops: [], clusters: [], failure: false, level: 0 }, plain = { sid: 'x', w: 20, r: 8 }
     for (const op of [{ op: 'exercise_replace', eid: 'e1', exercise: '0289' }, { op: 'exercise_remove', eid: 'e1' }, { op: 'set_remove', eid: 'e1', sid: 'x' }]) {
       for (const [seen, now] of [[plain, { ...plain, ...empty }], [{ ...plain, ...empty }, plain]]) {
         const ops = withBase(sessionSnapshot(phone(reps, [seen, { sid: 'y', w: 20, r: 8 }])), [op], S)

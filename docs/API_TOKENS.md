@@ -136,7 +136,7 @@ It is not in the profile's document. The phone shares it over its own channel, a
 | `unknown` | no phone ever spoke on this channel (an older app, or offline); a workout may be on |
 
 A queued change is `queued`, not done. Only the phone's own answer makes it `applied`, `partial` or
-`rejected`; it expires after 12 hours, a start after 30 minutes. A phone with an older app never
+`rejected`; it expires after 12 hours, a start after 30 minutes, and at once when the profile is reset. A phone with an older app never
 answers, so for it nothing is ever shown as delivered. A start never replaces a workout that is on.
 
 ## Limits and logs

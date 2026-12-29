@@ -44,7 +44,7 @@ function setup(t) {
       return noted?.id ?? null;
     },
     undo(id) {
-      const { entry, refuse } = h.j.target('u', h.S._rev, { id });
+      const { entry, refuse } = h.j.target('u', h.S, { id });
       if (refuse) return refuse.body;
       const r = undoState(h.S, entry, clock.t + 1);
       if (r.conflicts) return r;
@@ -90,14 +90,14 @@ test('an undo gives back exactly what was there: edited, added, removed, reorder
   assert.ok(h.S.workouts[0]._ts > NOW, 'and stamped as the newest change');
   assert.ok(h.S.deleted.workouts.w2 < 0, 'an entry that came back is marked so');
   assert.equal(h.undo().code, 'nothing-to-undo', 'the undo is not undone by the next one');
-  const list = h.j.read('u', h.S._rev).changes;
+  const list = h.j.read('u', h.S).changes;
   assert.equal(list[1].id, id);
   assert.equal(list[1].undone, list[0].id);
   assert.equal(h.undo(id).code, 'already-undone');
   // Named, an undo can be undone too, and the first change stands again.
   assert.ok(h.undo(list[0].id).id);
   assert.equal(h.S.workouts[0].entries[0].sets[0].w, 55);
-  assert.equal(h.j.read('u', h.S._rev).changes.find(c => c.id === id).undone, undefined);
+  assert.equal(h.j.read('u', h.S).changes.find(c => c.id === id).undone, undefined);
 });
 
 test('a later change of the same record, by anyone, is a conflict; of another one it is not', t => {
@@ -127,14 +127,14 @@ test('it does not grow without end, and the app does not push the assistant out'
   const h = setup(t);
   const first = h.write(MCP, S => { S.restSec = 1; }, { change: { idem: { key: 'k', hash: 'h' } } });
   for (let i = 0; i < 2 * KEEP; i++) h.write(APP, S => { S.restSec = 100 + i; });
-  const list = h.j.read('u', h.S._rev, { limit: 999 }).changes;
+  const list = h.j.read('u', h.S, { limit: 999 }).changes;
   assert.ok(list.length <= KEEP);
   assert.equal(list.at(-1).id, first);
-  assert.ok(h.j.replay('u', h.S._rev, { key: 'k', hash: 'h' }, 't_1').entry);
+  assert.ok(h.j.replay('u', h.S, { key: 'k', hash: 'h' }, 't_1').entry);
   // Big records: the oldest lose what they held, not their line.
   for (let i = 0; i < 40; i++) h.write(APP, S => { S.workouts[0].note = String(i).repeat(50000); });
   assert.ok(fs.statSync(path.join(h.dir, 'u.json')).size < 4 * 1024 * 1024);
-  const after = h.j.read('u', h.S._rev, { limit: 999 }).changes;
+  const after = h.j.read('u', h.S, { limit: 999 }).changes;
   assert.ok(after[0].undoable);
   assert.ok(!after.at(-1).undoable || after.at(-1).id === first);
 });
@@ -143,12 +143,12 @@ test('an import, a first sync and a reset keep no records; a reset empties the j
   const h = setup(t);
   h.write(MCP, S => { S.workouts.splice(0, 1); });
   const id = h.write(APP, S => { for (let i = 0; i < MAX_ITEMS + 1; i++) S.workouts.push({ id: 'i' + i, d: '2025-01-01' }); });
-  const line = h.j.read('u', h.S._rev).changes[0];
+  const line = h.j.read('u', h.S).changes[0];
   assert.deepEqual([line.id, line.undoable, line.items, line.counts], [id, false, [], { workouts: MAX_ITEMS + 1 }]);
   assert.equal(h.undo(id).code, 'not-undoable');
-  assert.equal(h.j.read('u', h.S._rev, { deleted: true }).deleted.length, 1);
+  assert.equal(h.j.read('u', h.S, { deleted: true }).deleted.length, 1);
   h.write(APP, () => ({ workouts: [], routines: [], resetAt: h.clock.t + 1, resetIds: {} }));
-  const r = h.j.read('u', h.S._rev, { deleted: true });
+  const r = h.j.read('u', h.S, { deleted: true });
   assert.deepEqual([r.changes.length, r.changes[0].summary, r.deleted], [1, 'profile reset', []]);
   assert.ok(!fs.readFileSync(path.join(h.dir, 'u.json'), 'utf8').includes('Push'));
 });
@@ -156,7 +156,7 @@ test('an import, a first sync and a reset keep no records; a reset empties the j
 test('a deleted workout is kept 90 days, and not once it is back', t => {
   const h = setup(t);
   h.write(APP, S => { S.workouts.splice(0, 1); S.routines.pop(); });
-  const kept = () => h.j.read('u', h.S._rev, { deleted: true }).deleted.map(x => x.id).sort();
+  const kept = () => h.j.read('u', h.S, { deleted: true }).deleted.map(x => x.id).sort();
   assert.deepEqual(kept(), ['r3', 'w1']);
   h.write(MCP, S => { S.workouts.unshift(clone(DOC().workouts[0])); });
   assert.deepEqual(kept(), ['r3']);
@@ -171,7 +171,7 @@ test('a deleted workout keeps the working weights its deletion changed', t => {
     S.workouts = [day('a', '2026-12-10', 'x', 'y'), day('b', '2026-12-11', 'x', 'z'), day('c', '2026-12-12', 'q')];
     S.exWeights = { x: { w: 50, d: '2026-12-11' }, y: { w: 30, d: '2026-12-10' }, z: { w: 20, d: '2026-12-11' }, q: { w: 9, d: '2026-12-12' }, n: { w: 1, d: '2026-12-10' } };
   });
-  const kept = id => h.j.read('u', h.S._rev, { deleted: true, scopes: { workouts: 'view' } }).deleted.find(x => x.id === id).exWeights;
+  const kept = id => h.j.read('u', h.S, { deleted: true, scopes: { workouts: 'view' } }).deleted.find(x => x.id === id).exWeights;
   // One alone: whatever of its exercises moved, on whichever day it was set; not another's.
   h.write(APP, S => { S.workouts.pop(); S.exWeights.n.w = 2; delete S.exWeights.q; });
   assert.deepEqual(kept('c'), { q: { w: 9, d: '2026-12-12' } });
@@ -193,7 +193,7 @@ for (const [what, [first, second]] of Object.entries(twoSteps)) {
   test('what the journal held survives ' + what + ' that was never written', t => {
     const h = setup(t);
     h.write(APP, first);
-    const held = j => JSON.stringify(j.read('u', h.S._rev, { deleted: true, limit: 200 }));
+    const held = j => JSON.stringify(j.read('u', h.S, { deleted: true, limit: 200 }));
     const before = held(h.j), cur = h.S;
     const next = clone(cur), S = second(next) || next;
     S._rev = cur._rev + 1;
@@ -207,12 +207,12 @@ for (const [what, [first, second]] of Object.entries(twoSteps)) {
 test('an undo that was never written leaves its change as it stood', t => {
   const h = setup(t);
   const id = h.write(MCP, S => { S.workouts.splice(0, 1); });
-  const cur = h.S, { next } = undoState(cur, h.j.target('u', cur._rev, {}).entry, NOW + 9e6);
+  const cur = h.S, { next } = undoState(cur, h.j.target('u', cur, {}).entry, NOW + 9e6);
   next._rev = cur._rev + 1;
   const noted = h.j.record('u', cur, next, { by: MCP, undoes: id });
   for (const j of [h.make(), (noted.rollback(), h.j), h.make()]) {
-    assert.equal(j.target('u', cur._rev, {}).entry?.id, id);
-    assert.equal(j.read('u', cur._rev, { deleted: true }).deleted.length, 1);
+    assert.equal(j.target('u', cur, {}).entry?.id, id);
+    assert.equal(j.read('u', cur, { deleted: true }).deleted.length, 1);
   }
 });
 test('a reset that was written leaves nothing from before it in the file', t => {
@@ -227,11 +227,11 @@ test('a line knows its unit: after a switch an undo is a conflict, and what was 
   const h = setup(t);
   const id = h.write(MCP, S => { S.workouts.splice(0, 1); });
   h.write(APP, S => { S.unit = 'lb'; S.unitSet = { at: h.clock.t, convert: true }; });
-  const { entry } = h.j.target('u', h.S._rev, { id });
+  const { entry } = h.j.target('u', h.S, { id });
   assert.equal(undoState(h.S, entry, h.clock.t).unit, 'kg');
   assert.equal(undoState(h.S, entry, h.clock.t).next, undefined);
-  assert.equal(h.j.read('u', h.S._rev, { deleted: true }).deleted[0].unit, 'kg');
-  assert.equal(h.j.read('u', h.S._rev).changes[0].undoable, false, 'the switch itself is taken back in the app');
+  assert.equal(h.j.read('u', h.S, { deleted: true }).deleted[0].unit, 'kg');
+  assert.equal(h.j.read('u', h.S).changes[0].undoable, false, 'the switch itself is taken back in the app');
   h.write(APP, S => { S.unit = 'kg'; });
   assert.ok(undoState(h.S, entry, h.clock.t).next);
 });
@@ -284,7 +284,7 @@ test('an undo of a moved workout puts the history back in order', t => {
 test('a line whose write never reached the disk is dropped when read back', t => {
   const h = setup(t);
   h.write(MCP, S => { S.restSec = 1; }, { change: { idem: { key: 'a', hash: 'h' } } });
-  const at = h.S._rev;
+  const at = h.S;
   h.write(MCP, S => { S.restSec = 2; }, { change: { idem: { key: 'b', hash: 'h' } } });
   const back = h.make();                          // the document is still at the revision before
   assert.equal(back.replay('u', at, { key: 'b', hash: 'h' }, 't_1'), null);
@@ -293,13 +293,25 @@ test('a line whose write never reached the disk is dropped when read back', t =>
   assert.equal(back.replay('u', at, { key: 'a', hash: 'x' }, 't_1').mismatch, true);
 });
 
+test('a document put back from a backup: the lines after it stay gone once its revisions are used again', t => {
+  const h = setup(t);
+  h.write(MCP, S => { S.restSec = 1; });
+  const old = h.S;
+  h.write(MCP, S => { S.restSec = 2; }, { change: { idem: { key: 'b', hash: 'h' } } });
+  h.write(MCP, S => { S.restSec = 3; });
+  h.S = old; h.j = h.make();
+  for (let i = 0; i < 3; i++) h.write(APP, () => {});
+  assert.equal(h.make().replay('u', h.S, { key: 'b', hash: 'h' }, 't_1'), null);
+  assert.equal(h.make().read('u', h.S).changes.length, 1);
+});
+
 test('a file that cannot be written or read costs the line, never the caller', t => {
   const h = setup(t);
   const j = createJournal({ fileOf: () => path.join(h.dir, 'u.json'), write: () => { throw new Error('disk full'); }, now: () => NOW });
   const quiet = console.error; console.error = () => {};
   try { assert.ok(j.record('u', DOC(), { ...DOC(), restSec: 1, _rev: 6 }, { by: APP }).id); } finally { console.error = quiet; }
   fs.writeFileSync(path.join(h.dir, 'u.json'), '{"changes":[');
-  assert.deepEqual(h.make().read('u', 9).changes, []);
+  assert.deepEqual(h.make().read('u', { _rev: 9 }).changes, []);
 });
 
 test('what a writer says of its change is cleaned', () => {
