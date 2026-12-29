@@ -23,7 +23,8 @@ import { effortPickerSheet, exerciseDetailSheet, exerciseHistorySheet, exerciseN
 import { plateLoadFor } from '../lib/plates.js'
 import { usesBar } from '../lib/bar.js'
 import { plateText } from '../lib/plate-text.js'
-import { ownedWeightsFor, stepOwned } from '../lib/dumbbells.js'
+import { bellsIn, isBellEx, ownedWeightsFor, stepOwned } from '../lib/dumbbells.js'
+import { entryLoadType, loadColumn } from '../lib/load-type.js'
 import { sessionGymView } from '../lib/gym-inventory.js'
 import { exView } from '../lib/ex-unit.js'
 import Icon from '../components/Icon.jsx'
@@ -160,6 +161,9 @@ export default function FocusView({
   const effortField = EFFORT[effort]?.f
   const effortValue = effortField ? set[effortField] ?? null : null
   const effortTint = effortValue == null ? null : effortColor(rirOf({ [effortField]: effortValue }))
+  // The load says what it means when that is known (lib/load-type.js).
+  const oneBell = isBellEx(ex) && bellsIn({ ...(entry.target || {}), id: entry.id }) === 1
+  const loadLabel = (!oneBell && loadColumn(entryLoadType(entry).mode, S.unit, isBellEx(ex))) || t('Load ({0})', S.unit)
   const loadStep = weightIncrement({ ...(entry.target || {}), id: entry.id }, S.unit)
   // Bell to bell over the dumbbells you own, when the profile lists them (issue #376).
   const owned = mode === 'reps' ? ownedWeightsFor(S, { ...(entry.target || {}), id: entry.id }) : null
@@ -212,7 +216,7 @@ export default function FocusView({
           onClick={() => onToggleSide(setIdx, side,
             !sideSet.done && (set.sides.L.done || set.sides.R.done) ? onProgress : undefined)}><Icon name="check" /></button>
       </div>
-      <Stepper label={t('Load ({0})', S.unit)} ariaLabel="load" value={sideSet.w || 0} step={loadStep} onStep={stepLoad} disabled={readOnly || sideSet.done}
+      <Stepper label={loadLabel} ariaLabel="load" value={sideSet.w || 0} step={loadStep} onStep={stepLoad} disabled={readOnly || sideSet.done}
         onChange={value => change('w', value)} />
       <Stepper label={t('Reps')} ariaLabel="reps" value={sideSet.r || 0} step={1} decimal={false} disabled={readOnly || sideSet.done}
         onChange={value => change('r', value)} />
@@ -372,7 +376,7 @@ export default function FocusView({
             {cardioCol(ex, entry.sets) === 'level' && <Stepper label={t('Level')} ariaLabel="level" value={set.level || 0} step={1} decimal={false} max={LEVEL_MAX} disabled={readOnly}
               onChange={value => onField(setIdx, 'level', clampLevel(value))} />}
           </> : <>
-            <Stepper label={t('Load ({0})', S.unit)} ariaLabel="load" value={set.w || 0} step={loadStep} onStep={stepLoad} disabled={readOnly}
+            <Stepper label={loadLabel} ariaLabel="load" value={set.w || 0} step={loadStep} onStep={stepLoad} disabled={readOnly}
               onChange={value => onField(setIdx, 'w', value)} />
           {mode === 'time' ? <div className="focus-timed">
             <strong>{t('{0}s hold', set.sec || entry.target?.sec || 45)}</strong>

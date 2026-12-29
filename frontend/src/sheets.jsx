@@ -83,6 +83,7 @@ import { StrengthLevelBlock } from './components/StrengthLevel.jsx'
 import { exerciseHistory } from './lib/exercise-history.js'
 import { relativeSeries } from './lib/relative-strength.js'
 import { isBellEx, dbLoadOf, dbLoadFor, withDbLoad, entryDbLoad, currentDbLoad, isOneArm, dumbbellsOf, ownsDumbbells, withDumbbells, ownsNoDumbbells, withNoDumbbells, presetWeights, cleanWeights, canHaveStack, stackOf, withStack, stackFromStep, parseWeightList } from './lib/dumbbells.js'
+import { loadTypeOf, loadTypesFor, loadTypeWord, restampBase, setLoadType } from './lib/load-type.js'
 import { nextStep } from './lib/weight-step.js'
 import { policyFor, profileRule, defaultIncrement, POLICIES_FOR, POLICY_NAME, POLICY_DESC, MAX_BW_SETS, MAX_TRIPLE_SETS, DENSITY_FLOOR, dupReps } from './lib/progression.js'
 import { normalizeRepRange } from './lib/rep-range.js'
@@ -1070,9 +1071,12 @@ function BarWeightEditor({ ex, cfg, extra }) {
   // a dumbbell's cfg-less 'none' is what a dumbbell row derives, and storing it would freeze
   // 'none' onto the exercise everywhere, override the 'single' an added-weight entry derives,
   // and leave no pick that takes the key off again.
-  const defaults = cfg ? [loadKindFor(null, ctx)]
-    : isBodyweightEq(ex.id) ? [true, false].map(b => loadKindFor(null, { id: ex.id, bodyweight: b }))
-    : [loadKindFor(null, ctx)]
+  // Logged per side (lib/load-type.js), that is the loading, so it is the default here too.
+  const typed = { loadType: st.loadType }
+  const perSide = loadTypeOf(typed, { id: ex.id, bodyweight: ctx.bodyweight }).mode === 'per_side'
+  const defaults = cfg ? [loadKindFor(typed, ctx)]
+    : isBodyweightEq(ex.id) ? [true, false].map(b => loadKindFor(typed, { id: ex.id, bodyweight: b }))
+    : [loadKindFor(typed, ctx)]
   // Picking what the equipment already implies puts the exercise back on it (a stamped null,
   // lib/plates.js), so a later change of the equipment's own default still reaches it.
   const setKind = k => update(s => {
@@ -1082,6 +1086,7 @@ function BarWeightEditor({ ex, cfg, extra }) {
     s.barWeights = s.barWeights || {}
     const n = Math.max(0, Math.round((v || 0) * 100) / 100)
     if (n > 0) s.barWeights[ex.id] = storedBar(s, ex.id, n); else delete s.barWeights[ex.id]
+    restampBase(s, ex.id)
   })
   // A quick pick of the type's own weight takes the override off, so the exercise keeps following
   // your bars instead of freezing today's number onto it.
@@ -1092,10 +1097,12 @@ function BarWeightEditor({ ex, cfg, extra }) {
   const setNoBar = on => update(s => {
     s.barWeights = s.barWeights || {}
     if (on) s.barWeights[ex.id] = 0; else delete s.barWeights[ex.id]
+    restampBase(s, ex.id)
   })
   return <>
+    <LoadTypeRow ex={ex} cfg={cfg} />
     <Segmented className="seg-inline" value={kind} onChange={setKind}
-      options={[{ value: 'pairs', label: t('Per side') }, { value: 'single', label: t('Single stack') }, { value: 'none', label: t('Off') }]} />
+      options={[{ value: 'pairs', label: t('Per side') }, ...(perSide ? [] : [{ value: 'single', label: t('Single stack') }]), { value: 'none', label: t('Off') }]} />
     <div className="small dim" style={{ margin: '8px 0 12px' }}>
       {kind === 'pairs' ? t('Plates split over both sides of a bar.')
         : kind === 'single' ? t('One stack: a belt, a landmine, a plate-loaded machine, a sled.')
@@ -1118,7 +1125,7 @@ function BarWeightEditor({ ex, cfg, extra }) {
         {noBar ? t('Plates are counted from 0. Turn this off for the default ({0}).', fmtNum(def) + ' ' + st.unit)
           : bar ? (explicit ? t('Set to 0 to go back to the default ({0}).', fmtNum(def) + ' ' + st.unit) : mine ? t('Your bar for this type, set in Your bars.') : t('Default for this bar type.'))
             : t('The machine or sled itself, before any plate goes on. 0 if it is all plates.')}
-        {extra ? ' ' + extra : ''}
+        {perSide ? ' ' + t('You log what is on one side. Volume counts both sides and this weight once.') : extra ? ' ' + extra : ''}
       </div>
       {/* The profile-wide side of it: one bar weight per type, for every exercise without its own. */}
       {bar && <div className="list menu-list" style={{ marginBottom: 18 }}>
@@ -1126,6 +1133,33 @@ function BarWeightEditor({ ex, cfg, extra }) {
       </div>}
     </>}
   </>
+}
+
+// How the weight of anything but a dumbbell is counted (lib/load-type.js): one quiet row with what
+// was chosen, and the choices behind it. Nothing for an exercise with only one answer (assistance,
+// body weight). `cfg` as in the editor above.
+const loadTypeName = mode => (mode === 'total' ? t('The whole weight') : mode === 'per_side' ? t('Per side') : mode === 'per_hand' ? t('In each hand')
+  : mode === 'bodyweight_plus' ? t('On top of body weight') : t('Not set'))
+function LoadTypeRow({ ex, cfg }) {
+  const st = useStore(s => s.S)
+  // The exercise's own choice, not the stamp of the session the sheet was opened from.
+  const slot = { id: ex.id, ...(cfg?.bodyweight != null ? { bodyweight: cfg.bodyweight } : {}) }
+  const types = loadTypesFor(slot)
+  if (types.length < 2 || isBellEx(ex)) return null
+  const { mode } = loadTypeOf(st, slot)
+  const says = {
+    total: t('Bar or machine included. Counted as you type it.'),
+    per_side: t('The plates on one side. Volume counts both sides and the bar or machine once.'),
+    per_hand: t('What one hand holds. Volume counts both.'),
+    bodyweight_plus: t('A belt or a vest. Counted as you type it.'),
+  }
+  const pick = m => update(s => { setLoadType(s, slot, m) })
+  return <div className="list menu-list" style={{ marginBottom: 12 }}>
+    <Row icon="scale" title={t('How is the weight counted?')} subtitle={loadTypeName(mode)} accessory="chevron"
+      onClick={() => menuSheet({ title: t('How is the weight counted?'), subtitle: t('For what you log from now on. Past workouts stay as they are.'),
+        items: [...types.map(m => ({ label: loadTypeName(m), sub: says[m], on: m === mode, onClick: () => pick(m) })),
+          { label: t('Not set'), sub: t('Counted as you type it, the way it always was.'), on: mode === 'unknown', onClick: () => pick(null) }] })} />
+  </div>
 }
 
 // What a dumbbell or kettlebell weight means (issue #474, lib/dumbbells.js): as entered (the
@@ -1702,7 +1736,7 @@ function ExerciseHistory({ exId }) {
   ].filter(Boolean).join(' · ')
   return <>
     <h3 className={exerciseNameClass(ex)} style={{ marginBottom: 2 }}>{exerciseNameFor(ex)}</h3>
-    <div className="muted small" style={{ marginBottom: 10 }}>{t('Exercise history')} · {tn('{0} session', '{0} sessions', h.total)}</div>
+    <div className="muted small" style={{ marginBottom: 10 }}>{[t('Exercise history'), tn('{0} session', '{0} sessions', h.total), loadTypeWord(loadTypeOf(st, exId).mode)].filter(Boolean).join(' · ')}</div>
     {/* Only reps work with a load produces an estimate, so the toggle is absent for the rest. */}
     {places.length > 1 && <div className="chips" style={{ marginBottom: 8 }}>
       <button type="button" className={'chip nocap' + (!placeOn ? ' on' : '')} aria-pressed={!placeOn} onClick={() => setPlace('')}>{t('All gyms')}</button>

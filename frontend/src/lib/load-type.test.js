@@ -1,7 +1,7 @@
 // How a weight is counted (P1.2): the choice per exercise, what a session stamps, volume, records and
 // the suggestion comparing like with like, and nothing logged before it read any differently.
 import { describe, expect, it } from 'vitest'
-import { canHaveBase, entryLoadType, loadTypeFields, loadTypeOf, loadTypesFor, setLoadType, weightHeading } from './load-type.js'
+import { canHaveBase, entryLoadType, loadColumn, loadTypeFields, loadTypeOf, loadTypesFor, setLoadType, weightHeading } from './load-type.js'
 import { currentDbLoad, entryAs, historyAs, withMeaning } from './dumbbells.js'
 import { setLabel, workoutVolume, bestWeightFor } from './history.js'
 import { exerciseHistory } from './exercise-history.js'
@@ -70,6 +70,8 @@ describe('what an exercise says', () => {
     expect(loadTypeFields({ mode: 'per_side', base: 45 })).toEqual({ load_type: 'per_side', base_weight: 45 })
     expect(loadTypeFields({ mode: 'unknown', base: null })).toEqual({ load_type: 'unknown' })
     expect([weightHeading('Weight', 'unknown'), weightHeading('Weight', 'total'), weightHeading('Weight', 'per_side')]).toEqual(['Weight', 'Weight', 'Weight · per side'])
+    expect(['unknown', 'total', 'per_side', 'per_hand', 'bodyweight_plus', 'assisted'].map(m => loadColumn(m, 'kg'))).toEqual([null, null, 'Per side (kg)', 'Each (kg)', 'Added (kg)', 'Assistance (kg)'])
+    expect(loadColumn('total', 'kg', true)).toBe('Both (kg)')
   })
 })
 

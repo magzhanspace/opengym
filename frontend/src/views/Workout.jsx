@@ -74,7 +74,8 @@ import { MUSCLE_NAME } from '../lib/muscles.js'
 import FocusView from './FocusView.jsx'
 import { startOrPreview, startPlanned } from '../components/StartSheets.jsx'
 import { isPaused, canPause, pauseWorkout, resumeWorkout } from '../lib/workout-pause.js'
-import { entryDbLoad, bellsIn, ownedWeightsFor, stepOwned, withStampOf } from '../lib/dumbbells.js'
+import { entryLoadType, loadColumn } from '../lib/load-type.js'
+import { entryDbLoad, isBellEx, bellsIn, ownedWeightsFor, stepOwned, withStampOf } from '../lib/dumbbells.js'
 import { sessionGymView, gymsOf, activeGym, gymLabel, switchGym, reRoundOpenSets } from '../lib/gym-inventory.js'
 import { gymNoteFor } from '../lib/journal.js'
 import { exView, viewEntry, inEntryUnit, shownWeight } from '../lib/ex-unit.js'
@@ -451,9 +452,10 @@ function ExerciseBlock({ entryIdx, compact, listed, dense, editing, onToggle, on
   const stepLoad = (v, step, dir) => { const c = cleanNum(v, step); return owned ? stepOwned(owned, c, dir) : stepWeight(c, step, dir) }
   // The weight column says what a dumbbell weight means when the exercise has said (#474): one
   // bell or both together. A one-arm exercise holds one bell, so its plain heading is already true.
-  const bells = !bw && bellsIn(cfg) === 2 ? meaning : 'as'
-  const loadCol = { f: 'w', step: loadStep, dec: true, hd: bw ? t('Added ({0})', S.unit)
-    : bells === 'each' ? t('Each ({0})', S.unit) : bells === 'total' ? t('Both ({0})', S.unit) : t('Weight ({0})', S.unit) }
+  // The same for anything else that has said (lib/load-type.js): per side, help from the machine.
+  const oneBell = isBellEx(ex) && bellsIn(cfg) === 1
+  const known = oneBell ? null : loadColumn(entryLoadType(entry).mode, S.unit, isBellEx(ex))
+  const loadCol = { f: 'w', step: loadStep, dec: true, hd: bw ? t('Added ({0})', S.unit) : known || t('Weight ({0})', S.unit) }
   // The reps column is the total in every mode, unilateral included — the stepper walks in
   // twos there so the number you land on is one you can actually split evenly.
   const repCol = { f: 'r', step: repStep(cfg), dec: false, hd: t('Reps') }
