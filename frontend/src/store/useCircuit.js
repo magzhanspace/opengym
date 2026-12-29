@@ -65,7 +65,7 @@ function writeEvents(run, events) {
     for (const e of work) {
       const st = run.stations[e.m]
       if (!st) continue
-      logStation(A.entries, st, e.r, { reps: e.reps, w: e.w ?? st.w, sec: e.sec, at: e.to })
+      logStation(A.entries, st, e.r, { reps: e.reps, w: e.w ?? st.w, sec: e.sec, at: e.to, side: e.side })
     }
     // The station on now is the current exercise, so the watch and the Lock Screen show it.
     const now = runStep(run)
@@ -222,7 +222,7 @@ export const useCircuit = create((set, get) => ({
       if (!A || (run.wid != null && A.id !== run.wid)) return
       if (ask && partialReps > 0) {
         const st = run.stations[ask.m]
-        if (st) logStation(A.entries, st, run.partial.r, { reps: partialReps, w: stationNow(run, ask.m)?.w ?? st.w, sec: 0, at: run.endedAt })
+        if (st) logStation(A.entries, st, run.partial.r, { reps: partialReps, w: stationNow(run, ask.m)?.w ?? st.w, sec: 0, at: run.endedAt, side: run.partial.side })
       }
       trimUnlogged(A.entries, run.unit)
       // The run/walk ladder moves up after its finished sessions, in the routine it came from,

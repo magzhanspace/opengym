@@ -69,9 +69,12 @@ export function roundLabel(cfg, step, stations) {
   return t('Round {0} of {1}', Math.min(step.r + 1, cfg.rounds), cfg.rounds)
 }
 
+/** An exercise's name with the side a per-side station is on: "Side plank, Left". */
+export const sideName = (name, step) => (step?.side ? `${name}, ${t(step.side === 'L' ? 'Left' : 'Right')}` : name)
+
 /** What the voice and the lock screen say when a step begins. */
 export const cueWords = {
-  work: (name, step) => (step?.r === 0 || step?.m !== 0 ? t('Go! {0}', name) : t('Round {0}. Go! {1}', step.r + 1, name)),
-  rest: (name, step) => (step?.warm ? t('Warm-up walk. Easy does it.') : step?.round ? t('Round done. Breathe. {0} is next', name) : t('Rest. {0} is next', name)),
+  work: (n, step) => { const name = sideName(n, step); return step?.r === 0 || step?.m !== 0 || step?.side === 'R' ? t('Go! {0}', name) : t('Round {0}. Go! {1}', step.r + 1, name) },
+  rest: (name, step) => (step?.warm ? t('Warm-up walk. Easy does it.') : step?.switch ? t('Switch sides') : step?.round ? t('Round done. Breathe. {0} is next', name) : t('Rest. {0} is next', name)),
   end: () => t('Time! That’s the circuit.'),
 }
