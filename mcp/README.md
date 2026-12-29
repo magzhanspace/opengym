@@ -2,8 +2,8 @@
 
 A [Model Context Protocol](https://modelcontextprotocol.io) bridge that lets an external LLM
 application (Claude Desktop, Cursor, Cline, Continue, etc.) read your openGym profile —
-routines, workouts, body-weight log, estimated 1RMs, and muscle balance — directly from your
-self-hosted `./data` directory, and log a workout you describe to it.
+routines, workouts, body weight and measurements, estimated 1RMs, and muscle balance — directly from your
+self-hosted `./data` directory, and log or change what you tell it.
 
 It runs locally as a stdio process spawned by the LLM client and adds no new container (an
 optional container serves the same tools over HTTPS: [docs/MCP_REMOTE.md](../docs/MCP_REMOTE.md)). The
@@ -76,7 +76,8 @@ where to allow it, so the assistant can tell you instead of saying openGym canno
 | `get_week_plan` | What's planned when: the next seven days with their routines and how each was decided (coach week, a pinned or skipped session, an override, the weekday plan), the current coach week when one is running, and the weekday table. |
 | `list_workouts` | Recent sessions — newest first, with dates, sets done/planned, volume, duration, PRs. |
 | `get_workout` | Full set-by-set breakdown of one session, by `workout_id` or by date, with an `eid` per exercise and a `sid` per set: what a correction names them by. On a day with two sessions the date alone returns both ids to pick from rather than guessing at one. `form_videos` says how many sets were filmed; the videos themselves never leave the app. A set with a note of its own (set menu → Note) carries it as `sets[].note`. |
-| `get_bodyweight` | Weigh-ins, one value per day (the profile's "Daily weigh-in value": morning, average or last), each day's readings with their times, the latest weight, the goal line, and deltas vs goal. |
+| `get_bodyweight` | Weigh-ins, one value per day (the profile's "Daily weigh-in value": morning, average or last), each day's readings with their times, the latest weight, the goal line, and deltas vs goal. Times are on your clock; `revision` is what a correction can be held to. |
+| `get_measurements` | How did my waist change? Body measurements, body fat, blood pressure, pulse and your own fields: the latest of each with its change, and the check-ins day by day. |
 | `estimate_1rm` | All-time best 1RM for an exercise + the trend, or a PR table across all exercises. |
 | `muscle_balance` | Which muscles I've trained this week/month/all-time, ranked + which I've neglected. |
 | `get_programme` | My programmes (routines as a block of weeks with %1RM / RPE targets), and which week of the running one I'm in. |
@@ -97,6 +98,13 @@ where to allow it, so the assistant can tell you instead of saying openGym canno
 | `pin_session`, `skip_session` | *Writes.* A coach week's session on a date, or let go this week. |
 | `move_day_plan` | *Writes.* What is planned on one date, on another. |
 | `update_week_plan` | *Writes.* The days that repeat every week. |
+| `log_bodyweight` | *Writes.* "81.4 this morning". Said again for the same day it corrects that day's weigh-in; with another `time` it is one more. A scale's reading is never written over. |
+| `delete_bodyweight` | *Writes.* One weigh-in, or with `all` every one of a day. Only with `confirm: true`. |
+| `log_measurements` | *Writes.* "Waist 84, chest 102": one check-in per day. Only the fields named change, null clears one. |
+| `delete_measurements` | *Writes.* The whole check-in of a day. Only with `confirm: true`. |
+| `create_exercise` | *Writes.* An exercise of your own, for one the library does not have. A name that is taken comes back with candidates. |
+| `update_exercise` | *Writes.* Name, muscles, equipment, mode, description and links of an exercise of your own. The library's cannot be changed. |
+| `batch` | *Writes.* Up to 25 changes by the tools above as one: [Several changes at once](#several-changes-at-once). |
 | `list_changes` | What was changed, when and by whom (the app or an assistant), and what was deleted and can come back. |
 | `undo_last_change` | *Writes.* Takes back the assistant's last change, or the one named. Only with `confirm: true`. |
 
@@ -115,6 +123,21 @@ A save answers `{ saved: true, revision, change_id, summary, changed: [{ what, b
 Problems come all at once in `problems`, with candidates, and then nothing is saved. Everything
 saved is in the journal: `list_changes` shows it and `undo_last_change` takes it back, unless you
 changed the same thing yourself since.
+
+### Several changes at once
+
+`batch { operations: [{ tool, params }] }` makes up to 25 changes as one save: all of them or none, one
+revision, one entry in the journal, one undo, one of the hour's saves.
+
+- Each operation is a call of another writing tool with that tool's own params, made in the order given,
+  each on top of the one before. `dry_run`, `expected_revision`, `idempotency_key` and `verbose` go on
+  the batch.
+- A problem in one of them saves nothing, and `problems` says which `operation` it is, counted from 1.
+- A deletion in it still needs its own `confirm: true`, and the token needs the rights of every tool in it.
+- An id one operation makes is not known to the next. An exercise of your own can be named by its name:
+  `create_exercise`, then a routine with it, works in one batch.
+- Not in a batch: the tools that only read, the workout in progress, `restore_workout`,
+  `undo_last_change` and another batch.
 
 ### The workout in progress
 
@@ -273,9 +296,9 @@ missing routine, zero-workout history, no synced state, superset links, three 1R
 tools see consistent values regardless of when the suite runs. The pure lib functions have
 their own 92 tests in `frontend/src/lib/*.test.js`.
 
-What every write tool shares is `write-core.test.js`. `history.e2e`, `session.e2e` and `plan.e2e` run
-the tools through an official MCP client, the HTTP handler and the real `api/server.js` with scoped
-tokens; in `session.e2e` a phone applies what it is sent with the app's own code. They need `npm ci`
+What every write tool shares is `write-core.test.js`. `history.e2e`, `session.e2e`, `plan.e2e`,
+`body.e2e`, `batch.e2e` and `batch-body.e2e` run the tools through an official MCP client, the HTTP
+handler and the real `api/server.js` with scoped tokens; in `session.e2e` a phone applies what it is sent with the app's own code. They need `npm ci`
 in `api/` too.
 
 `log_workout` has two more files: `write-tools.test.js` against a stand-in api (conflicts,
@@ -294,8 +317,8 @@ a laptop and fails under `CI`). The workout it builds is tested in
   `state-<uid>.json` directly: the api is the one writer of that file, and its sync stamps are
   what keep a write from being undone by the next phone that merges.
   - **Done:** `log_workout` and corrections of the history, routines, the plan of a day and the
-    week, the workout in progress, the journal with undo.
-  - Next: `add_bodyweight`.
+    week, the workout in progress, the journal with undo, body weight and measurements, your own
+    exercises, several changes as one.
 - **Phase 3:** Streamable HTTP transport, opt-in 4th container in `docker-compose.yml`. Same
   tool implementations, second transport — the MCP SDK supports both behind one tool registration.
 
