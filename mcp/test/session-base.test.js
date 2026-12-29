@@ -1,7 +1,8 @@
 // What an operation on the workout in progress says it saw (`base`), which the phone holds against
-// what is there by then.
-import { test, expect } from 'vitest'
+// what is there by then (frontend/src/lib/session-ops.js, run here as the phone runs it).
+import { describe, test, expect } from 'vitest'
 import { withBase } from '../src/session-tools.js'
+import { applySessionBatch, sessionSnapshot } from '../../frontend/src/lib/session-ops.js'
 
 const S = { unit: 'kg', customEx: [], routines: [], workouts: [] }
 const session = () => ({
@@ -9,11 +10,14 @@ const session = () => ({
   entries: [{ eid: 'e1', id: '0025', target: { id: '0025' }, sets: [{ sid: 'a', w: 100, r: 5, done: true }, { sid: 'b', w: 100, r: 5 }, { sid: 'c', w: 90, r: 8 }] }],
 })
 
-test('a swap and a removal carry the sets still to do, not the done ones', () => {
+test('a swap and a removal carry every set of the exercise, with whether it is done', () => {
   for (const op of [{ op: 'exercise_replace', eid: 'e1', exercise: '0289' }, { op: 'exercise_remove', eid: 'e1' }]) {
     const { base } = withBase(session(), [op], S)[0]
     expect(base).toMatchObject({ exercise: '0025', done: 1 })
-    expect(base.sets).toEqual([expect.objectContaining({ sid: 'b', weight: 100, reps: 5, done: false }), expect.objectContaining({ sid: 'c', weight: 90, reps: 8, done: false })])
+    expect(base.sets).toEqual([
+      expect.objectContaining({ sid: 'a', weight: 100, reps: 5, done: true, rir: null, rpe: null }),
+      expect.objectContaining({ sid: 'b', weight: 100, reps: 5, done: false }), expect.objectContaining({ sid: 'c', weight: 90, reps: 8, done: false }),
+    ])
   }
 })
 
@@ -21,6 +25,53 @@ test('an operation after another one of the call is about what that one leaves; 
   const s = session()
   const ops = withBase(s, [{ op: 'set_update', eid: 'e1', sid: 'c', weight: 80 }, { op: 'exercise_remove', eid: 'e1' }], S)
   expect(ops[0].base).toMatchObject({ weight: 90 })
-  expect(ops[1].base.sets[1]).toMatchObject({ sid: 'c', weight: 80 })
+  expect(ops[1].base.sets[2]).toMatchObject({ sid: 'c', weight: 80 })
   expect(s).toEqual(session())
+})
+
+describe('the phone, given what this side saw', () => {
+  const side = (w, r, done = false) => ({ w, r, done })
+  const reps = { mode: 'reps', sets: 2, reps: 8, weight: 20 }
+  // Each kind of set, and what a person does to it at the bar meanwhile.
+  const KINDS = {
+    'a set per side': [reps, [{ sid: 'x', sides: { L: side(20, 8), R: side(20, 8) } }], s => { s.sides.R.w = 22 }],
+    'a set per side, one side ticked meanwhile': [reps, [{ sid: 'x', sides: { L: side(20, 8), R: side(20, 8) } }], s => { s.sides.L.done = true }],
+    'a warm-up': [reps, [{ sid: 'x', w: 10, r: 10, phase: 'warmup' }, { sid: 'y', w: 20, r: 8 }], s => { s.w = 12 }],
+    'a set that is done, next to one that is not': [reps, [{ sid: 'x', w: 20, r: 8 }, { sid: 'y', w: 20, r: 8, done: true }], s => { s.r = 7 }],
+    'a set without an effort': [reps, [{ sid: 'x', w: 20, r: 8 }], s => { s.rir = 2 }],
+    'a set with an effort': [reps, [{ sid: 'x', w: 20, r: 8, rir: 1 }], s => { s.rir = 3 }],
+    'a side without an effort': [reps, [{ sid: 'x', sides: { L: side(20, 8), R: side(20, 8) } }], s => { s.sides.L.rpe = 9 }],
+    'a hold': [{ mode: 'time', sets: 1, sec: 30 }, [{ sid: 'x', sec: 30, w: 0 }], s => { s.sec = 45 }],
+    'cardio without a grade': [{ mode: 'cardio', sets: 1, min: 10, speed: 8 }, [{ sid: 'x', min: 10, speed: 8 }], s => { s.incline = 3 }],
+  }
+  const phone = (target, sets) => ({ ...S, active: { id: 's1', d: '2026-12-29', start: 1000, cur: 0, entries: [{ eid: 'e1', id: '0294', target, sets: structuredClone(sets) }, { eid: 'e2', id: '0025', target: reps, sets: [{ sid: 'z', w: 60, r: 5 }] }] } })
+  for (const [name, [target, sets, touch]] of Object.entries(KINDS)) {
+    for (const op of [{ op: 'exercise_replace', eid: 'e1', exercise: '0289' }, { op: 'exercise_remove', eid: 'e1', allow_done: true }]) {
+      test(`${name}: ${op.op} goes through, and stops once the user touched the set`, () => {
+        const P = phone(target, sets), ops = withBase(sessionSnapshot(P), [op], S)
+        expect(applySessionBatch(structuredClone(P), { id: 'b1', ops, sessionId: 's1' }).status).toBe('applied')
+        touch(P.active.entries[0].sets[0])
+        const was = structuredClone(P.active.entries)
+        const r = applySessionBatch(P, { id: 'b2', ops, sessionId: 's1' })
+        expect(r.parts[0]).toMatchObject({ status: 'skipped', reason: 'kept_user_value' })
+        expect(P.active.entries).toEqual(was)
+      })
+    }
+  }
+  test('a set with one side done stays with its exercise when that is swapped, and so does what the user puts in the other side', () => {
+    const P = phone(reps, [{ sid: 'x', sides: { L: side(20, 8, true), R: side(20, 8) } }])
+    const ops = withBase(sessionSnapshot(P), [{ op: 'exercise_replace', eid: 'e1', exercise: '0289' }], S)
+    P.active.entries[0].sets[0].sides.R.r = 6
+    expect(applySessionBatch(P, { id: 'b', ops, sessionId: 's1' }).status).toBe('applied')
+    expect(P.active.entries.map(e => e.id)).toEqual(['0294', '0289', '0025'])
+    expect(P.active.entries[0].sets).toMatchObject([{ sid: 'x', sides: { L: { r: 8, done: true }, R: { r: 6 } } }])
+  })
+  test('a side that was done already is changed with allow_done, and is no change of the user\'s', () => {
+    const P = phone(reps, [{ sid: 'x', sides: { L: side(20, 8, true), R: side(20, 8) } }])
+    const run = op => applySessionBatch(structuredClone(P), { id: 'b', ops: withBase(sessionSnapshot(P), [{ op: 'set_update', eid: 'e1', sid: 'x', ...op }], S), sessionId: 's1' }).parts[0]
+    expect(run({ side: 'L', weight: 22, allow_done: true }).status).toBe('applied')
+    expect(run({ side: 'L', weight: 22 }).reason).toBe('set_done')
+    expect(run({ side: 'R', weight: 22 }).status).toBe('applied')
+    expect(run({ weight: 22, allow_done: true }).status).toBe('applied')
+  })
 })
