@@ -82,7 +82,7 @@ import { sanitizeAccent } from './accent.js'
 import { readDayNote as readNote } from './day-notes.js'
 import { mergeAdvent } from './advent-merge.js'
 import { mergeChallenges } from './challenges.js'
-import { goneKeys, noteGone, mergeDay, dailyModeOf, settleAll } from './weigh-ins.js'
+import { goneKeys, noteGone, noteGoneBefore, keepMarks, dropRemoved, reviveReadings, readingsOf, mergeDay, dailyModeOf, settleAll } from './weigh-ins.js'
 import { applyExerciseMerges } from './exercise-merge.js'
 
 const clone = o => JSON.parse(JSON.stringify(o))
@@ -179,7 +179,7 @@ const byDayStart = (a, b) => (a.d === b.d ? (a.start || 0) - (b.start || 0) : a.
  * as edited last, and leaves out the ones either copy removed; `mode` (S.bwDaily) picks the day's
  * value from them.
  */
-export function mergeBodyweight(a = [], b = [], mode = 'first') {
+export function mergeBodyweight(a = [], b = [], mode = 'first', lost = {}) {
   const byDay = new Map()
   for (const e of [...list(a), ...list(b)]) {
     if (!e || e.d == null) continue
@@ -189,7 +189,8 @@ export function mergeBodyweight(a = [], b = [], mode = 'first') {
     if (!cur) byDay.set(e.d, e)
     else {
       const m = mergeDay(cur, e, mode)
-      if (m) byDay.set(e.d, m); else byDay.delete(e.d)
+      if (m) byDay.set(e.d, m)
+      else { byDay.delete(e.d); keepMarks(lost, cur); keepMarks(lost, e) }   // each had taken out what the other still had
     }
   }
   return [...byDay.values()].sort((x, y) => (x.d < y.d ? -1 : 1))
@@ -671,6 +672,7 @@ export function stampDeletions(prev, next, now = Date.now()) {
     for (const k of have) {
       if (had.has(k)) continue
       if (k in m ? m[k] > 0 : f === 'favEx') { m[k] = -now; changed = true }
+      if (days) noteGoneBefore(days.get(k), m)
     }
     if (changed) { del[f] = capStamps(m); touched = true }
   }
@@ -714,6 +716,8 @@ function applyDeletions(S, deleted) {
       const at = Number(m[String(key(x))]) || 0
       const drop = at > 0 && at >= time(x)
       if (drop && f === 'workouts') gone.push(x)
+      // Its readings went with it, those the removing device never saw too.
+      if (drop && f === 'bodyweight') keepMarks(m, x, Object.fromEntries(readingsOf(x).map(r => [r.id, at])))
       return !drop
     })
   }
@@ -945,7 +949,8 @@ export function mergeStates(a0, b0, { prefer } = {}) {
       })
     }
   }
-  out.bodyweight = mergeBodyweight(n.bodyweight, o.bodyweight, dailyModeOf(out)).map(clone)
+  const marks = {}
+  out.bodyweight = mergeBodyweight(n.bodyweight, o.bodyweight, dailyModeOf(out), marks).map(clone)
   // A day's body measurements are one check-in, kept and merged the way a weigh-in is.
   if (list(n.measurements).length || list(o.measurements).length) out.measurements = mergeBodyweight(n.measurements, o.measurements).map(clone)
   if (list(n.favEx).length || list(o.favEx).length) out.favEx = [...new Set([...list(n.favEx), ...list(o.favEx)])]
@@ -955,7 +960,8 @@ export function mergeStates(a0, b0, { prefer } = {}) {
   // With `prefer` only the preferred side's removals count: a guest's are about the guest's own
   // entries, and keyed by day (weigh-ins) or exercise (favourites) they also named the account's
   // weigh-in of that day and its favourite, which the guest never had.
-  const deleted = prefer ? mergeDeletions(prefer === 'a' ? a.deleted : b.deleted, null) : mergeDeletions(a.deleted, b.deleted)
+  const removed = prefer ? mergeDeletions(prefer === 'a' ? a.deleted : b.deleted, null) : mergeDeletions(a.deleted, b.deleted)
+  const deleted = Object.keys(marks).length ? mergeDeletions(removed, { bodyweight: marks }) : removed
   for (const w of applyDeletions(out, deleted)) {
     const k = String(workoutKey(w))
     const by = [n, o].filter(S => Number(S.deleted?.workouts?.[k]) > 0)
@@ -1008,6 +1014,7 @@ export function mergeStates(a0, b0, { prefer } = {}) {
   // The monthly challenges (lib/challenges.js): a badge earned on either device stays earned.
   const challenges = mergeChallenges(n.challenges, o.challenges)
   if (challenges) out.challenges = challenges
+  out.bodyweight = dropRemoved(out.bodyweight, deleted?.bodyweight, dailyModeOf(out))
   if (deleted) out.deleted = deleted; else delete out.deleted
   out._ts = Math.max(a._ts || 0, b._ts || 0)
   if (resetAt) out.resetAt = resetAt
@@ -1062,6 +1069,8 @@ export function stampRestore(next, others = [], now = Date.now()) {
   let del = mergeDeletions(next.deleted, null)
   for (const o of others) del = mergeDeletions(del, o?.deleted)
   del = del || {}
+  // One by one as well: a reading removed since the backup was made (weigh-ins.js) is entered again.
+  for (const day of list(next.bodyweight)) reviveReadings(day, del.bodyweight, others.flatMap(o => list(o?.bodyweight)).filter(e => e?.d === day?.d), now)
   for (const [f, key] of Object.entries(DEL_LISTS)) {
     const m = del[f]
     if (!isMap(m)) continue
@@ -1195,7 +1204,9 @@ export function stampChange(prev, next, wall = Date.now()) {
     for (const e of list(next[f])) {
       if (!e || typeof e !== 'object' || e.d == null || e.t == null) continue
       const old = before.get(e.d)
-      if (old && old.t === e.t) continue
+      // One read in again after its removal comes with the time it had; it was put here now.
+      const ids = f === 'bodyweight' && Array.isArray(e.ins) ? new Set(readingsOf(old).map(r => r.id)) : null
+      if (old && old.t === e.t && !(ids && e.ins.some(r => r?.id != null && !ids.has(String(r.id))))) continue
       const was = Number(e.t) || 0
       e.t = Math.max(was, now)
       // A day with several weigh-ins (lib/weigh-ins.js): the readings and removals this change

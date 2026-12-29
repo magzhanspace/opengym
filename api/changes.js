@@ -487,11 +487,13 @@ function dayBack(v, x, at, zone) {
   const skip = new Set(['t']);
   v.ins = v.ins.map(r => { const y = now.get(String(r?.id)); return y && equal(y, r, skip) ? clone(y) : { ...r, t: at }; });
   const back = new Set(v.ins.map(r => String(r?.id)));
-  const gone = { ...(isMap(v.gone) ? v.gone : {}), ...(isMap(x?.gone) ? x.gone : {}) };
+  const gone = { ...(isMap(v.gone) ? v.gone : {}) };
+  for (const [id, t] of Object.entries(isMap(x?.gone) ? x.gone : {})) gone[id] = Math.max(Number(gone[id]) || 0, Number(t) || 0);
   for (const id of now.keys()) gone[id] = at;
   for (const id of back) delete gone[id];
   if (Object.keys(gone).length) v.gone = gone; else delete v.gone;
-  v.t = at;
+  // The time its readings and marks explain, as every device takes any other for an older app's edit.
+  v.t = Math.max(...v.ins.map(stamp), ...Object.values(gone).map(Number), stamp(x));
 }
 
 // What the working weights (exWeights) need of the app's own rules: which load of an exercise is the

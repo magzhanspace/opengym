@@ -2,6 +2,7 @@
 // one save, one undo, and the document the same calls leave when they are made one by one.
 import { describe, test, expect, beforeAll, afterAll } from 'vitest'
 import { startServer, HAVE_API, ALL } from './real-server.mjs'
+import { mergeStates } from '../../frontend/src/lib/sync-merge.js'
 
 const TZ = 'Asia/Almaty', D = '2026-10-13', E = '2026-10-14', F = '2026-10-15'
 const DOC = () => ({
@@ -124,5 +125,20 @@ describe.skipIf(!HAVE_API)('a batch with body weight, measurements and own exerc
     expect(error).toMatchObject({ code: 'ESCOPE', needs: [{ category: 'delete', level: 'apply' }, { category: 'measurements', level: 'apply' }] })
     expect(stored('u_some')).toEqual(some0)
     expect((await some('batch', { operations: OPS.slice(0, 2) })).saved).toBe(true)
+  })
+
+  test('a day taken out and written again, batch after batch: a phone that was away brings none of it back', async () => {
+    await ai('delete_bodyweight', { date: D, all: true, confirm: true })
+    for (const [time, weight] of [['06:00', 80], ['20:00', 82]]) expect(await ai('log_bodyweight', { date: D, time, weight })).toMatchObject({ saved: true })
+    const away = [structuredClone(stored())]
+    expect(away[0].bodyweight.find(b => b.d === D).ins.map(r => r.w)).toEqual([80, 82])
+    for (const weight of [77, 78, 79]) {
+      expect(await ai('batch', { operations: [{ tool: 'delete_bodyweight', params: { date: D, all: true, confirm: true } }, { tool: 'log_bodyweight', params: { date: D, time: '09:00', weight } }] })).toMatchObject({ saved: true })
+      away.push(structuredClone(stored()))
+    }
+    const now = stored()
+    for (const copy of away) for (const both of [mergeStates(structuredClone(copy), structuredClone(now)), mergeStates(structuredClone(now), structuredClone(copy))]) {
+      expect(both.bodyweight.find(b => b.d === D).ins.map(r => r.w)).toEqual([79])
+    }
   })
 })

@@ -12,7 +12,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { boundPort } from './helpers.mjs';
-import { stampPut } from '../sync-stamps.js';
+import { stampPut, GONE_MAX } from '../sync-stamps.js';
 
 const clone = v => JSON.parse(JSON.stringify(v));
 const NOW = 1_800_000_000_000;
@@ -431,4 +431,32 @@ test('an unstamped push keeps the Coach lines another device added, and an Undo 
   assert.deepEqual(next.coach.chat.map(m => m.id), ['c1', 'c2', 'a1']);
   assert.deepEqual(next.coach.log.map(e => e.id), ['l1', 'r1']);
   assert.deepEqual(next.coach.snapshots.map(x => x.proposalId), ['p1']);   // p2 was undone
+});
+
+test('the marks of the weigh-ins taken out of a day add up, whoever writes it, also over a day that was away', () => {
+  const D = '2026-10-01', r = (id, t = NOW - 9000) => ({ id, at: '08:00', w: 80, t });
+  for (const stamped of [false, true]) {
+    let cur = { ...stored(), bodyweight: [{ d: D, w: 80, t: NOW - 9000, ins: [r('a'), r('b')] }] };
+    const put = (days, n) => {
+      const next = { ...clone(cur), bodyweight: days };
+      if (stamped && !days.length) next.deleted.bodyweight = { ...next.deleted.bodyweight, [D]: NOW + n };
+      stampPut(cur, next, { overRead: true, stamped, now: NOW + n });
+      cur = next;
+      return next.bodyweight[0];
+    };
+    assert.deepEqual(Object.keys(put([{ d: D, w: 80, t: NOW, ins: [r('c', NOW)] }], 0).gone).sort(), ['a', 'b']);
+    assert.deepEqual(Object.keys(put([{ d: D, w: 80, t: NOW + 1, ins: [r('e', NOW + 1)] }], 1).gone).sort(), ['a', 'b', 'c']);
+    put([], 2);
+    assert.deepEqual(Object.keys(put([{ d: D, w: 80, t: NOW + 3, ins: [r('f', NOW + 3)] }], 3).gone).sort(), ['a', 'b', 'c', 'e']);
+  }
+});
+
+test('a day keeps the newest marks only, so it does not grow for ever', () => {
+  const D = '2026-10-01', gone = Object.fromEntries(Array.from({ length: GONE_MAX }, (_, i) => ['g' + i, NOW - 5000 + i]));
+  const cur = { ...stored(), bodyweight: [{ d: D, w: 80, t: NOW - 100, ins: [{ id: 'a', at: '08:00', w: 80, t: NOW - 100 }], gone }] };
+  const next = { ...clone(cur), bodyweight: [{ d: D, w: 81, t: NOW, ins: [{ id: 'b', at: '08:00', w: 81, t: NOW }] }] };
+  stampPut(cur, next, { overRead: true, now: NOW });
+  const left = next.bodyweight[0].gone;
+  assert.equal(Object.keys(left).length, GONE_MAX);
+  assert.ok(left.a && !left.g0 && left.g1);
 });

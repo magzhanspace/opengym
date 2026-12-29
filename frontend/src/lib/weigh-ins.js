@@ -17,7 +17,9 @@
 //     after its removal comes back, as everywhere else in the sync (lib/sync-merge.js).
 //     A day that goes as a whole has nowhere to keep them, so its readings are noted among the
 //     removed days, S.deleted.bodyweight['2026-10-28|r8a1d'] (stampDeletions), and go into `gone` when
-//     the day is written again: a copy that still has the old readings would bring them back.
+//     the day is written again (noteGoneBefore): a copy that still has the old readings would bring
+//     them back. A day rewritten in one change keeps the marks it had and gets its new ones (noteGone).
+//     A merge goes by both (mergeDay, dropRemoved). At most GONE_MAX of a day, the newest.
 //   - `w` is a mirror: the day's one value as the profile's "Daily value" setting
 //     (S.bwDaily: 'first', the default, since a morning weight is the one worth comparing,
 //     'avg' or 'last') picks it from the readings. Every chart, the trend, the goal line, the
@@ -162,7 +164,7 @@ export function settleDay(e, mode = 'first', { absorb = true } = {}) {
   if (!e.ins.length) return null
   if (isMap(e.gone)) {
     for (const k of Object.keys(e.gone)) if (!(num(e.gone[k]) > 0)) delete e.gone[k]
-    if (!Object.keys(e.gone).length) delete e.gone
+    if (!Object.keys(capGone(e.gone)).length) delete e.gone
   }
   e.w = dailyValue(e.ins, mode)
   e.t = Math.max(stampOf(e), e.ins.some(r => r.t == null) ? num(e.t) : 0)
@@ -192,27 +194,90 @@ function toReadings(e, mode) {
   return e
 }
 
+// The marks a day keeps, at most. Each is a reading taken out of that one day, so nobody gets here by
+// hand; an assistant rewriting a day in a loop could, and the document would grow for good. Past it the
+// oldest go, as with the other removals (sync-merge.js DELETED_MAX): the worst of it is that a phone
+// away since before the last GONE_MAX removals of a day brings an old reading back, which one tap
+// takes out again. A mark never costs a reading that was not removed.
+export const GONE_MAX = 500
+function capGone(gone) {
+  const ks = Object.keys(gone)
+  if (ks.length > GONE_MAX) for (const k of ks.sort((x, y) => num(gone[x]) - num(gone[y]) || (x < y ? -1 : 1)).slice(0, ks.length - GONE_MAX)) delete gone[k]
+  return gone
+}
+
 /** The keys S.deleted.bodyweight notes a removed day's readings under, beside the day's own. */
 export const goneKeys = day => [...new Set([...readingsOf(day).map(r => r.id), ...Object.keys(isMap(day?.gone) ? day.gone : {})])].map(id => `${day.d}|${id}`)
 
+// `marks` { id: at } added to those of `day`, the later of each; not for a reading the day has.
+function addGone(day, marks) {
+  const have = new Set(readingsOf(day).map(r => r.id)), gone = { ...(isMap(day.gone) ? day.gone : {}) }
+  const add = Object.entries(marks).filter(([id, at]) => !have.has(id) && num(at) > num(gone[id]))
+  if (!add.length) return
+  day.gone = capGone(Object.assign(gone, Object.fromEntries(add)))
+  // A day of one weigh-in from before reads its time of day from `t`, so that stays.
+  if (Array.isArray(day.ins)) day.t = Math.max(num(day.t), ...add.map(([, at]) => num(at)))
+}
+
 /**
- * What `now`, the same day after a change, no longer holds of `was` and says nothing of (the day was
- * taken out and written again at once), noted as removed at `at`. Mutates `now`.
+ * What `now`, the same day after a change, no longer holds of `was` (the day was taken out and written
+ * again at once), noted as removed at `at`, beside all that was removed from it before. Mutates `now`.
  */
 export function noteGone(was, now, at) {
-  if (!isMap(was) || !Array.isArray(now?.ins)) return
-  const have = new Set(readingsOf(now).map(r => r.id))
-  const lost = readingsOf(was).filter(r => !have.has(r.id) && !(num(now.gone?.[r.id]) >= Math.max(1, num(r.t))))
-  if (!lost.length) return
+  if (!isMap(was) || !isMap(now)) return
+  addGone(now, isMap(was.gone) ? was.gone : {})
+  // A day without readings may come from an app that knows of none: it did not take them out.
+  if (!Array.isArray(now.ins)) return
   const t = Math.max(num(at), num(was.t) + 1)
-  now.gone = { ...(isMap(now.gone) ? now.gone : {}), ...Object.fromEntries(lost.map(r => [r.id, t])) }
-  now.t = Math.max(num(now.t), t)
+  addGone(now, Object.fromEntries(readingsOf(was).filter(r => !(num(now.gone?.[r.id]) >= Math.max(1, num(r.t)))).map(r => [r.id, t])))
 }
-// The readings day `d` had before it was removed, as its `gone`; without the one written now.
-function goneBefore(S, d, id) {
-  const m = isMap(S.deleted?.bodyweight) ? S.deleted.bodyweight : {}, own = `${d}|`
-  const gone = Object.fromEntries(Object.keys(m).filter(k => k.startsWith(own) && k !== own + id && num(m[k]) > 0).map(k => [k.slice(own.length), m[k]]))
-  return Object.keys(gone).length ? { gone } : {}
+
+/** A day that was away and is written again takes the marks its removal left in `del`
+ *  (S.deleted.bodyweight). Mutates `day`. */
+export function noteGoneBefore(day, del) {
+  const own = `${day?.d}|`
+  if (isMap(day) && isMap(del)) addGone(day, Object.fromEntries(Object.entries(del).filter(([k]) => k.startsWith(own)).map(([k, at]) => [k.slice(own.length), at])))
+}
+
+/** Every mark on `day`, and those `also` given ({ id: at }), into `del` (S.deleted.bodyweight), the
+ *  later of each: for a day that a merge takes away. Mutates `del`. */
+export function keepMarks(del, day, also = {}) {
+  for (const marks of [day?.gone, also]) if (isMap(marks)) for (const [id, at] of Object.entries(marks)) {
+    const k = `${day.d}|${id}`
+    if (num(at) > num(del[k])) del[k] = num(at)
+  }
+}
+
+/**
+ * The days without the readings `del` (S.deleted.bodyweight) says were removed after their last edit:
+ * a day removed on one device and corrected on another stays, with what was corrected. Mutates both.
+ */
+export function dropRemoved(days, del, mode = 'first') {
+  if (!isMap(del) || !Object.keys(del).some(k => k.includes('|'))) return days
+  return list(days).filter(e => {
+    if (!isMap(e)) return true
+    absorbLegacyEdit(e, mode)
+    const dead = readingsOf(e).filter(r => num(del[`${e.d}|${r.id}`]) >= Math.max(1, num(r.t)))
+    if (!dead.length) return true
+    toReadings(e, mode)
+    e.gone = { ...(isMap(e.gone) ? e.gone : {}), ...Object.fromEntries(dead.map(r => [r.id, num(del[`${e.d}|${r.id}`])])) }
+    if (settleDay(e, mode, OWN)) return true
+    keepMarks(del, e)
+    return false
+  })
+}
+
+/** The readings of a restored day that were removed since (`del`, or the `gone` of the same day in
+ *  `others`) are entered again at `now`, or the next merge would take them out. Mutates `day`. */
+export function reviveReadings(day, del, others, now) {
+  if (!isMap(day)) return
+  const at = id => Math.max(num(del?.[`${day.d}|${id}`]), ...others.map(e => num(e?.gone?.[id])))
+  const back = new Set(readingsOf(day).filter(r => at(r.id) >= Math.max(1, num(r.t))).map(r => r.id))
+  if (!back.size) return
+  if (!Array.isArray(day.ins)) { day.ins = readingsOf(day); delete day.src }
+  for (const r of day.ins) if (back.has(String(r?.id))) r.t = now
+  if (isMap(day.gone)) for (const id of back) delete day.gone[id]
+  day.t = Math.max(num(day.t), now)
 }
 
 const OWN = { absorb: false }
@@ -235,12 +300,13 @@ export function addWeighIn(S, { d, at = null, w, t = Date.now(), id = null, src 
   let day = S.bodyweight.find(b => b && b.d === d)
   let kept = r.id
   if (!day) {
-    day = { d, w: n, t: r.t, ins: [r], ...goneBefore(S, d, r.id) }
+    day = { d, w: n, t: r.t, ins: [r] }
     S.bodyweight.push(day)
   } else {
     toReadings(day, mode)
+    if (num(day.gone?.[r.id]) >= r.t) r.t = num(day.gone[r.id]) + 1   // back again: later than its removal
     const same = day.ins.find(x => x && (String(x.id) === r.id || (!src && !x.src && tm && cleanTime(x.at) === tm)))
-    if (same) { kept = String(same.id); Object.assign(same, r, { id: same.id }); if (!src) { delete same.src; delete same.sid } }
+    if (same) { kept = String(same.id); Object.assign(same, r, { id: same.id, t: Math.max(r.t, num(same.t) + 1) }); if (!src) { delete same.src; delete same.sid } }
     else day.ins.push(r)
     if (isMap(day.gone)) delete day.gone[r.id]
     day.t = Math.max(num(day.t), r.t)
@@ -333,7 +399,11 @@ export function editWeighIn(S, d, id, { d: to = d, at, w } = {}, now = Date.now(
  */
 export function mergeDay(a, b, mode = 'first') {
   if (!Array.isArray(a?.ins) && !Array.isArray(b?.ins)) {
-    return !!a.src !== !!b.src ? (a.src ? b : a) : num(b.t) > num(a.t) ? b : a
+    const one = !!a.src !== !!b.src ? (a.src ? b : a) : num(b.t) > num(a.t) ? b : a, other = one === a ? b : a
+    if (!isMap(other.gone)) return one
+    const out = JSON.parse(JSON.stringify(one))
+    addGone(out, other.gone)
+    return out
   }
   const A = absorbLegacyEdit(JSON.parse(JSON.stringify(a)), mode)
   const B = absorbLegacyEdit(JSON.parse(JSON.stringify(b)), mode)
@@ -348,7 +418,9 @@ export function mergeDay(a, b, mode = 'first') {
   const out = { ...base, ins: [...by.values()], t: Math.max(num(A.t), num(B.t)) }
   delete out.gone
   if (Object.keys(gone).length) out.gone = gone
-  return settleDay(out, mode)
+  // An older app's edit is in already, from its own copy: among the readings of both, those removed since
+  // too, the day's value would look like one, and the correction would bring such a reading back.
+  return settleDay(out, mode, OWN)
 }
 
 /** The date and time to show for a reading: "07:12", or '' without a time. */

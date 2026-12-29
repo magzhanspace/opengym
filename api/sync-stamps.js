@@ -34,6 +34,8 @@
 //   2b. for a writer that does not stamp: the Coach's chat, log and Undo snapshots are joined with
 //      the stored ones (mergeCoach), since its whole `coach` is a copy from before the other
 //      device's messages (#779);
+//   2c. for every writer over the revision it read: the single weigh-ins it took out are noted, and
+//      those noted before stay so (noteWeighIns);
 //   3. for every writer: an entry the document holds while a removal on record says it was
 //      deleted after its last edit is kept, and marked as added back. An updated app never sends
 //      such a document, so this is an older app's merge (or its Coach undo, or a backup it
@@ -248,19 +250,50 @@ function notePrior(cur, next) {
   for (const key of ks.slice(0, Math.max(0, ks.length - PRIOR_MAX))) delete pr[key];
   if (Object.keys(pr).length) next._prior = pr; else delete next._prior;
 }
-// The weigh-ins a change took out, so that a merge with a copy that still has them does not bring them
-// back: of a removed day beside it in the record of removals (goneKeys), of one written again in the
-// same change on the day itself (noteGone). Hand copies of frontend lib/weigh-ins.js.
-const idsOf = day => (Array.isArray(day?.ins) ? list(day.ins).filter(r => r?.id != null).map(r => String(r.id)) : ['0']);
-const goneKeys = day => [...new Set([...idsOf(day), ...Object.keys(isMap(day.gone) ? day.gone : {})])].map(id => `${day.d}|${id}`);
-function noteGone(was, now, at) {
-  if (!isMap(was) || !Array.isArray(now?.ins)) return;
-  const have = new Set(idsOf(now)), t = (day, id) => Number(Array.isArray(day.ins) ? day.ins.find(r => String(r?.id) === id)?.t : day.t) || 0;
-  const lost = idsOf(was).filter(id => !have.has(id) && !((Number(now.gone?.[id]) || 0) >= Math.max(1, t(was, id))));
-  if (!lost.length) return;
-  const when = Math.max(at, (Number(was.t) || 0) + 1);
-  now.gone = { ...(isMap(now.gone) ? now.gone : {}), ...Object.fromEntries(lost.map(id => [id, when])) };
-  now.t = Math.max(Number(now.t) || 0, when);
+// Step 2c: the weigh-ins a change took out, so that a merge with a copy that still has them does not
+// bring them back: of a day that is there, on the day itself (`gone`, beside all that was removed from
+// it before); of a day that is not, in the record of removals ('<day>|<id>'), from where a day written
+// again takes them. For every writer: a token never reads that record, and an app from before it leaves
+// neither. Hand copies of frontend lib/weigh-ins.js (GONE_MAX, addGone, noteGone, noteGoneBefore).
+export const GONE_MAX = 500;
+const num = v => Number(v) || 0;
+const readings = day => (Array.isArray(day?.ins) ? day.ins.filter(r => r?.id != null).map(r => [String(r.id), num(r.t)]) : [['0', num(day?.t)]]);
+function addGone(day, marks) {
+  const have = new Set(readings(day).map(([id]) => id)), gone = { ...(isMap(day.gone) ? day.gone : {}) };
+  const add = Object.entries(marks).filter(([id, at]) => !have.has(id) && num(at) > num(gone[id]));
+  if (!add.length) return;
+  Object.assign(gone, Object.fromEntries(add));
+  const ks = Object.keys(gone);
+  if (ks.length > GONE_MAX) for (const k of ks.sort((x, y) => num(gone[x]) - num(gone[y]) || (x < y ? -1 : 1)).slice(0, ks.length - GONE_MAX)) delete gone[k];
+  day.gone = gone;
+  if (Array.isArray(day.ins)) day.t = Math.max(num(day.t), ...add.map(([, at]) => num(at)));
+}
+function noteWeighIns(cur, next, now) {
+  const days = new Map(list(next.bodyweight).filter(isMap).map(e => [e.d, e]));
+  const m = { ...(isMap(next.deleted?.bodyweight) ? next.deleted.bodyweight : {}) }, had = new Set();
+  let noted = false;
+  const mark = (id, at) => { if (at > num(m[id])) { m[id] = at; noted = true; } };
+  for (const was of list(cur.bodyweight)) {
+    if (!isMap(was) || was.d == null) continue;
+    had.add(was.d);
+    const y = days.get(was.d), before = isMap(was.gone) ? was.gone : {};
+    if (y) {
+      addGone(y, before);
+      // A day without readings may come from an app that knows of none: it did not take them out.
+      if (!Array.isArray(y.ins)) continue;
+      const at = Math.max(now, num(was.t) + 1);
+      addGone(y, Object.fromEntries(readings(was).filter(([id, t]) => !(num(y.gone?.[id]) >= Math.max(1, t))).map(([id]) => [id, at])));
+      continue;
+    }
+    for (const [id, at] of Object.entries(before)) mark(`${was.d}|${id}`, num(at));
+    // Removed, or gone in a merge where every reading of it had been taken out already.
+    const at = num(m[was.d]);
+    if (at > 0 && at >= num(was.t)) for (const [id, t] of readings(was)) if (!(num(m[`${was.d}|${id}`]) >= Math.max(1, t))) mark(`${was.d}|${id}`, at);
+  }
+  const back = [...days].filter(([d]) => !had.has(d));
+  const marks = back.length ? Object.entries(m).filter(([k]) => k.includes('|')) : [];
+  for (const [d, y] of back) addGone(y, Object.fromEntries(marks.filter(([k]) => k.startsWith(`${d}|`)).map(([k, at]) => [k.slice(String(d).length + 1), at])));
+  if (noted) next.deleted = { ...(isMap(next.deleted) ? next.deleted : {}), bodyweight: capStamps(m) };
 }
 // Step 2: what a writer that does not stamp changed against the copy it read, stamped at `now`.
 function stampUnstamped(cur, next, sent, now, own = null, knows = false) {
@@ -272,26 +305,12 @@ function stampUnstamped(cur, next, sent, now, own = null, knows = false) {
   for (const [f, key] of Object.entries(DEL_LISTS)) {
     const time = DEL_TIME[f] || (() => 0);
     const have = new Set(list(next[f]).filter(x => x != null).map(x => String(key(x))));
-    const days = f === 'bodyweight' ? new Map(list(next[f]).filter(x => x != null).map(x => [x.d, x])) : null;
     for (const x of list(cur[f])) {
       if (x == null) continue;
       const k = String(key(x));
-      if (have.has(k)) { if (days) noteGone(x, days.get(x.d), now); continue; }
+      if (have.has(k)) continue;
       const m = isMap(del[f]) ? del[f] : (del[f] = {});
       if (!(Number(m[k]) > 0 && Number(m[k]) >= time(x))) m[k] = Math.max(now, time(x) + 1);
-      if (days) for (const r of goneKeys(x)) if (!(Number(m[r]) > 0 && Number(m[r]) >= time(x))) m[r] = m[k];
-    }
-    // A day written again: the readings it had when it was removed stay out of it. A token never reads
-    // the record that names them, so what it sends cannot say so.
-    if (days && isMap(del[f])) {
-      const had = new Set(list(cur[f]).map(x => x?.d));
-      for (const [d, y] of days) {
-        if (had.has(d) || !Array.isArray(y.ins)) continue;
-        const have = new Set(idsOf(y)), gone = Object.entries(del[f]).filter(([k, v]) => k.startsWith(`${d}|`) && Number(v) > 0).map(([k, v]) => [k.slice(d.length + 1), Number(v)]).filter(([id]) => !have.has(id));
-        if (!gone.length) continue;
-        y.gone = { ...Object.fromEntries(gone), ...(isMap(y.gone) ? y.gone : {}) };
-        y.t = Math.max(Number(y.t) || 0, ...gone.map(([, v]) => v));
-      }
     }
     if (isMap(del[f])) capStamps(del[f]);
   }
@@ -663,6 +682,7 @@ export function stampPut(cur, next, { overRead = false, stamped = false, knows =
       const rec = ownRecord(next, NaN, prevOwn, prevOwn.fp);
       if (rec) next._unstamped = rec;
     }
+    if (overRead) noteWeighIns(cur, next, t);
     keepLaterChoice(cur, next, 'bodyNotes');
     if (!stamped && isMap(next.coach) && isMap(cur.coach)) next.coach = mergeCoach(next.coach, cur.coach);
     if (isMap(next.challenges) && isMap(cur.challenges)) next.challenges = mergeChallenges(next.challenges, cur.challenges);
