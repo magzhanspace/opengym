@@ -37,7 +37,7 @@ describe('what a weight counts', () => {
     expect(w.volume).toBe(850)   // (20 + 20 + 45) × 10
     const old = as(() => getWorkout.handler({ date: '2026-10-01' }))
     expect(old.entries[0].load_type).toBe('unknown')
-    expect(old.entries[1]).not.toHaveProperty('load_type')
+    expect(old.entries[1].load_type).toBe('bodyweight_plus')
   })
   test('list_workouts: an own one-arm machine counts one side, as in the app', () => {
     const list = as(() => listWorkouts.handler({})).workouts
@@ -53,9 +53,28 @@ describe('what a weight counts', () => {
   test('preview_session, get_routine and get_exercise', async () => {
     const preview = as(() => previewSession.handler({ routine_id: 'r1' })).exercises
     expect(preview[0]).toMatchObject(PER_SIDE)
-    expect(preview[1]).not.toHaveProperty('load_type')
+    expect(preview[1].load_type).toBe('bodyweight_plus')
     expect(as(() => getRoutine.handler({ routine_id: 'r1' })).exercises[0]).toMatchObject(PER_SIDE)
     expect(await as(() => getExercise.handler({ exercise_id: OWN }, { env: {} }))).toMatchObject(PER_SIDE)
+  })
+  // A loaded carry and a loaded hold have a weight too; a run has none.
+  test('for metres and seconds as for reps, never for cardio', async () => {
+    const S = doc(), RUN = '0684'
+    const slots = [{ id: OWN, sets: 1, m: 20, weight: 20, mode: 'distance' }, { id: OWN, sets: 1, sec: 30, weight: 20, mode: 'time' }, { id: RUN, sets: 1, min: 20, speed: 9, mode: 'cardio' }]
+    S.routines = [{ id: 'r1', name: 'Mine', prog: 'off', ex: slots }]
+    S.workouts = [{ id: 'w1', d: '2026-10-12', start: 1, entries: [
+      { id: OWN, target: { ...stamp, mode: 'distance' }, sets: [{ w: 20, m: 20, done: true }] }, { id: OWN, target: { ...stamp, mode: 'time' }, sets: [{ w: 20, sec: 30, done: true }] },
+      { id: RUN, target: { mode: 'cardio' }, sets: [{ min: 20, speed: 9, done: true }] },
+    ] }]
+    const on = fn => withProfile({ state: S, user: { id: 'u', name: '' } }, fn)
+    for (const list of [on(() => getRoutine.handler({ routine_id: 'r1' })).exercises, on(() => previewSession.handler({ routine_id: 'r1' })).exercises, on(() => getWorkout.handler({ workout_id: 'w1' })).entries]) {
+      expect(list[0]).toMatchObject(PER_SIDE)
+      expect(list[1]).toMatchObject(PER_SIDE)
+      expect(list[2]).not.toHaveProperty('load_type')
+    }
+    expect(on(() => getExerciseHistory.handler({ exercise_id: OWN })).history.map(h => [h.load_type, h.base_weight])).toEqual([['per_side', 45], ['per_side', 45]])
+    expect(await on(() => getExercise.handler({ exercise_id: PLANK }, { env: {} }))).toMatchObject({ mode: 'time', load_type: 'bodyweight_plus' })
+    expect(await on(() => getExercise.handler({ exercise_id: RUN }, { env: {} }))).not.toHaveProperty('load_type')
   })
   test('a read inside another keeps the own exercises until the outer one ends', () => {
     const S = doc()

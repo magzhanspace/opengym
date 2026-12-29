@@ -89,7 +89,7 @@ export function entryView(e, S, speedUnit = speedUnitOf(S)) {
     mode,
     target: e.target || null,
     // As it was logged, whatever the exercise says today.
-    ...(mode === 'reps' ? loadTypeFields(entryLoadType(e)) : {}),
+    ...(mode !== 'cardio' ? loadTypeFields(entryLoadType(e)) : {}),
     ...(e.note ? { note: e.note } : {}),
     sets: (e.sets || []).map(s => ({
       ...(s.sid ? { sid: s.sid } : {}),
@@ -236,7 +236,7 @@ export const getRoutine = {
           summary: exLine(cfg, S.unit || 'kg'),
           // Every setting under the name update_routine takes it by.
           ...slotFields(S, cfg, r.ex),
-          ...(mode === 'reps' ? loadTypeFields(loadTypeOf(S, cfg)) : {}),
+          ...(mode !== 'cardio' ? loadTypeFields(loadTypeOf(S, cfg)) : {}),
         }
       }))
     }
@@ -758,7 +758,7 @@ export const previewSession = {
         mode,
         policy: plan.policy,
         policy_name: policyName(plan.policy),
-        ...(mode === 'reps' ? loadTypeFields(load) : {}),
+        ...(mode !== 'cardio' ? loadTypeFields(load) : {}),
         planned: {
           sets: cfg.sets || 1,
           reps: mode === 'reps' ? (cfg.reps || 0) : undefined,

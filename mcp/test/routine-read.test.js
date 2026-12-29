@@ -56,7 +56,8 @@ describe('get_routine', () => {
     const list = read(S).exercises
     expect(list[5]).toMatchObject({ load_type: 'per_side', base_weight: 47 })
     expect(list[0].load_type).toBe('unknown')
-    expect(list[3]).not.toHaveProperty('load_type')
+    expect(list[3].load_type).toBe('bodyweight_plus')
+    expect(list[4]).not.toHaveProperty('load_type')
     expect(await as(S, () => getExercise.handler({ exercise_id: LEG_PRESS }, { env: {} }))).toMatchObject({ load_type: 'per_side', base_weight: 47 })
     const h = as(S, () => getExerciseHistory.handler({ exercise_id: LEG_PRESS })).history
     expect(h.map(x => [x.load_type, x.base_weight])).toEqual([['per_side', 47], ['unknown', undefined]])

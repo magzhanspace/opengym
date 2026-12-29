@@ -69,7 +69,7 @@ export const getExercise = {
         ...text,
         ...traitsOf(ex), mode, secondary_muscles: smOf(ex),
         unit: S.unit || 'kg',
-        ...(mode === 'reps' ? loadTypeFields(loadTypeOf(S, ex.id)) : {}),
+        ...(mode !== 'cardio' ? loadTypeFields(loadTypeOf(S, ex.id)) : {}),
         ...(may('workouts') ? { last_done: lastTime(S, ex.id) } : {}),
         ...(note ? { note } : {}),
         ...(may('plans') ? {
