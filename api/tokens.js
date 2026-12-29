@@ -68,9 +68,9 @@ export const KEY_CATEGORY = {
 // Your own sounds (`sounds`, v1.4.5) are recordings of yours like the photos.
 const NEVER = new Set(['dayPhotos', 'exMedia', 'dayForm', 'avatar', 'sounds', 'active', 'coach', 'integrations', '_unstamped', '_prior', 'deleted', 'edited', 'undone']);
 const NEVER_RE = /photo|avatar|video|secret|token|password|integration/i;
-// Settings only some tokens read, and none writes: the device's time zone, by which a reader of the
-// plan or of the workout in progress knows which day is today.
-const SEEN_BY = { tz: ['plans', 'session'] };
+// Settings only some tokens read, and none writes: the device's time zone, by which a reader of
+// anything dated knows which day is today. A notes-only token has no day to work out.
+const SEEN_BY = { tz: ['plans', 'session', 'workouts', 'bodyweight', 'measurements'] };
 // What the server keeps itself and the token reads along with the document, never writes.
 const BOOK = new Set(['_rev', '_wid', '_wids', '_ts']);
 

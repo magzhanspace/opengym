@@ -1296,9 +1296,8 @@ function replayed(res, uid, cur, change, who, scopes = null) {
   return true;
 }
 const badChange = res => json(res, 400, { error: 'change has to be { via, tool, summary, idem: { key, hash }, result }', code: 'change' });
-// The stored document, or null after answering that it cannot be read.
-function docOr503(res, uid) {
-  const cur = readStateStrict(uid);
+// The stored document just read (readStateStrict), or null after answering that it cannot be.
+function docOr503(res, uid, cur) {
   if (cur !== UNREADABLE) return { cur };
   console.error('state file unreadable for', uid);
   json(res, 503, { error: 'state unreadable' });
@@ -1319,7 +1318,7 @@ const undoChange = who => async (req, res) => {
   if (change === false) return badChange(res);
   if (body.id != null && typeof body.id !== 'string') return json(res, 400, { error: 'id has to be text', code: 'id' });
   const uid = w.user.id;
-  const doc = docOr503(res, uid); if (!doc) return;
+  const doc = docOr503(res, uid, readStateStrict(uid)); if (!doc) return;
   const { cur } = doc, rev = cur?._rev || 0;
   if (replayed(res, uid, cur, change, w.id, w.scopes)) return;
   const found = JOURNAL.target(uid, rev, { id: body.id ?? null, scopes: w.scopes });
@@ -2901,7 +2900,7 @@ const routes = {
       if (!Number.isInteger(body.baseRev)) return json(res, 400, { error: 'baseRev required: write over the revision you read', code: 'base-rev' });
       const change = cleanChange(body.change, idemOf);
       if (change === false) return badChange(res);
-      const doc = docOr503(res, t.user.id); if (!doc) return;
+      const doc = docOr503(res, t.user.id, readStateStrict(t.user.id)); if (!doc) return;
       const { cur } = doc;
       if (cur && replayed(res, t.user.id, cur, change, t.row.id, t.row.scopes)) return;
       if (!cur) return json(res, 409, { error: 'this profile has not synced from a device yet', code: 'not-synced' });
@@ -3025,7 +3024,7 @@ const routes = {
     // compare-and-write is atomic for this process.
     const change = cleanChange(body.change, idemOf);
     if (change === false) return badChange(res);
-    const doc = docOr503(res, user.id); if (!doc) return;
+    const doc = docOr503(res, user.id, readStateStrict(user.id)); if (!doc) return;
     const { cur } = doc;
     if (replayed(res, user.id, cur, change, 'session')) return;
     const curRev = cur?._rev || 0;

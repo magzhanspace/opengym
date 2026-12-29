@@ -286,13 +286,13 @@ test('a day of several routines is read, written and undone with a token; skips 
   assert.deepEqual([S.dayPlan, S.queue ?? null], [{}, null]);
 });
 
-test('the time zone goes to a token that reads the plan or the workout in progress, and none writes it', async t => {
+test('the time zone goes to a token that reads anything dated, and none writes it', async t => {
   const h = await startServer(t, { states: { u_one: { ...STATE('mine'), tz: 'Asia/Almaty' } } });
   const tokens = {};
-  for (const [name, scopes] of Object.entries({ plans: { plans: 'view' }, session: { session: 'view' }, workouts: { workouts: 'apply' }, all: ALL })) tokens[name] = bearer(await h.token('u_one', scopes));
+  for (const [name, scopes] of Object.entries({ plans: { plans: 'view' }, session: { session: 'view' }, workouts: { workouts: 'apply' }, bodyweight: { bodyweight: 'view' }, measurements: { measurements: 'view' }, notes: { notes: 'view' }, all: ALL })) tokens[name] = bearer(await h.token('u_one', scopes));
   const tz = async name => (await get(h, tokens[name])).state.tz;
-  assert.deepEqual([await tz('plans'), await tz('session'), await tz('workouts'), await tz('all')], ['Asia/Almaty', 'Asia/Almaty', undefined, 'Asia/Almaty']);
-  for (const name of ['workouts', 'all']) {
+  for (const name of Object.keys(tokens)) assert.equal(await tz(name), name === 'notes' ? undefined : 'Asia/Almaty', name);
+  for (const name of ['notes', 'workouts', 'all']) {
     const d = await get(h, tokens[name]);
     d.state.tz = 'Europe/Berlin';
     assert.equal((await put(h, tokens[name], d)).status, 403);

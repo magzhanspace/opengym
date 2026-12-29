@@ -162,6 +162,25 @@ test('a deleted workout is kept 90 days, and not once it is back', t => {
   assert.deepEqual(kept(), []);
 });
 
+test('a deleted workout keeps the working weights its deletion changed', t => {
+  const h = setup(t);
+  const day = (id, d, ...ex) => ({ id, d, name: id, entries: ex.map(x => ({ id: x, sets: [] })) });
+  h.write(APP, S => {
+    S.workouts = [day('a', '2026-12-10', 'x', 'y'), day('b', '2026-12-11', 'x', 'z'), day('c', '2026-12-12', 'q')];
+    S.exWeights = { x: { w: 50, d: '2026-12-11' }, y: { w: 30, d: '2026-12-10' }, z: { w: 20, d: '2026-12-11' }, q: { w: 9, d: '2026-12-12' }, n: { w: 1, d: '2026-12-10' } };
+  });
+  const kept = id => h.j.read('u', h.S._rev, { deleted: true, scopes: { workouts: 'view' } }).deleted.find(x => x.id === id).exWeights;
+  // One alone: whatever of its exercises moved, on whichever day it was set; not another's.
+  h.write(APP, S => { S.workouts.pop(); S.exWeights.n.w = 2; delete S.exWeights.q; });
+  assert.deepEqual(kept('c'), { q: { w: 9, d: '2026-12-12' } });
+  // Two at once: each its own day's.
+  h.write(MCP, S => { S.workouts = []; S.exWeights.x = { w: 40, d: '2026-12-01' }; delete S.exWeights.y; delete S.exWeights.z; });
+  assert.deepEqual([kept('a'), kept('b')], [{ y: { w: 30, d: '2026-12-10' } }, { x: { w: 50, d: '2026-12-11' }, z: { w: 20, d: '2026-12-11' } }]);
+  h.write(APP, S => { S.workouts = [day('e', '2026-12-13', 'x')]; });
+  h.write(APP, S => { S.workouts = []; });
+  assert.equal(kept('e'), undefined, 'nothing changed, nothing said');
+});
+
 test('a line whose write never reached the disk is dropped when read back', t => {
   const h = setup(t);
   h.write(MCP, S => { S.restSec = 1; }, { change: { idem: { key: 'a', hash: 'h' } } });

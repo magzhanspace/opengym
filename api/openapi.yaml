@@ -949,6 +949,10 @@ paths:
                         change_id: { type: string }
                         label: { type: string }
                         value: { type: object }
+                        exWeights:
+                          type: object
+                          description: 'With a workout: the working weights its deletion changed, as they were, by exercise id. Absent when there were none.'
+                          additionalProperties: { type: object }
         '401': { $ref: '#/components/responses/TokenRefused' }
   /api/token/changes/undo:
     post:
@@ -2480,6 +2484,10 @@ paths:
                         change_id: { type: string }
                         label: { type: string }
                         value: { type: object }
+                        exWeights:
+                          type: object
+                          description: 'With a workout: the working weights its deletion changed, as they were, by exercise id. Absent when there were none.'
+                          additionalProperties: { type: object }
         '401': { $ref: '#/components/responses/Unauthorized' }
   /api/changes/undo:
     post:
@@ -3963,7 +3971,7 @@ components:
                   at: { type: number, description: 'When, ms.' }
         tz:
           type: string
-          description: 'The time zone of the device that wrote last (IANA, "Asia/Almaty"). A token reads it with `plans` or `session`, and never writes it.'
+          description: 'The time zone of the device that wrote last (IANA, "Asia/Almaty"). Every token reads it but one that only sees `notes`, and none writes it.'
         week:
           type: object
           description: 'Weekly plan: weekday (0=Sunday … 6) → routine id.'

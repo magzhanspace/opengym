@@ -141,6 +141,17 @@ function lacking(entry, scopes) {
   return null;
 }
 
+/** The working weights the write that deleted "workout" lowered, as they were, for putting the
+ *  workout back exactly. Of several deleted at once each gets those set on its own day. */
+function weightsWith(items, workout, several) {
+  const ids = new Set(list(workout?.entries).map(e => String(e?.id)));
+  const out = {};
+  for (const i of items) {
+    if (i.key === 'exWeights' && i.before !== undefined && ids.has(String(i.id)) && (!several || i.before?.d === workout.d)) out[i.id] = i.before;
+  }
+  return Object.keys(out).length ? out : null;
+}
+
 /** "fileOf(uid)" names the file, "write(file, text)" writes it durably. */
 export function createJournal({ fileOf, write, now = Date.now }) {
   const books = new Map();                     // uid -> { changes, trash }, each row with its own text
@@ -230,8 +241,12 @@ export function createJournal({ fileOf, write, now = Date.now }) {
       // "Reset everything" is meant: nothing from before it may come back out of here.
       b.changes = []; b.trash = [];
     } else {
-      trash = items.filter(i => i.what === 'removed' && TRASHED.has(i.key))
-        .map(i => ({ key: i.key, id: i.id, at: t, rev: next._rev, by: v.by, change: id, label: i.label, value: i.before }));
+      const out = items.filter(i => i.what === 'removed' && TRASHED.has(i.key));
+      const several = out.filter(i => i.key === 'workouts').length > 1;
+      trash = out.map(i => {
+        const weights = i.key === 'workouts' ? weightsWith(items, i.before, several) : null;
+        return { key: i.key, id: i.id, at: t, rev: next._rev, by: v.by, change: id, label: i.label, value: i.before, ...(weights ? { exWeights: weights } : {}) };
+      });
       if (items.some(i => i.what === 'added' && TRASHED.has(i.key))) {
         const back = new Set(items.filter(i => i.what === 'added').map(i => i.key + '|' + i.id));
         b.trash = b.trash.filter(r => !back.has(r.v.key + '|' + r.v.id));
@@ -300,7 +315,7 @@ export function createJournal({ fileOf, write, now = Date.now }) {
     return {
       changes: out,
       deleted: b.trash.map(r => r.v).reverse().filter(v => seen(v.key, scopes)).slice(0, n)
-        .map(v => ({ key: v.key, id: v.id, at: v.at, until: v.at + TRASH_MS, by: { kind: v.by.kind, name: v.by.name }, change_id: v.change, label: v.label, value: v.value })),
+        .map(v => ({ key: v.key, id: v.id, at: v.at, until: v.at + TRASH_MS, by: { kind: v.by.kind, name: v.by.name }, change_id: v.change, label: v.label, value: v.value, ...(v.exWeights ? { exWeights: v.exWeights } : {}) })),
     };
   }
 
