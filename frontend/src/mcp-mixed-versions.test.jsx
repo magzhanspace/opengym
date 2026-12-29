@@ -254,10 +254,9 @@ describe.skipIf(!HAVE_SERVERS || !has)('two versions around one profile, end to 
     ai = await srv.assistant((await srv.token('me', { workouts: 'apply', plans: 'apply' })).token)
     await save(s => { s.restSec = 77 })
     // An assistant on the old server sees and writes the plan; what it cannot see there stays.
-    const e = await ai('update_routine', { routine_id: full(stored()).id, edit_exercises: [{ position: 1, target_rir: null, target_rpe: 8 }] })
+    const e = await ai('update_routine', { routine_id: full(stored()).id, edit_exercises: [{ position: 1, tempo: '2-0-1-0' }] })
     expect(e.saved, JSON.stringify(e)).toBe(true)
-    expect(full(stored()).ex[0]).toMatchObject({ tRpe: 8, warmupRows: [{ w: 42.5 }] })
-    expect(full(stored()).ex[0].tRir).toBeUndefined()
+    expect(full(stored()).ex[0]).toMatchObject({ tempo: '2-0-1-0', tRir: 2, warmupRows: [{ w: 42.5 }] })
     expect(kept(stored())).toEqual(was)
     await srv.stop({ keep: true })
     await serve({ dir: data })
@@ -265,7 +264,7 @@ describe.skipIf(!HAVE_SERVERS || !has)('two versions around one profile, end to 
     await save(s => { s.restSec = 78 })
     expect(stored().restSec).toBe(78)
     expect(kept(stored())).toEqual(was)
-    expect(full(S()).ex[0]).toMatchObject({ tRpe: 8, warmupRows: [{ w: 42.5 }] })
+    expect(full(S()).ex[0]).toMatchObject({ tempo: '2-0-1-0', tRir: 2, warmupRows: [{ w: 42.5 }] })
   }, 40000)
 
   it('an update of the app takes over from the old one: the same profile, and the live channel begins', async () => {

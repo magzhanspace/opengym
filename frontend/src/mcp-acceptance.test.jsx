@@ -244,6 +244,8 @@ describe.skipIf(!HAVE_SERVERS)('the acceptance criteria, app and assistant toget
       expect(made.saved, JSON.stringify(made)).toBe(true)
       const id = stored().routines.at(-1).id
       await pull()
+      // Written three weeks ago: a weight planned after the last session is the one that opens.
+      await change(s => { for (const x of s.routines.at(-1).ex) if (x.wAt) x.wAt -= 21 * 864e5 })
       const start = async () => {
         const r = await answer(ai('start_session', { routine_ids: [id] }))
         expect(r, JSON.stringify(r)).toMatchObject({ status: 'applied' })
@@ -265,6 +267,8 @@ describe.skipIf(!HAVE_SERVERS)('the acceptance criteria, app and assistant toget
         const r = await answer(ai('finish_session', { confirm: true }))
         await until(async () => (await ai('get_active_session', { operation_id: r.operation_id })).status === 'applied')
         expect(S().active).toBeNull()
+        // The summary is closed: while a sheet is open, the next start would wait for it.
+        await act(() => useUI.setState({ sheets: [] }))
         // That was so many weeks ago.
         await change(s => { const x = s.workouts.at(-1); x.d = day(-7 * week); x.start -= week * 7 * 864e5; x.end -= week * 7 * 864e5 })
         await push()
