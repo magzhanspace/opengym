@@ -1,6 +1,6 @@
 import { todayISO, uid } from './format.js'
-import { overrideIds, overrideWithout, queueOf } from './queue.js'
-import { REST, isSimpleSequence, saveRotation, sequenceOf, stopPass } from './rotation.js'
+import { overrideIds, overrideWithout, pinState, queueOf } from './queue.js'
+import { REST, isSimpleSequence, loopAt, saveRotation, sequenceOf, stopPass } from './rotation.js'
 import { programmeRoutineIds, programmeStatus } from './programmes.js'
 import { activeRoutines, isArchived } from './routine-archive.js'
 import { defaultConfig, isBw, modeOf, MAX_PLANNED_WARMUPS, NOTE_MAX } from './history.js'
@@ -60,32 +60,37 @@ export function archiveProblem(s, id, today = todayISO()) {
  * Puts a routine in the archive, in place on a store draft. It keeps everything it has, and so do
  * its workouts, but nothing plans it any more: it comes off every weekday, off the dates from
  * `today` on, out of the loop or coach week, and out of the plan a running programme puts back when
- * it ends. A past date keeps what it said. Answers { problems } or
- * { routine, changed, weekdays: [0..6], dates: [iso], loop } with what it came off.
+ * it ends. A past date keeps what it said, and so does every date of another routine. Answers
+ * { problems } or { routine, changed, weekdays: [0..6], dates: [iso], loop, saved } with what
+ * changed; `saved` is the plan behind a running programme.
  */
 export function archiveRoutine(s, id, { today = todayISO(), now = Date.now() } = {}) {
   const problem = archiveProblem(s, id, today)
   if (problem) return { problems: [problem] }
   const r = s.routines.find(x => x?.id === id)
-  const out = { routine: r, changed: false, weekdays: [], dates: [], loop: false }
+  const out = { routine: r, changed: false, weekdays: [], dates: [], loop: false, saved: false }
   if (isArchived(r)) return out
-  r.archivedAt = now
   out.changed = true
   out.weekdays = offWeekdays(s.week, id)
-  // The loop first: a save of it sweeps the dates of what it no longer holds.
-  const planned = Object.keys(s.dayPlan || {}).filter(iso => iso >= today && overrideIds(s.dayPlan[iso]).includes(id)).sort()
+  // A save of the loop sweeps the dates of what its pass no longer holds. That is an edit's rule:
+  // here only this routine goes, so the others get theirs back, but for a date already used up.
+  const planned = Object.entries(s.dayPlan || {}).filter(([iso, v]) => iso >= today && overrideIds(v).length).sort(([a], [b]) => (a < b ? -1 : 1))
+    .map(([iso, v]) => [iso, v, overrideIds(v).filter(x => ['done', 'skipped'].includes(pinState(s, x, today)))])
   out.loop = leaveLoop(s, id, today, now)
-  for (const iso of planned) {
-    const left = overrideWithout(s.dayPlan[iso], [id])
+  r.archivedAt = now
+  for (const [iso, v, used] of planned) {
+    const swept = used.filter(x => !overrideIds(s.dayPlan[iso]).includes(x))
+    const left = overrideWithout(v, [id, ...swept])
     if (left === undefined) delete s.dayPlan[iso]; else s.dayPlan[iso] = left
+    if (left !== v) out.dates.push(iso)
   }
-  out.dates = planned
   const saved = s.programme?.saved
   if (saved) {
     const kept = structuredClone(saved)
     offWeekdays(kept.week, id)
-    if (Array.isArray(kept.rotation?.sequence)) kept.rotation.sequence = without(kept.rotation.sequence, id)
-    if (JSON.stringify(kept) !== JSON.stringify(saved)) s.programme = { ...s.programme, saved: kept }
+    if (Array.isArray(kept.rotation?.sequence)) kept.rotation = loopWithout(kept.rotation, id)
+    out.saved = JSON.stringify(kept) !== JSON.stringify(saved)
+    if (out.saved) s.programme = { ...s.programme, saved: kept }
   }
   return out
 }
@@ -111,6 +116,19 @@ function offWeekdays(week, id) {
 // A loop with nothing left to train is an empty one, its rest days too.
 const without = (seq, id) => { const left = seq.filter(x => x !== id); return left.some(x => x !== REST) ? left : [] }
 
+// A saved loop without a routine, at the segment it was at, or the next one when that is gone
+// whole (rotation.js: `at` counts the sequence). One left with neither rest nor repeat is a single
+// pass and has no `at`: it begins with the session that was next.
+function loopWithout(rotation, id) {
+  const seq = rotation.sequence, left = without(seq, id)
+  if (!left.length || !Number.isInteger(rotation.at) || isSimpleSequence(seq)) return { ...rotation, sequence: left }
+  let at = (rotation.at - seq.slice(0, rotation.at).filter(x => x === id).length) % left.length
+  while (left[at] === REST) at = (at + 1) % left.length
+  if (!isSimpleSequence(left)) return { ...rotation, sequence: left, at }
+  const { at: _at, ...simple } = rotation
+  return { ...simple, sequence: [...left.slice(at), ...left.slice(0, at)] }
+}
+
 // Out of the loop as Plan's editor takes it out (saveRotation: the round goes on), out of a saved
 // loop that is not running, and out of a coach's week.
 function leaveLoop(s, id, today, now) {
@@ -120,17 +138,19 @@ function leaveLoop(s, id, today, now) {
   if (!seq.includes(id) && !inPass) return false
   if (q && s.rotation && q.rotationId === s.rotation.id) {
     const full = sequenceOf(s)
-    const left = without(full.length && !isSimpleSequence(full) ? full : q.ids, id)
-    if (left.length) { saveRotation(s, left, q.label || s.rotation.label || '', today, now); return true }
+    const looped = full.length > 0 && !isSimpleSequence(full)
+    const next = loopWithout(looped ? { ...s.rotation, sequence: full, at: loopAt(s) ?? 0 } : { ...s.rotation, sequence: q.ids }, id)
+    if (next.sequence.length) {
+      if (looped) s.rotation = next
+      saveRotation(s, next.sequence, q.label || s.rotation.label || '', today, now)
+      return true
+    }
     stopPass(s, today)
     s.rotation = { ...s.rotation, sequence: [] }
     s.scheduleMode = 'rotation'
     return true
   }
-  if (seq.includes(id)) {
-    const at = s.rotation.at
-    s.rotation = { ...s.rotation, sequence: without(seq, id), ...(Number.isInteger(at) ? { at: Math.max(0, at - seq.slice(0, at).filter(x => x === id).length) } : {}) }
-  }
+  if (seq.includes(id)) s.rotation = loopWithout(s.rotation, id)
   if (inPass) {
     const ids = s.queue.ids.filter(x => x !== id)
     s.queue = ids.length ? { ...s.queue, ids } : null

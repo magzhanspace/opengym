@@ -5,9 +5,10 @@ import { routineView } from './routine-tools.js'
 import { userToday } from './clock.js'
 import { writeProfile, writeFields } from './write-core.js'
 import { effectiveRoutineIds } from '../../frontend/src/lib/history.js'
+import { queueOf } from '../../frontend/src/lib/queue.js'
 import { archiveRoutine, duplicateRoutine, reorderRoutines, unarchiveRoutine } from '../../frontend/src/lib/routines.js'
 import { activeRoutines, isArchived } from '../../frontend/src/lib/routine-archive.js'
-import { ROUTINE_LIMITS, routineWeekdays } from '../../frontend/src/lib/routine-write.js'
+import { ROUTINE_LIMITS, WEEKDAYS, routineWeekdays } from '../../frontend/src/lib/routine-write.js'
 
 const routineId = z.string().min(1).max(80).describe('From list_routines.')
 const nameOf = (S, id) => (S.routines || []).find(r => r?.id === id)?.name ?? id
@@ -56,7 +57,7 @@ export const archiveRoutineTool = {
     'Put a routine the user no longer trains in the archive, or take it back out: "hide the old Push, but keep it". For a routine that should be gone for good there is delete_routine.',
     'archived: true hides it from the list, the pickers and the suggestions. Its exercises stay, and so do all workouts and records. It also comes off every weekday, off every planned date from today on and out of the running loop or coach week; past dates stay.',
     'archived: false brings it back to its place in the list, but on no day: plan it again with update_week_plan or set_day_plan. list_routines with include_archived: true shows what is in the archive.',
-    'Returns `changed` with every weekday and date it came off, before and after. Dates are YYYY-MM-DD in the user\'s time zone.',
+    'Returns `changed` with everything that changes, before and after: the weekdays, each date (`day`), the loop, its running `round` (or the coach week) and `plan_after_programme`, the plan a running programme gives back. The dates and sessions of the other routines stay. Dates are YYYY-MM-DD in the user\'s time zone.',
     'A routine of the running programme is refused: the user ends the programme first.',
     'Example: { "routine_id": "r1", "archived": true, "dry_run": true }. Do a dry run first, and when it comes off a day, tell the user which and get their yes before you save.',
   ].join(' '),
@@ -80,8 +81,10 @@ export const archiveRoutineTool = {
         changed: !r.changed ? [] : [
           { what: 'archived', before: !p.archived, after: p.archived },
           ...(days[0].length ? [{ what: 'weekdays', before: days[0], after: days[1] }] : []),
-          ...(r.dates || []).map(date => ({ what: 'day', date, before: named(was, date), after: named(S, date) })),
-          ...(r.loop ? [{ what: 'loop', before: loopOf(was), after: loopOf(S) }] : []),
+          ...[...new Set([...(r.dates || []), ...(r.loop ? [today, queueOf(was)?.startsOn, queueOf(S)?.startsOn].filter(d => d >= today) : [])])].sort()
+            .map(date => ({ what: 'day', date, before: named(was, date), after: named(S, date) })).filter(c => r.dates?.includes(c.date) || differ(c)),
+          ...[{ what: 'loop', before: loopOf(was), after: loopOf(S) }, { what: 'round', before: roundOf(was), after: roundOf(S) }].filter(c => r.loop && differ(c)),
+          ...(r.saved ? [{ what: 'plan_after_programme', before: savedOf(was), after: savedOf(S) }] : []),
         ],
         shown: { routine: { id: r.routine.id, name: r.routine.name, archived: isArchived(r.routine), weekdays: days[1] } },
         notes: p.archived ? note : {},
@@ -90,7 +93,17 @@ export const archiveRoutineTool = {
     },
   }),
 }
-const loopOf = S => (Array.isArray(S.rotation?.sequence) && S.rotation.sequence.length ? S.rotation.sequence : S.queue?.ids || []).map(id => (id === 'rest' ? 'rest day' : nameOf(S, id)))
+const differ = c => JSON.stringify(c.before) !== JSON.stringify(c.after)
+const sequence = (S, ids) => ids.map(id => (id === 'rest' ? 'rest day' : nameOf(S, id)))
+const loopOf = S => sequence(S, S.rotation?.sequence || [])
+// The part of the loop that is running, or the coach week.
+const roundOf = S => { const q = queueOf(S); return q && { sessions: sequence(S, q.ids), starts_on: q.startsOn } }
+// The plan that comes back when the running programme ends.
+const savedOf = S => {
+  const { week, rotation } = S.programme.saved
+  const days = WEEKDAYS.map((name, d) => [name, [].concat(week?.[d] || []).map(id => nameOf(S, id))]).filter(([, names]) => names.length)
+  return { weekdays: Object.fromEntries(days), ...(rotation?.sequence ? { loop: sequence(S, rotation.sequence) } : {}) }
+}
 
 export const reorderRoutinesTool = {
   name: 'reorder_routines',

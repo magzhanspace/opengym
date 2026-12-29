@@ -67,6 +67,8 @@ describe.skipIf(!HAVE_API)('copy, archive and order of routines', () => {
       expect(start.problems).toHaveLength(1)
       expect(start.problems[0].candidates.map(x => x.name)).toEqual(['Push', 'Push light', 'Legs'])
     }
+    // An id nobody has: only routines that can be started are offered instead.
+    expect((await ai('start_session', { routine_ids: ['nope'], dry_run: true })).problems).toMatchObject([{ code: 'unknown-routine', candidates: [{ name: 'Push' }, { name: 'Push light' }, { name: 'Legs' }] }])
     expect((await ai('get_active_session')).waiting).toEqual([])
   })
 
@@ -91,6 +93,38 @@ describe.skipIf(!HAVE_API)('copy, archive and order of routines', () => {
       expect(await ai('undo_last_change', { confirm: true }), tool).toMatchObject({ saved: true, undone: r.change_id })
       expect(plan(), tool).toEqual(was)
     }
+  })
+
+  test('archive_routine: the dry run says what becomes of the loop, its running round and the plan after a programme', async () => {
+    const own = doc()
+    await srv.appSave(UID, s => {
+      Object.assign(s, { week: {}, dayPlan: { '2099-12-30': 'r1', '2099-12-31': 'r2' }, scheduleMode: 'rotation', rotation: { id: 'L', sequence: ['r1', 'rest', 'r2', 'r3'], label: '', at: 2 },
+        queue: { ids: ['r2', 'r3'], since: at + 9e7, startsOn: '2099-01-01', label: '', rotationId: 'L' },
+        programme: { id: 'gone', startedOn: '2026-10-19', saved: { week: { 1: ['r1', 'r2'] }, scheduleMode: null, rotation: { id: 'M', sequence: ['r1', 'r3'], label: '' }, pass: false } } })
+    })
+    const dry = await ai('archive_routine', { routine_id: 'r1', archived: true, dry_run: true })
+    expect(dry.changed).toEqual([
+      { what: 'archived', before: false, after: true },
+      { what: 'day', date: '2099-12-30', before: ['Push'], after: [] },
+      { what: 'loop', before: ['Push', 'rest day', 'Pull', 'Legs'], after: ['rest day', 'Pull', 'Legs'] },
+      { what: 'plan_after_programme', before: { weekdays: { monday: ['Push', 'Pull'] }, loop: ['Push', 'Legs'] }, after: { weekdays: { monday: ['Pull'] }, loop: ['Legs'] } },
+    ])
+    // A session of the running round itself: that is said too.
+    const now = await ai('archive_routine', { routine_id: 'r2', archived: true, dry_run: true })
+    expect(now.changed).toContainEqual({ what: 'round', before: { sessions: ['Pull', 'Legs'], starts_on: '2099-01-01' }, after: { sessions: ['Legs'], starts_on: '2099-01-01' } })
+    expect(now.changed).toContainEqual({ what: 'day', date: '2099-12-31', before: ['Pull'], after: [] })
+    expect(await ai('archive_routine', { routine_id: 'r1', archived: true })).toMatchObject({ saved: true, changed: dry.changed })
+    expect(doc()).toMatchObject({ dayPlan: { '2099-12-31': 'r2' }, rotation: { sequence: ['rest', 'r2', 'r3'], at: 1 }, queue: { ids: ['r2', 'r3'], startsOn: '2099-01-01' } })
+    expect(await ai('undo_last_change', { confirm: true })).toMatchObject({ saved: true })
+    expect(doc()).toMatchObject({ dayPlan: { '2099-12-30': 'r1', '2099-12-31': 'r2' }, rotation: { sequence: ['r1', 'rest', 'r2', 'r3'], at: 2 } })
+    // Archived here, planned on another device: get_week_plan does not say it either.
+    const wd = new Date(new Date().getTime() + 864e5)
+    await srv.appSave(UID, s => { for (const k of ['week', 'dayPlan', 'scheduleMode', 'rotation', 'queue', 'programme']) s[k] = own[k] ?? null; s.week = { [wd.getDay()]: ['r1', 'r2'] }; s.routines.find(r => r.id === 'r1').archivedAt = 5 })
+    const plan = await ai('get_week_plan')
+    expect(JSON.stringify([plan.days.map(d => d.routine_ids), plan.weekdays.map(d => d.routine_ids)])).not.toContain('r1')
+    expect(plan.weekdays[wd.getDay()].routine_ids).toEqual(['r2'])
+    await srv.appSave(UID, s => { s.week = own.week; s.dayPlan = own.dayPlan })
+    await ai('archive_routine', { routine_id: 'r1', archived: false })
   })
 
   test('a routine of the running programme stays', async () => {
