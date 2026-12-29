@@ -8,6 +8,8 @@
  * The file also holds what that last step replaced (`prev`) and which write it went with, by revision
  * and write id (`_wid`): when that write never came (a crash in between) the journal is read back as
  * it stood before, also once another write has taken the same revision.
+ * And it says which reset of the profile it was kept under (`reset`): a later one in the document,
+ * made by a server that knows no journal, empties it when it is next read.
  * A journal that cannot be written costs its entry, never the write itself, unless the writer asked
  * for the entry (`require_journal`): then nothing is written at all.
  *
@@ -160,7 +162,7 @@ function weightsWith(items, workout, several) {
 /** "fileOf(uid)" names the file, "write(file, text)" writes it durably. What reads or adds takes the
  *  profile's document "S" (or "cur") as it is stored, null when there is none. */
 export function createJournal({ fileOf, write, now = Date.now }) {
-  const books = new Map();                     // uid -> { changes, trash }, each row with its own text
+  const books = new Map();                     // uid -> { changes, trash, reset }, each row with its own text
   const row = v => ({ v, s: JSON.stringify(v) });
 
   /* What a step from "a" to "b" replaced, small enough to go with every save: where the rows are
@@ -181,10 +183,19 @@ export function createJournal({ fileOf, write, now = Date.now }) {
     const past = (S?._rev || 0) - prev.rev, ids = [...list(S?._wids), S?._wid].filter(Boolean);
     return past >= 0 && (typeof prev.wid !== 'string' || ids.includes(prev.wid) || past >= ids.length);
   };
+  const resetOf = S => Number(S?.resetAt) || 0;
+  /* Nothing from before "Reset everything" comes back out of here, whoever wrote the reset. Only that
+     it is a later one than the journal knows counts, never how it compares to a line's own time: the
+     stamp is of the clock of the device that asked. "reset" null: noted while no document could be read. */
+  const heed = (b, S) => {
+    if (S && b.reset === null) b.reset = resetOf(S);
+    else if (S && resetOf(S) > b.reset) Object.assign(b, { changes: [], trash: [], reset: resetOf(S), stale: true });
+    return b;
+  };
   /* "S" is the document as it is stored: what the file says beyond it never happened (see the top). */
   function load(uid, S) {
     let b = books.get(uid);
-    if (b) { books.delete(uid); books.set(uid, b); return b; }
+    if (b) { books.delete(uid); books.set(uid, b); return heed(b, S); }
     let d = null;
     try { d = JSON.parse(fs.readFileSync(fileOf(uid), 'utf8')); } catch { /* none yet, or unreadable: starts over */ }
     const rev = S?._rev || 0;
@@ -196,7 +207,8 @@ export function createJournal({ fileOf, write, now = Date.now }) {
     const said = changes.length + trash.length;
     changes = changes.filter(x => ok(x) && Array.isArray(x.items));
     trash = trash.filter(ok);
-    b = { changes: changes.map(row), trash: trash.map(row), stale: undone || changes.length + trash.length < said };
+    const reset = undone ? d.prev.reset : d ? d.reset : null;
+    b = heed({ changes: changes.map(row), trash: trash.map(row), reset: reset === null ? null : Number(reset) || 0, stale: undone || changes.length + trash.length < said }, S);
     // Without a document to hold it against (one that cannot be read just now) nothing is kept of this.
     if (!S && d) return b;
     books.set(uid, b);
@@ -228,17 +240,17 @@ export function createJournal({ fileOf, write, now = Date.now }) {
   const lose = ({ inverse, discarded, result, ...v }) => ({ ...v, lost: true, items: v.items.map(({ before, after, at, h, ...i }) => i) });
   const joined = rows => '[' + rows.map(r => r.s).join(',') + ']';
   const delta = ({ fresh, lost }) => '{"fresh":' + JSON.stringify(fresh) + ',"lost":[' + lost.map(([i, r]) => '[' + i + ',' + r.s + ']').join(',') + ']}';
-  const text = (b, prev = '') => '{"v":1,"changes":' + joined(b.changes) + ',"trash":' + joined(b.trash) + prev + '}';
+  const text = (b, prev = '') => '{"v":1,"reset":' + b.reset + ',"changes":' + joined(b.changes) + ',"trash":' + joined(b.trash) + prev + '}';
 
   /* Makes "next" of the book and saves it, with the way back from the document "doc" beside it (null: a
      line that goes with no write of one). → { kept: on disk or not, rollback, commit }. What is not on
      disk is not in the book either, as after a restart; but with "wiped" (a reset) what was there
      before goes all the same, and from the disk before the next write. */
   function save(uid, b, next, doc = null, wiped = false) {
-    const was = { changes: b.changes, trash: b.trash };
-    Object.assign(b, next);
+    const was = { changes: b.changes, trash: b.trash, reset: b.reset };
+    Object.assign(b, next, doc && { reset: resetOf(doc) });
     trim(b);
-    const prev = !doc ? '' : ',"prev":{"rev":' + doc._rev + ',"wid":' + JSON.stringify(doc._wid ?? null) + ',"changes":' + delta(lostBy(was.changes, b.changes)) + ',"trash":' + delta(lostBy(was.trash, b.trash)) + '}';
+    const prev = !doc ? '' : ',"prev":{"rev":' + doc._rev + ',"wid":' + JSON.stringify(doc._wid ?? null) + ',"reset":' + was.reset + ',"changes":' + delta(lostBy(was.changes, b.changes)) + ',"trash":' + delta(lostBy(was.trash, b.trash)) + '}';
     let kept = true;
     try { write(fileOf(uid), text(b, prev)); b.stale = false; }
     catch (e) {
@@ -284,7 +296,7 @@ export function createJournal({ fileOf, write, now = Date.now }) {
    */
   function record(uid, cur, next, { by, change = null, undoes = null } = {}) {
     const b = load(uid, cur);
-    const reset = (Number(next.resetAt) || 0) > (Number(cur?.resetAt) || 0);
+    const reset = resetOf(next) > resetOf(cur);
     let items = reset ? [] : diffState(cur, next);
     // The write takes the revision of the one that never came, so nothing may speak of that any more.
     if (!items.length && !reset && !change?.idem) { tidy(uid, b); return null; }

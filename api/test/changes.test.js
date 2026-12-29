@@ -313,6 +313,42 @@ test('a line that could not be written is nowhere: not in memory either, where a
   } finally { console.error = quiet; }
 });
 
+test('a reset the journal did not see empties it when it is next read, and only once', t => {
+  const h = setup(t);
+  h.write(MCP, S => { S.workouts.pop(); });
+  h.j.recordSession('u', h.S, { id: 'b1', at: NOW, status: 'applied', sessionId: 's1', ops: [{ op: 'discard' }], discarded: { entries: [] }, summary: 'x' });
+  const all = (j, S = h.S) => { const r = j.read('u', S, { deleted: true }); return [r.changes.length, r.deleted.length]; };
+  assert.deepEqual(all(h.make()), [2, 1]);
+  // The older server wrote it: another revision of the document, and not a word here.
+  const kept = h.S;
+  h.S = { workouts: [], routines: [], resetAt: NOW + 9e6, resetIds: {}, _rev: kept._rev + 1 };
+  h.j = h.make();
+  assert.deepEqual(all(h.j), [0, 0]);
+  // Its stamp is ahead of this clock: what is noted from here on stays.
+  h.write(MCP, S => { S.workouts.push({ id: 'n1', d: '2026-12-02', entries: [] }); });
+  h.write(MCP, S => { S.workouts.pop(); });
+  assert.deepEqual([all(h.j), all(h.make())], [[2, 1], [2, 1]]);
+});
+
+test('a reset whose journal could not be written empties it after a restart too', t => {
+  const h = setup(t);
+  h.write(MCP, S => { S.workouts.pop(); });
+  const quiet = console.error; console.error = () => {};
+  try {
+    h.j = createJournal({ fileOf: uid => path.join(h.dir, uid + '.json'), write: () => { throw new Error('disk full'); }, now: () => h.clock.t });
+    h.write(APP, () => ({ workouts: [], routines: [], resetAt: NOW + 9e6, resetIds: {} }));
+  } finally { console.error = quiet; }
+  assert.deepEqual(h.make().read('u', h.S, { deleted: true }), { changes: [], deleted: [] });
+});
+
+test('a reset that never came leaves the journal as it was', t => {
+  const h = setup(t);
+  h.write(MCP, S => { S.workouts.pop(); });
+  const before = JSON.stringify(h.j.read('u', h.S, { deleted: true }));
+  h.j.record('u', h.S, { workouts: [], routines: [], resetAt: NOW + 9e6, _rev: h.S._rev + 1, _wid: 'never' }, { by: APP });
+  assert.equal(JSON.stringify(h.make().read('u', { ...h.S, _wid: 'other', _wids: ['other'] }, { deleted: true })), before);
+});
+
 test('what a writer says of its change is cleaned', () => {
   assert.equal(cleanChange(undefined, idemOf), null);
   assert.equal(cleanChange('x', idemOf), false);

@@ -467,6 +467,24 @@ test('and where the journal could not be put right on disk before its revision w
   fs.rmdirSync(path.join(h.dir, 'changes-u_one.json.tmp'));
   await intact(await again(h2));
 });
+test('a profile reset on the older server, which knows no journal, empties it all the same', async t => {
+  const { h, again } = await crashedRestore(t);
+  const doc = path.join(h.dir, 'state-u_one.json');
+  const S = h.read('state-u_one.json'), wid = 'w-old-server';
+  // Its device's clock is behind: only that it is another reset counts, not when it says it was.
+  fs.writeFileSync(doc, JSON.stringify({ unit: 'kg', workouts: [], routines: [], resetAt: 5000, resetIds: {}, _ts: 5000, _rev: S._rev + 1, _wid: wid, _wids: [...(S._wids || []), wid] }));
+  const h2 = await again();
+  const tok = bearer(await h2.token('u_one', ALL));
+  assert.deepEqual((await h2.call('GET', '/api/token/changes?deleted=1', tok)).body, { changes: [], deleted: [] });
+  const now = await get(h2, tok);
+  now.state.workouts = [STATE('mine').workouts[0]];
+  const r = await put(h2, tok, now, { via: 'mcp', summary: 'back', restores: { type: 'workout', id: 'w1' } });
+  assert.deepEqual([r.status, r.body.code], [410, 'EGONE']);
+  assert.deepEqual(h2.read('state-u_one.json').workouts, []);
+  const S2 = h2.read('state-u_one.json');
+  assert.equal((await h2.call('PUT', '/api/data', one, { state: S2, baseRev: S2._rev, baseWid: S2._wid, stamped: true })).status, 200);
+  assert.ok(!fs.readFileSync(path.join(h.dir, 'changes-u_one.json'), 'utf8').includes('mine'), 'nor on the disk');
+});
 test('a document that cannot be read for a while costs the journal nothing', async t => {
   const h = await start(t);
   const tok = bearer(await h.token('u_one', ALL));
