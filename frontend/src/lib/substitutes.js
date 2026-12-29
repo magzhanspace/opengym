@@ -9,6 +9,7 @@ import { ACC_V, ALL_EQUIPMENT, accessoriesOf, activeProfile, cleanKit, exAvailab
 import { KIND_BY_ID, NO_MACHINE, machineKindOf, profileMachines } from './machine-kinds.js'
 import { bellsIn, dbLoadFor, entryAs, entryReading, isBellEx, loadBaseOf, ownsNoDumbbells, readingOf, withDumbbells } from './dumbbells.js'
 import { INV_KEYS, gymView } from './gym-inventory.js'
+import { loadTypeFields, loadTypeOf } from './load-type.js'
 import { listedLoadFor, maxLoadFor } from './max-load.js'
 import { favIds } from './favourites.js'
 import { phaseForSet } from './workout-model.js'
@@ -60,7 +61,7 @@ const topOf = e => {
 
 /** Per exercise done before: { date, times, weight, side?, logged? }, the weight the heaviest work set of the last
  *  time as it is counted now and, per side, on the bar `S` has; `side` when it was worked one side at a time,
- *  `logged` { weight, base, now } as it was typed in per side, with the bar of that day and the one `S` has. */
+ *  `logged` { weight, base } as it was typed in per side, with the bar of that day. */
 export function doneBefore(S) {
   const out = new Map()
   for (const w of Array.isArray(S?.workouts) ? S.workouts : []) for (const e of Array.isArray(w?.entries) ? w.entries : []) {
@@ -73,18 +74,19 @@ export function doneBefore(S) {
     const e = v.entry, { as, base } = entryReading(e)
     v.weight = topOf(entryAs(e, readingOf(S, e.id)))
     if (e.target?.side) v.side = true
-    if (as === 'per_side' && base != null) v.logged = { weight: topOf(e) ?? 0, base, now: loadBaseOf(S, e.id) }
+    if (as === 'per_side' && base != null) v.logged = { weight: topOf(e) ?? 0, base }
     delete v.entry
   }
   return out
 }
 
 // What a weight per side was before it was told for another bar or machine than it was done on; nothing
-// when it is the number that was logged.
+// when it is the number that was logged. `to_base_weight` is the exercise's own bar or machine, left out
+// when nobody has weighed it.
 function recountedFor(P, id, w, logged) {
-  const { as, base: own } = readingOf(P, id), base = own ?? logged?.now
-  if (!logged || as !== 'per_side' || base == null || base === logged.base || Math.abs(w - logged.weight) < EXACT) return {}
-  return { recounted: { from_weight: logged.weight, from_base_weight: logged.base, to_base_weight: base } }
+  const { as, base } = readingOf(P, id)
+  if (!logged || as !== 'per_side' || (base != null && Math.abs(base - logged.base) < EXACT) || Math.abs(w - logged.weight) < EXACT) return {}
+  return { recounted: { from_weight: logged.weight, from_base_weight: logged.base, ...(base != null ? { to_base_weight: base } : {}) } }
 }
 
 // The weight an exercise would be done at and whether the place can make exactly that: `fits` is true
@@ -110,7 +112,7 @@ const about = (P, ex, done, from, logged) => {
   return {
     id: ex.id, name: ex.n, equipment: ex.eq || null, target: ex.tg || null, ...(ex.custom ? { custom: true } : {}),
     available: !missing.length && exAvailable(P, ex), ...(missing.length ? { missing } : {}),
-    ...loadAt(P, ex, b, from, logged),
+    ...(isCardio(ex.id) ? {} : loadTypeFields(loadTypeOf(P, ex.id))), ...loadAt(P, ex, b, from, logged),
     done_before: !!b, ...(b ? { last_done: b.date, times_done: b.times } : {}),
   }
 }

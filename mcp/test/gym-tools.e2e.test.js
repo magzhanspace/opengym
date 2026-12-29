@@ -98,7 +98,7 @@ describe.skipIf(!HAVE_API)('gyms', () => {
       expect(made).toMatchObject({ saved: true, gym: { stacks: [] } })
       expect(made.warnings).toBeUndefined()
       const r = await it('find_substitutes', { exercise_id: '0289', gym_id: 'Home', limit: 15 })
-      expect(r.exercise).toMatchObject({ working_weight: 30, max_load: 30, fits: true })
+      expect(r.exercise).toMatchObject({ working_weight: 30, max_load: 30, fits: true, load_type: 'total' })
       const bells = r.substitutes.filter(x => x.weight_from === 'replaced_exercise')
       expect(bells.length).toBeGreaterThan(0)
       for (const x of bells) expect(x).toMatchObject({ working_weight: 15, max_load: 15, fits: true })
@@ -112,7 +112,7 @@ describe.skipIf(!HAVE_API)('gyms', () => {
     try {
       const it = await bars.assistant((await bars.token(UID, ALL)).token)
       const { exercise } = await it('find_substitutes', { exercise_id: '0025' })
-      expect(exercise).toMatchObject({ working_weight: 27.5, recounted: { from_weight: 25, from_base_weight: 20, to_base_weight: 15 } })
+      expect(exercise).toMatchObject({ load_type: 'per_side', base_weight: 15, working_weight: 27.5, recounted: { from_weight: 25, from_base_weight: 20, to_base_weight: 15 } })
       expect((await it('find_substitutes', { exercise_id: '0025', equipment: ['barbell', 'bench'] })).exercise).not.toHaveProperty('recounted')
       const plans = await bars.assistant((await bars.token(UID, { plans: 'view' })).token)
       expect(JSON.stringify(await plans('find_substitutes', { exercise_id: '0025' }))).not.toMatch(/recounted/)
