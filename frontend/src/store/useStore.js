@@ -1552,6 +1552,10 @@ export const useStore = create((set, get) => {
       const S = draft.done()
       // Every exercise and set of the running session has an id of its own from its first moment on.
       settleActiveIds(prev, S)
+      // Which zone this device keeps its days in, for a reader with no clock of its own here (the
+      // MCP server's "today"). It only ever rides along with a change that goes to the server
+      // anyway: two devices in two zones never answer each other, the one changed last says it.
+      if (push) { const tz = localTZ(); if (S.tz !== tz) S.tz = tz }
       // The stamps below write the change's records into these two maps in place (stampDeletions,
       // stampEdits); a draft that never touched them still shares them with the previous state.
       for (const k of ['deleted', 'edited']) if (S[k] && typeof S[k] === 'object' && S[k] === prev[k]) S[k] = clone(S[k])
