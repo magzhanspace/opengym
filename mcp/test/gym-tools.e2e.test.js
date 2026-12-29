@@ -73,7 +73,11 @@ describe.skipIf(!HAVE_API)('gyms', () => {
     const r = await ai('find_substitutes', { exercise_id: '0025', gym_id: 'Home' })
     expect(r).toMatchObject({ unit: 'kg', at: { gym_id: home }, exercise: { available: false, missing: ['barbell'] } })
     expect(r.substitutes.find(x => x.id === '0289')).toMatchObject({ match: 'same_movement', available: true, max_load: 15, working_weight: 24, fits: false, nearest: 15, done_before: true, last_done: '2026-12-01' })
-    expect((await ai('find_substitutes', { exercise_id: '0025', equipment: ['bench'], dumbbell_max: 40, limit: 15 })).substitutes.find(x => x.id === '0289')).toMatchObject({ fits: true })
+    expect((await ai('find_substitutes', { exercise_id: '0025', equipment: ['bench'], dumbbell_max: 24, limit: 15 })).substitutes.find(x => x.id === '0289')).toMatchObject({ fits: true })
+    // Under the heaviest dumbbell nobody said what there is.
+    expect((await ai('find_substitutes', { exercise_id: '0025', equipment: ['bench'], dumbbell_max: 40, limit: 15 })).substitutes.find(x => x.id === '0289')).toMatchObject({ fits: null, max_load: 40 })
+    // 24 is under the heaviest of the big gym, and no dumbbell there weighs that.
+    expect((await ai('find_substitutes', { exercise_id: '0025', gym_id: 'big', limit: 15 })).substitutes.find(x => x.id === '0289')).toMatchObject({ fits: false, nearest: 20, max_load: 30 })
     expect((await ai('find_substitutes', { exercise_id: '0025', gym_id: home, equipment: [] })).problems[0].code).toBe('choose_one')
     expect((await ai('find_substitutes', { exercise_id: 'press' })).problems[0].candidates.length).toBeGreaterThan(1)
     // Without Workouts nothing is said about what was done.
