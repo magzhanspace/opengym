@@ -62,7 +62,8 @@ export function toolAllowed(name, scopes) {
   return !!TOOL_NEEDS[name] && !missingOf(TOOL_NEEDS[name], scopes).length
 }
 
-const say = ([cat, lv]) => `${CATEGORY_LABEL[cat] || cat} at "${LEVEL_LABEL[lv] || lv}"`
+// Deleting is on or off there: Settings shows "Allowed", not a level.
+const say = ([cat, lv]) => `${CATEGORY_LABEL[cat] || cat} at "${cat === 'delete' ? 'Allowed' : LEVEL_LABEL[lv] || lv}"`
 const WHERE = 'openGym → Settings → Integrations → API tokens, on the token or connection this assistant uses'
 
 /** The error of a call a token does not cover. `needs`: [[category, level]]. */
