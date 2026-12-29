@@ -3,9 +3,9 @@
 import { describe, test, expect, beforeEach, afterEach } from 'vitest'
 import http from 'node:http'
 import { writeProfile, idemOf, _resetWriteWindow } from '../src/write-core.js'
-import { updateRoutineTool, createRoutineTool, routineChanges } from '../src/routine-tools.js'
+import { updateRoutineTool, createRoutineTool, deleteRoutineTool, routineChanges } from '../src/routine-tools.js'
 import { logWorkout } from '../src/write-tools.js'
-import { restoreWorkout } from '../src/workout-tools.js'
+import { restoreWorkout, deleteWorkout } from '../src/workout-tools.js'
 import { missingOf, toolAllowed, TOOL_NEEDS, instructionsFor, scopeAnswer, scopeError } from '../src/access.js'
 import { ALL_TOOLS } from '../src/server.js'
 
@@ -20,6 +20,7 @@ async function stub(doc, { journal = true } = {}) {
     const send = (code, body) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)) }
     const url = new URL(req.url, 'http://x')
     if (url.pathname === '/api/me') return send(200, { user: { id: 'u1', name: 'Ana' } })
+    if (url.pathname === '/api/changes' && journal) s.asked = (s.asked || 0) + 1
     if (url.pathname === '/api/changes' && journal) return send(200, { deleted: s.deleted || [], changes: s.changes.filter(c => c.idem?.key === url.searchParams.get('idem')) })
     if (url.pathname === '/api/data' && req.method === 'GET') return send(200, { state: s.doc, rev: s.rev })
     if (url.pathname === '/api/data') {
@@ -27,6 +28,7 @@ async function stub(doc, { journal = true } = {}) {
       for await (const c of req) raw += c
       const body = JSON.parse(raw)
       s.puts.push(body)
+      if (s.refuse) return send(...s.refuse)
       s.before?.()
       s.before = null
       if (body.baseRev !== s.rev) return send(409, { error: 'conflict', rev: s.rev, state: s.doc })
@@ -75,6 +77,84 @@ describe('one path for every write', () => {
     api.deleted = [row]
     expect((await restoreWorkout.handler({ workout_id: 'w9' }, { env: api.env })).saved).toBe(true)
     expect(api.doc.exWeights['0025']).toEqual({ w: 100, d: '2026-10-20' })
+  })
+
+  describe('deleting and bringing back', () => {
+    const W9 = { id: 'w9', d: '2026-10-20', start: 1, end: 2, name: 'Push', prs: ['0025'], entries: [{ id: '0025', sets: [{ w: 100, r: 5, done: true }], topW: 100, target: { id: '0025' } }] }
+    const kept = extra => ({ key: 'workouts', id: 'w9', at: 1, value: structuredClone(W9), exWeights: { '0025': { w: 100, d: '2026-10-20' } }, ...extra })
+    const old = async doc => { api.server.close(); api = await stub(doc, { journal: false }) }
+    const del = p => deleteWorkout.handler({ workout_id: 'w9', confirm: true, ...p }, { env: api.env })
+    const back = p => restoreWorkout.handler({ workout_id: 'w9', ...p }, { env: api.env })
+
+    test('a workout is deleted only where the server keeps a copy: asked first, and asked of the save', async () => {
+      api.doc.workouts = [structuredClone(W9)]
+      expect(await del()).toMatchObject({ saved: true, change_id: 'c1' })
+      expect(api.puts[0].change.require_journal).toBe(true)
+      await old({ ...DOC(), workouts: [structuredClone(W9)] })
+      for (const p of [{}, { dry_run: true }, { idempotency_key: 'del-old-1' }]) {
+        const e = await del(p).catch(x => x)
+        expect(e).toMatchObject({ code: 'EUNSUPPORTED', message: expect.stringMatching(/nothing was deleted/i) })
+      }
+      expect(api.puts).toHaveLength(0)
+      expect(api.doc.workouts).toHaveLength(1)
+    })
+
+    test('a copy the server could not write: nothing deleted, and no promise of a way back', async () => {
+      api.doc.workouts = [structuredClone(W9)]
+      api.refuse = [503, { error: 'no', code: 'ENOJOURNAL' }]
+      const e = await del().catch(x => x)
+      expect(e).toMatchObject({ code: 'ENOJOURNAL', message: expect.stringMatching(/nothing was (deleted|saved)/i) })
+    })
+
+    test('a routine is deleted by an older server as before, and the answer says it does not come back', async () => {
+      const p = { routine_id: 'r1', confirm: true, expected_revision: 7 }
+      const yes = await deleteRoutineTool.handler({ ...p, dry_run: true }, { env: api.env })
+      expect(yes).not.toHaveProperty('undoable')
+      expect(await deleteRoutineTool.handler(p, { env: api.env })).not.toHaveProperty('undoable')
+      expect(api.puts[0].change.require_journal).toBeUndefined()
+      await old(DOC())
+      const no = { undoable: false, warning: expect.stringMatching(/cannot be (undone|brought back)/) }
+      expect(await deleteRoutineTool.handler({ ...p, dry_run: true }, { env: api.env })).toMatchObject({ dry_run: true, ...no })
+      expect(await deleteRoutineTool.handler(p, { env: api.env })).toMatchObject({ saved: true, change_id: null, ...no })
+      expect(api.doc.routines).toEqual([])
+    })
+
+    test('a workout deleted in kg comes back in lb where the profile is in lb by now', async () => {
+      api.doc = { ...DOC(), unit: 'lb', unitSet: { at: 5, convert: true } }
+      api.deleted = [kept({ unit: 'kg' })]
+      expect((await back()).saved).toBe(true)
+      expect(api.doc.workouts[0].entries[0].sets[0].w).toBe(220.5)
+      expect(api.doc.exWeights['0025'].w).toBe(220.5)
+    })
+
+    test('the save names what it brings back', async () => {
+      api.deleted = [kept()]
+      await back()
+      expect(api.puts[0].change.restores).toEqual({ type: 'workout', id: 'w9' })
+    })
+
+    test('a profile reset while it was on its way is not given the workout back', async () => {
+      const reset = () => { api.doc = { ...DOC(), resetAt: 9, workouts: [], exWeights: {} }; api.rev++; api.deleted = [] }
+      // Between the trash and the save.
+      api.deleted = [kept()]
+      api.before = reset
+      expect(await back()).toMatchObject({ saved: false, problems: [{ code: 'not_found' }] })
+      expect(api.puts).toHaveLength(1)
+      expect(api.doc.workouts).toEqual([])
+      // Told by the server, on the save itself.
+      api.deleted = [kept()]
+      api.refuse = [410, { error: 'gone', code: 'EGONE' }]
+      expect(await back()).toMatchObject({ saved: false, problems: [{ code: 'not_found' }] })
+      expect(api.doc.workouts).toEqual([])
+    })
+
+    test('the trash is read after the profile it is put into, never before', async () => {
+      const seen = []
+      const spy = (url, o) => { seen.push(`${o?.method || 'GET'} ${new URL(url).pathname}`); return fetch(url, o) }
+      api.deleted = [kept()]
+      await restoreWorkout.handler({ workout_id: 'w9' }, { env: api.env, fetchImpl: spy })
+      expect(seen.slice(-3)).toEqual(['GET /api/data', 'GET /api/changes', 'PUT /api/data'])
+    })
   })
 
   test('nothing to change is not a save', async () => {

@@ -113,6 +113,16 @@ export const replayed = (result, id, rev) => ({
   note: 'This idempotency_key was already used for this change: nothing was changed again.',
 })
 
+/** Whether the server keeps a journal, and so a copy of what a change takes out. */
+async function keepsJournal(cfg, opts) {
+  try { await apiFetch(cfg, `${profilePaths(cfg).changes}?limit=1`, opts) } catch (e) {
+    if (e.status === 404 && !e.serverCode) return false
+    throw e
+  }
+  return true
+}
+const NO_WAY_BACK = { undoable: false, warning: 'The openGym server keeps no copy of this: it cannot be undone or brought back here. Tell the user.' }
+
 /* ---------- the write ---------- */
 
 // The documents without the save's own stamp: a call that changed nothing is not a save.
@@ -125,9 +135,14 @@ const sameDocument = (a, b) => JSON.stringify({ ...a, _ts: 0 }) === JSON.stringi
  *   { summary, changed, shown?, full?, dry? }  `shown` is always in the answer, `full` with verbose,
  *                                              `dry` instead of { would_save: shown } on a dry run
  * and with any of them but `answer` { notes }: warnings, at the top of the answer whatever it is.
+ * It may be async: what it reads then is read after the document it is given, on every attempt, so a
+ * save over that document's revision holds for both.
+ * `journal`: 'required' refuses, before anything is saved, where the server cannot keep a copy of what
+ * goes; 'told' saves and says that it does not come back.
+ * `restores` { type, id }: what this change brings back; the server refuses once it is not kept any more.
  * `current(S)` is what a conflict shows of the document as it is now, inside what the token reads.
  */
-export async function writeProfile({ tool, params = {}, env = process.env, fetchImpl, needs = [], change, current }) {
+export async function writeProfile({ tool, params = {}, env = process.env, fetchImpl, needs = [], change, current, journal, restores }) {
   const cfg = apiConfig(env)
   const opts = fetchImpl ? { fetchImpl } : {}
   const paths = profilePaths(cfg)
@@ -144,6 +159,10 @@ export async function writeProfile({ tool, params = {}, env = process.env, fetch
     const before = await replayOf(cfg, idem, opts)
     if (before) return before
   }
+  const keeps = !journal || (journal === 'told' && !dryRun) || await keepsJournal(cfg, opts)
+  if (journal === 'required' && !keeps) {
+    throw fail('EUNSUPPORTED', 'this openGym server keeps no copies of what is deleted, so this could not be brought back: nothing was deleted. The server has to be updated first, or the user deletes it in the app.')
+  }
 
   let got = await apiFetch(cfg, paths.data, opts)
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
@@ -156,19 +175,19 @@ export async function writeProfile({ tool, params = {}, env = process.env, fetch
     // The document exactly as the server sent it, plus the change: anything else in the PUT (a
     // default filled in here) would be stamped as an edit made now and land on every device.
     const S = structuredClone(doc)
-    const out = change(S, { now, dryRun })
+    const out = await change(S, { now, dryRun })
     if (out.problems) return { ...problemsAnswer(out.problems), ...out.notes }
     if (out.answer) return out.answer
     const { summary = null, changed = [], shown = {} } = out
     const extra = params.verbose && out.full ? out.full : {}
-    if (dryRun) return { saved: false, dry_run: true, summary, changed, ...(out.dry || (Object.keys(shown).length ? { would_save: shown } : {})), ...out.notes, ...extra, revision: rev }
+    if (dryRun) return { saved: false, dry_run: true, summary, changed, ...(out.dry || (Object.keys(shown).length ? { would_save: shown } : {})), ...out.notes, ...(keeps ? {} : NO_WAY_BACK), ...extra, revision: rev }
     if (!changed.length && (out.unchanged || sameDocument(S, doc))) return { saved: false, unchanged: true, summary: 'Nothing to change: it is already so.', changed: [], ...shown, ...out.notes, ...extra, revision: rev }
 
     const answer = { saved: true, summary, changed, ...shown, ...out.notes }
     const put = await apiFetch(cfg, paths.data, { ...opts, method: 'PUT', body: {
       state: S, baseRev: rev,
       ...(typeof got.body.wid === 'string' ? { baseWid: got.body.wid } : typeof doc._wid === 'string' ? { baseWid: doc._wid } : {}),
-      change: { via: 'mcp', tool, summary, ...(idem ? { idem, result: answer } : {}) },
+      change: { via: 'mcp', tool, summary, ...(journal === 'required' ? { require_journal: true } : {}), ...(restores ? { restores } : {}), ...(idem ? { idem, result: answer } : {}) },
     } })
     if (put.status !== 409) {
       if (put.body?.replayed) return replayed(put.body.result, put.body.change_id, put.body.rev)
@@ -179,6 +198,7 @@ export async function writeProfile({ tool, params = {}, env = process.env, fetch
       console.error(`[opengym-mcp] ${tool} saved ${out.trail || ''}${out.trail ? ', ' : ''}rev ${put.body?.rev ?? '?'}`)
       return {
         ...answer, ...extra, revision: put.body?.rev ?? null, change_id: put.body?.change_id ?? null,
+        ...(journal && !put.body?.change_id ? NO_WAY_BACK : {}),
         ...(idem && !put.body?.change_id ? { idempotency: 'not supported by this openGym server yet: repeating the call may repeat the change' } : {}),
       }
     }

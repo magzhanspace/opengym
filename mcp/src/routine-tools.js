@@ -130,7 +130,7 @@ export const deleteRoutineTool = {
     if (p.confirm !== true) return needConfirm('deleting a routine')
     if (!Number.isInteger(p.expected_revision)) return problemsAnswer([{ field: 'expected_revision', problem: 'read the routine first (get_routine) and pass its revision' }])
     return writeProfile({
-      tool: 'delete_routine', params: p, env, fetchImpl,
+      tool: 'delete_routine', params: p, env, fetchImpl, journal: 'told',
       current: S => currentRoutine(S, p.routine_id),
       change: S => {
         const before = currentRoutine(S, p.routine_id)

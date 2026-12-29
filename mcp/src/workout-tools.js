@@ -108,12 +108,12 @@ const noWorkout = id => ({ problems: [{ code: 'not_found', field: 'workout_id', 
 
 export const deleteWorkout = {
   name: 'delete_workout',
-  description: 'Delete one workout from the history. Only when the user explicitly asked for this workout to be deleted: say its date and name back to them, then pass confirm: true. Records and weights that stood on it are worked out again. It can be brought back with restore_workout or undo_last_change for 90 days.',
+  description: 'Delete one workout from the history. Only when the user explicitly asked for this workout to be deleted: say its date and name back to them, then pass confirm: true. Records and weights that stood on it are worked out again. It can be brought back with restore_workout or undo_last_change for 90 days; where the server cannot keep it for that, nothing is deleted.',
   schema: { workout_id: workoutId, confirm: z.literal(true).describe('The user asked to delete exactly this workout.'), ...writeFields },
   handler: async (p, { env = process.env, fetchImpl } = {}) => {
     if (p.confirm !== true) return needConfirm('deleting a workout')
     return writeProfile({
-      tool: 'delete_workout', params: p, env, fetchImpl, current: currentWorkout(p.workout_id),
+      tool: 'delete_workout', params: p, env, fetchImpl, journal: 'required', current: currentWorkout(p.workout_id),
       change: (S, { now }) => {
         const w = find(S, p.workout_id)
         if (!w) return noWorkout(p.workout_id)
@@ -130,8 +130,9 @@ export const deleteWorkout = {
   },
 }
 
-/** The deleted workout as the server's journal kept it, { value, exWeights? }, or null. `exWeights` are
-    the kept weights that went with it; without them putWorkoutBack takes the workout's own records. */
+/** The deleted workout as the server's journal kept it, { value, exWeights?, unit? }, or null. `exWeights`
+    are the kept weights that went with it; without them putWorkoutBack takes the workout's own records.
+    `unit` is the profile's of that day. */
 async function deletedWorkout(cfg, id, opts) {
   let r
   try { r = await apiFetch(cfg, `${profilePaths(cfg).changes}?deleted=1&limit=200`, opts) } catch (e) {
@@ -147,14 +148,16 @@ export const restoreWorkout = {
   description: 'Bring back a workout that was deleted in the last 90 days, in the app or here, with its sets, notes and records. Find it with list_changes {deleted: true}, which gives its workout_id. Nothing else is touched.',
   schema: { workout_id: workoutId, ...writeFields },
   handler: async (p, { env = process.env, fetchImpl } = {}) => {
-    const kept = await deletedWorkout(apiConfig(env), p.workout_id, fetchImpl ? { fetchImpl } : {})
+    const notKept = { problems: [{ code: 'not_found', field: 'workout_id', problem: 'no deleted workout with this id in the last 90 days', hint: 'list_changes {deleted: true} shows what can come back' }] }
     return writeProfile({
-      tool: 'restore_workout', params: p, env, fetchImpl, current: currentWorkout(p.workout_id),
-      change: (S, { now }) => {
+      tool: 'restore_workout', params: p, env, fetchImpl, current: currentWorkout(p.workout_id), restores: { type: 'workout', id: p.workout_id },
+      change: async (S, { now }) => {
         const here = find(S, p.workout_id)
         if (here) return { summary: '', changed: [], unchanged: true, shown: { workout_id: here.id, date: here.d } }
-        if (!kept) return { problems: [{ code: 'not_found', field: 'workout_id', problem: 'no deleted workout with this id in the last 90 days', hint: 'list_changes {deleted: true} shows what can come back' }] }
-        const r = withCustomsIndexed(S, () => putWorkoutBack(S, structuredClone(kept.value), { now, exWeights: kept.exWeights }))
+        // Read for every attempt: a reset of the profile in between empties the trash, and what was in it stays gone.
+        const kept = await deletedWorkout(apiConfig(env), p.workout_id, fetchImpl ? { fetchImpl } : {})
+        if (!kept) return notKept
+        const r = withCustomsIndexed(S, () => putWorkoutBack(S, structuredClone(kept.value), { now, exWeights: kept.exWeights, unit: kept.unit }))
         if (r.problems) return r
         const view = workoutView(r.workout, S)
         return {
@@ -163,7 +166,7 @@ export const restoreWorkout = {
           shown: { workout_id: r.workout.id, date: r.workout.d }, full: { workout: view }, trail: `(workout ${r.workout.id} restored)`,
         }
       },
-    })
+    }).catch(e => { if (e.code === 'EGONE') return problemsAnswer(notKept.problems); throw e })
   },
 }
 

@@ -102,6 +102,9 @@ export async function apiFetch(cfg, path, { method = 'GET', body, timeoutMs = TI
     throw scopeError([], { said: 'this token may not make that change: it needs "Change directly" for that category. Nothing was saved.' })
   }
   if (res.status === 422 && data?.code === 'idempotency-mismatch') throw fail('EIDEMPOTENCY', 'this idempotency_key was used for a different change; nothing was saved. Use a new key for a new change.', { status: 422 })
+  // A change that only goes in with its copy in the journal, and one that brings something back.
+  if (res.status === 503 && data?.code === 'ENOJOURNAL') throw fail('ENOJOURNAL', 'the openGym server could not keep a copy of what would go, so it would not come back: nothing was saved and nothing was deleted. Try again later; if it stays so, the person running the server has to look at its disk.', { status: 503 })
+  if (res.status === 410 && data?.code === 'EGONE') throw fail('EGONE', 'what was to come back is not kept by the openGym server any more; nothing was saved', { status: 410 })
   if (res.status === 429) throw fail('ERATE', 'the openGym server says this token made too many requests; wait a minute and try again', { status: 429 })
   if (res.status === 413) throw fail('ETOOBIG', 'the profile is larger than the server accepts in one write (MAX_BODY); nothing was saved')
   const said = data && typeof data.error === 'string' ? `: ${data.error.slice(0, 200)}` : ''
