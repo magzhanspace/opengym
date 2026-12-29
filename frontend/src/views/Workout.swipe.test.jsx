@@ -34,7 +34,8 @@ function setActive(entries, { cur = 0, wc, hints = { swipeSets: true }, editing 
   }
   useStore.setState({ S, user: null })
 }
-const sets = (k = 0) => useStore.getState().S.active.entries[k].sets
+// The store gives every row a stable `sid` (lib/session-ids.js); these compare the logged values.
+const sets = (k = 0) => useStore.getState().S.active.entries[k].sets.map(({ sid, ...set }) => set)
 const toast = () => useUI.getState().toastMsg
 
 function render() {

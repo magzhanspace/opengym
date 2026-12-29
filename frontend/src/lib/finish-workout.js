@@ -126,6 +126,8 @@ export function buildCompletedWorkout(active, { end = Date.now(), prs = [], snap
       sets: (entry.sets || []).map(finishedRow),
       topW: bestWeightForEntry(entry) || null,
       target: entry.target || null,
+      // Which exercise of the workout it is (lib/session-ids.js), so an edit made later still finds it.
+      ...(entry.eid ? { eid: entry.eid } : {}),
       // Which routine this entry came from, and whether it counts for progression. Written
       // only when set/true, so a single-routine non-excluded session is byte-for-byte the
       // shape it always was. Without this the whitelist drops both at finish.
