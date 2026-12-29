@@ -102,12 +102,13 @@ describe.skipIf(!HAVE_API)('correcting the history', () => {
     expect((await ai('delete_workout', { workout_id: 'w3', confirm: true })).saved).toBe(true)
     expect(saved('w3')).toBeUndefined()
     const list = await ai('list_changes', { deleted: true })
-    expect(JSON.stringify(list.changes[0].items)).toContain('w3')
+    expect(list.deleted).toEqual([expect.objectContaining({ kind: 'workout', workout_id: 'w3', date: before.d, exercises: before.entries.length, by: { kind: 'mcp', name: 'Claude' } })])
     const r = await ai('restore_workout', { workout_id: 'w3' })
     expect(r).toMatchObject({ saved: true, workout_id: 'w3' })
     expect(numbers(saved('w3'))).toEqual(numbers(before))
-    // Nothing marks it deleted any more, so no device takes it out again.
-    expect(JSON.stringify(srv.stored(UID).deleted || {})).not.toContain('w3')
+    // The removal on record is marked as taken back (a negative time, sync-merge.js), so no device takes it out again.
+    expect(srv.stored(UID).deleted?.workouts?.w3 ?? -1).toBeLessThan(0)
+    expect((await ai('list_changes', { deleted: true })).deleted).toEqual([])
   })
 
   test('undo takes back the assistant\'s last change, not a later edit of the user', async () => {
@@ -122,6 +123,13 @@ describe.skipIf(!HAVE_API)('correcting the history', () => {
     await srv.appSave(UID, S => { const w = S.workouts.find(x => x.id === 'w1'); w.name = 'By hand'; w._ts = Date.now() + 5 })
     expect(await ai('undo_last_change', { confirm: true, change_id: c.change_id })).toMatchObject({ saved: false, conflict: true, code: 'UNDO_CONFLICT' })
     expect(saved('w1').name).toBe('By hand')
+
+    // What cannot be undone says why, and nothing is read as a moved revision.
+    const d = await ai('update_workout', { workout_id: 'w1', note: 'x' })
+    expect((await ai('undo_last_change', { confirm: true, change_id: d.change_id })).undone).toBe(d.change_id)
+    expect((await ai('undo_last_change', { confirm: true, change_id: d.change_id })).problems[0].code).toBe('already-undone')
+    expect((await ai('undo_last_change', { confirm: true, change_id: 'c_nope' })).problems[0].code).toBe('unknown-change')
+    expect((await ai('undo_last_change', { confirm: true, change_id: c.change_id, expected_revision: 1 })).code).toBe('CONFLICT')
   })
 
   test('rights: a token without deleting corrects but does not delete, and is told what to allow', async () => {

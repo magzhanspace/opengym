@@ -27,7 +27,7 @@ export async function startServer(docs, env = {}) {
   let log = ''
   const child = spawn(process.execPath, ['server.js'], {
     cwd: API, stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, PORT: '0', DATA_DIR: dir, ORIGIN: 'http://localhost:8080', RP_ID: 'localhost', MCP: 'on', TOKEN_WRITES_PER_HOUR: '500', ...env },
+    env: { ...process.env, PORT: '0', DATA_DIR: dir, ORIGIN: 'http://localhost:8080', RP_ID: 'localhost', MCP: 'on', TOKEN_WRITES_PER_HOUR: '500', TOKEN_READS_PER_MIN: '5000', ...env },
   })
   child.stderr.on('data', d => { log += d })
   const port = await new Promise((resolve, reject) => {

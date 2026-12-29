@@ -55,6 +55,18 @@ describe.skipIf(!HAVE_API)('the workout in progress, assistant to phone', () => 
     expect(srv.stored(UID).routines).toEqual(DOC().routines)
   })
 
+  test('undo of a change to the workout goes through the phone too', async () => {
+    await ai('update_active_session', { operations: [{ op: 'set_update', eid: 'e1', sid: 'a3', weight: 85 }] })
+    expect(sets('e1')[2].w).toBe(85)
+    const change = (await ai('list_changes', { limit: 1 })).changes[0]
+    expect(change).toMatchObject({ by: { kind: 'mcp', name: 'Claude' }, undoable: true, items: [{ key: 'session', id: 'sess-1' }] })
+    const r = await ai('undo_last_change', { confirm: true, change_id: change.change_id })
+    expect(r).toMatchObject({ saved: false, queued: true, applied_on_phone: false, undoes: change.change_id, operation_id: expect.any(String) })
+    const done = await ai('get_active_session', { operation_id: r.operation_id })
+    expect(JSON.stringify(done)).toContain('"applied"')
+    expect(sets('e1')[2].w).toBe(100)
+  })
+
   test('dry_run and a wrong id send nothing', async () => {
     const before = structuredClone(tel.S.active)
     const dry = await ai('update_active_session', { dry_run: true, operations: [{ op: 'set_update', eid: 'e1', sid: 'a3', weight: 90 }] })

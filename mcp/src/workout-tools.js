@@ -132,10 +132,8 @@ async function deletedWorkout(cfg, id, opts) {
     if (e.status === 404) throw fail('EUNSUPPORTED', 'this openGym server keeps no journal of deleted workouts yet: update it, or restore from a backup in the app')
     throw e
   }
-  for (const c of r.body?.changes || []) {
-    for (const it of c.items || []) if (it?.before?.id === id && Array.isArray(it.before.entries)) return it.before
-  }
-  return null
+  // Newest first: a workout deleted twice comes back as it was the last time.
+  return (r.body?.deleted || []).find(d => d.key === 'workouts' && d.value?.id === id)?.value || null
 }
 
 export const restoreWorkout = {

@@ -1,10 +1,11 @@
 /* What was changed and taking it back: list_changes and undo_last_change. The journal is the
    server's own (api/changes.js): every save of the profile leaves an entry with what the records
    it touched were before, whoever made it, the app or an assistant. An undo is the server's as
-   well, so it can refuse when something changed since. */
+   well, so it can refuse when something changed since. The journal names records and keeps what they
+   were to itself; only deleted workouts and routines are handed out, to be put back. */
 import { z } from 'zod'
 import { apiConfig, apiFetch, profilePaths } from './api-client.js'
-import { budget, checkOwner, conflictAnswer, idemOf, needConfirm, fail } from './write-core.js'
+import { budget, checkOwner, conflictAnswer, idemOf, needConfirm, problemsAnswer, fail } from './write-core.js'
 import { invalidate } from './state.js'
 
 const noJournal = e => (e.status === 404 && !e.serverCode ? fail('EUNSUPPORTED', 'this openGym server keeps no journal of changes yet: update the server') : e)
@@ -12,36 +13,35 @@ const noJournal = e => (e.status === 404 && !e.serverCode ? fail('EUNSUPPORTED',
 export const listChanges = {
   name: 'list_changes',
   description: [
-    'List what was changed in the user\'s openGym, newest first: when, by whom (the app, or an assistant by name), a summary, the records it touched and whether it was undone.',
-    'Use it for "what did you change yesterday", to find the change_id for undo_last_change, and with deleted: true to find a deleted workout or routine that can come back (kept 90 days; restore_workout takes the workout_id).',
+    'List what was changed in the user\'s openGym, newest first: when, by whom (the app, or an assistant by name), a summary, the records it touched, whether it was undone and whether it still can be (`undoable`).',
+    'Use it for "what did you change yesterday", to find the change_id for undo_last_change, and with deleted: true to find a deleted workout or routine that can come back (kept 90 days; a workout with restore_workout {workout_id}, a routine with undo_last_change {change_id}).',
     'Only changes in what this connection may see are listed.',
   ].join(' '),
   schema: {
     limit: z.number().int().min(1).max(200).optional().describe('How many, 20 by default.'),
-    deleted: z.boolean().optional().describe('Only deleted workouts and routines that can be restored.'),
-    verbose: z.boolean().optional().describe('Also what each record was before the change.'),
+    deleted: z.boolean().optional().describe('The deleted workouts and routines that can come back, instead of the changes.'),
   },
   handler: async (p, { env = process.env, fetchImpl } = {}) => {
     const cfg = apiConfig(env)
     const q = new URLSearchParams({ limit: String(p.limit || 20), ...(p.deleted ? { deleted: '1' } : {}) })
     const r = await apiFetch(cfg, `${profilePaths(cfg).changes}?${q}`, fetchImpl ? { fetchImpl } : {}).catch(e => { throw noJournal(e) })
-    return { changes: (r.body?.changes || []).map(c => changeView(c, p.verbose || p.deleted)) }
+    return p.deleted ? { deleted: (r.body?.deleted || []).map(deletedView) } : { changes: (r.body?.changes || []).map(changeView) }
   },
 }
 
-function changeView(c, verbose) {
-  const items = (c.items || []).map(it => {
-    const { before, ...rest } = it
-    if (!verbose || before == null) return rest
-    // A deleted workout is told by what finds it again, not by all of its sets.
-    if (Array.isArray(before.entries)) return { ...rest, before: { workout_id: before.id, date: before.d, name: before.name || null, exercises: before.entries.length } }
-    return { ...rest, before }
-  })
-  return {
-    change_id: c.id, at: new Date(c.at).toISOString(), revision: c.rev ?? null, by: c.by || null, summary: c.summary || null, items,
-    ...(c.undone ? { undone: c.undone } : {}), ...(c.undoes ? { undoes: c.undoes } : {}),
-  }
-}
+const iso = t => (t ? new Date(t).toISOString() : null)
+const changeView = c => ({
+  change_id: c.id, at: iso(c.at), revision: c.rev ?? null, by: c.by || null, summary: c.summary || null, items: c.items || [],
+  // An import or a whole new profile: how many records of each kind, not which.
+  ...(c.counts ? { counts: c.counts } : {}),
+  undoable: c.undoable !== false, ...(c.undone ? { undone: c.undone } : {}), ...(c.undoes ? { undoes: c.undoes } : {}), ...(c.partial ? { partial: true } : {}),
+})
+// Told by what finds it again, not by all of its sets.
+const deletedView = d => ({
+  ...(d.key === 'workouts' ? { kind: 'workout', workout_id: d.value?.id ?? null, date: d.value?.d ?? null, exercises: (d.value?.entries || []).length }
+    : { kind: 'routine', routine_id: d.value?.id ?? null, exercises: (d.value?.ex || []).length }),
+  name: d.value?.name || null, deleted_at: iso(d.at), can_come_back_until: iso(d.until), by: d.by || null, change_id: d.change_id || null,
+})
 
 export const undoLastChange = {
   name: 'undo_last_change',
@@ -67,27 +67,52 @@ export const undoLastChange = {
       const r = await apiFetch(cfg, `${changes}?limit=200`, opts).catch(e => { throw noJournal(e) })
       const list = r.body?.changes || []
       const hit = p.change_id ? list.find(c => c.id === p.change_id) : list.find(c => c.by?.kind === 'mcp' && !c.undone && !c.undoes)
-      return { saved: false, dry_run: true, would_undo: hit ? changeView(hit, true) : null, ...(hit ? {} : { message: 'There is nothing to undo.' }) }
+      return { saved: false, dry_run: true, would_undo: hit ? changeView(hit) : null, ...(hit ? {} : { message: 'There is nothing to undo.' }) }
     }
     const idem = idemOf('undo_last_change', p)
-    const r = await apiFetch(cfg, changes + '/undo', { ...opts, method: 'POST', body: {
-      ...(p.change_id ? { id: p.change_id } : {}), ...(p.expected_revision != null ? { expectedRev: p.expected_revision } : {}),
-      change: { via: 'mcp', tool: 'undo_last_change', ...(idem ? { idem } : {}) },
-    } }).catch(e => { throw noJournal(e) })
-    const b = r.body || {}
-    if (r.status === 409 && b.code === 'undo-conflict') {
-      return { saved: false, conflict: true, code: 'UNDO_CONFLICT', blocked_by: b.items || b.conflicts || [], message: 'Nothing was undone: what that change touched was changed again since, and an undo would lose the newer edit. Show the user what is in the way and ask what they want.' }
+    let r
+    try {
+      r = await apiFetch(cfg, changes + '/undo', { ...opts, method: 'POST', body: {
+        ...(p.change_id ? { id: p.change_id } : {}), ...(p.expected_revision != null ? { expectedRev: p.expected_revision } : {}),
+        change: { via: 'mcp', tool: 'undo_last_change', ...(idem ? { idem } : {}) },
+      } })
+    } catch (e) {
+      if (e.serverCode === 'unknown-change' || e.serverCode === 'nothing-to-undo') return cannot(e.serverCode)
+      throw noJournal(e)
     }
-    if (r.status === 409) return conflictAnswer({ expected: p.expected_revision, revision: b.rev, message: 'The profile changed since that revision. Nothing was undone: look at list_changes again and ask the user.' })
-    invalidate()
+    const b = r.body || {}
+    if (r.status === 409) {
+      if (b.code === 'undo-conflict') {
+        return { saved: false, conflict: true, code: 'UNDO_CONFLICT', change_id: b.change_id ?? null, revision: b.rev ?? null, blocked_by: b.conflicts || [], message: 'Nothing was undone: what that change touched was changed again since, and an undo would lose the newer edit. Show the user what is in the way and ask what they want.' }
+      }
+      if (b.code in CANNOT) return cannot(b.code)
+      // The change was one of a workout in progress, and the phone is not in that workout any more.
+      if (b.sessionId !== undefined) return cannot(b.code === 'session-active' ? 'session-active' : 'session-over')
+      return conflictAnswer({ expected: p.expected_revision, revision: b.rev, message: 'The profile changed since that revision. Nothing was undone: look at list_changes again and ask the user.' })
+    }
     if (!b.replayed) spend.take()
+    // A change to the workout in progress goes back through the phone.
+    if (b.queued || r.status === 202) {
+      return { saved: false, queued: true, applied_on_phone: false, operation_id: b.id ?? null, undoes: b.undoes ?? p.change_id ?? null, ...(b.replayed ? { replayed: true } : {}), ...(b.warning ? { warning: b.warning } : {}), note: 'The phone takes this one back: it is undone once get_active_session {operation_id} says "applied".' }
+    }
+    invalidate()
     return {
-      saved: true, undone: b.undone || p.change_id || null, summary: b.summary || 'The change was undone', changed: b.changed || b.items || [],
+      saved: true, undone: b.undone || p.change_id || null, summary: 'The change was undone', changed: b.changed || [],
       revision: b.rev ?? null, change_id: b.change_id ?? null, ...(b.replayed ? { replayed: true } : {}),
-      // A change to the workout in progress goes back through the phone.
-      ...(b.queued ? { queued: true, operation_id: b.queued.id || b.queued, note: 'This one is applied by the phone: it is undone once get_active_session {operation_id} says "applied".' } : {}),
     }
   },
 }
+
+// Why there is nothing the server can take back: the user's to know, not an error to retry.
+const CANNOT = {
+  'nothing-to-undo': ['no change by an assistant is left to undo', 'list_changes shows what the app changed; to undo one of those pass its change_id'],
+  'unknown-change': ['there is no change with this change_id, or this connection does not see it', 'list_changes gives the ids'],
+  'already-undone': ['this change was undone already', 'to have it back, undo the undo: list_changes shows it'],
+  'not-undoable': ['what this change replaced is no longer kept (an import, a reset, or too long ago)', 'a deleted workout may still come back with restore_workout'],
+  'undo-pending': ['this undo is waiting for the phone already', 'it is applied when openGym is open on the phone; do not send it again'],
+  'session-active': ['another workout is in progress on the phone, so the discarded one cannot come back now', 'ask the user to finish or discard it first'],
+  'session-over': ['the workout this change belongs to is not in progress any more', 'if it was finished, correct it with update_workout'],
+}
+const cannot = code => problemsAnswer([{ code, field: 'change_id', problem: CANNOT[code][0], hint: CANNOT[code][1] }])
 
 export const CHANGE_TOOLS = [listChanges, undoLastChange]
