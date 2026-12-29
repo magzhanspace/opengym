@@ -197,12 +197,14 @@ export function saveWorkoutEdit(state, now = Date.now()) {
   }
   record.vol = workoutVolume(record)
   stampWorkout(record, now)
-  state.workouts[index] = record
+  const before = state.workouts
 
   // Badges are a claim about the sessions before each one. The edited session can earn one it now
-  // leads with, and a later one loses its own if the edit raised the bar above it — the same
-  // asymmetric rule a date move follows, so imported history never sprouts trophies.
-  state.workouts = rebuildPrHistory(state.workouts, exerciseIdsOf(current, record), record)
+  // leads with, and a later one loses its own if the edit raised the bar above it. A badge the
+  // edited session held and stood in front of goes to who leads now, as when it is deleted: a 200
+  // put right to 20 makes the 100 after it the record. One that held none hands none on, so
+  // imported history never sprouts trophies (lib/workout-date.js).
+  state.workouts = rebuildPrHistory(before.map((w, i) => (i === index ? record : w)), exerciseIdsOf(current, record), record, { before, gone: current, now })
   const saved = state.workouts.find(w => keyOf(w) === key)
   settleKeptWeights(state, current, saved)
   state.active = null

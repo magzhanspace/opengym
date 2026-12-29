@@ -10,7 +10,8 @@ import { applyEntryOps, entryHasWork, weightUnits } from './entry-ops.js'
 import { bodyweightProblem, resolveGym } from './log-workout.js'
 import { editCompletedSession, saveWorkoutEdit, lowerKeptWeights } from './session-edit.js'
 import { moveWorkout, setWorkoutDuration, rebuildPrHistory, legacySyncKey, durationMinOf, MAX_DURATION_MIN } from './workout-date.js'
-import { backfillStart, insertChronological } from './backfill.js'
+import { insertChronological } from './backfill.js'
+import { zoneOf, wallOf, momentOf } from './wall-clock.js'
 import { EXIDX, beatsWeight } from './exercises.js'
 import { NOTE_MAX, bestWeightForEntry } from './history.js'
 import { stampWorkout } from './sync-merge.js'
@@ -31,26 +32,6 @@ const nameOf = (S, id) => list(S?.customEx).find(c => c?.id === id)?.n || EXIDX[
 const exerciseIds = w => [...new Set(list(w?.entries).map(e => e?.id).filter(id => id != null))]
 const gone = id => ({ problems: [{ code: 'not-found', field: 'id', problem: `no workout with the id ${JSON.stringify(id ?? null)}`, hint: 'list the workouts again; it may have been deleted' }] })
 
-/* ---------- the clock a time is said in ---------- */
-
-// The wall clock of a moment, in `tz` or in this process's own zone: { d, t }.
-function wallOf(ms, tz) {
-  const p = Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
-    ...(tz ? { timeZone: tz } : {}), hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
-  }).formatToParts(new Date(ms)).map(x => [x.type, x.value]))
-  return { d: `${p.year}-${p.month}-${p.day}`, t: `${p.hour}:${p.minute}` }
-}
-const utcOf = ({ d, t }) => Date.parse(`${d}T${t}:00Z`)
-// The moment a wall clock says. Twice, because the zone's offset is read at a guess first.
-function momentOf(iso, time, tz) {
-  if (!tz) return backfillStart(iso, time)
-  const want = utcOf({ d: iso, t: time })
-  let at = want
-  for (let i = 0; i < 2; i++) at += want - utcOf(wallOf(at, tz))
-  return at
-}
-const zoneOk = tz => { try { new Intl.DateTimeFormat('en-CA', { timeZone: tz }); return true } catch { return false } }
-
 /**
  * Corrects one saved workout. `patch`: { date?, start?, duration_min?, name?, note?, bodyweight?,
  * gym?, operations? } with the operations of lib/entry-ops.js. A field that is absent stays as it
@@ -68,7 +49,7 @@ export function patchWorkout(S, id, patch, { now = Date.now(), unit, speedUnit, 
   if (!current) return gone(id)
   const p = patch && typeof patch === 'object' ? patch : {}
   const has = k => p[k] !== undefined
-  const zone = tz && zoneOk(tz) ? tz : null
+  const zone = zoneOf(tz)
   const U = weightUnits(S, unit)
   const problems = []
   const bad = (code, field, problem, hint, extra = {}) => { problems.push({ code, field, problem, ...(hint ? { hint } : {}), ...extra }) }
