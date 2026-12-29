@@ -54,7 +54,7 @@ const PAIRS = {
 
 describe.skipIf(!HAVE_API)('there and back in one batch', () => {
   let srv, ai
-  beforeAll(async () => { srv = await startServer({ [UID]: DOC() }); ai = await srv.assistant((await srv.token(UID, { ...ALL, notes: 'apply' })).token) }, 30000)
+  beforeAll(async () => { srv = await startServer({ [UID]: DOC(), u_coach: { ...DOC(), week: { [new Date(day(2) + 'T12:00:00Z').getUTCDay()]: ['r3'] }, queue: { ids: ['r1', 'r2'], since: Date.now() - 1000, startsOn: day(0), label: 'W1' }, dayPlan: { [day(2)]: 'r2' } } }); ai = await srv.assistant((await srv.token(UID, { ...ALL, notes: 'apply' })).token) }, 30000)
   afterAll(() => srv?.stop())
   const batch = (...ops) => ai('batch', { operations: ops.map(([tool, params]) => ({ tool, params })) })
 
@@ -63,6 +63,26 @@ describe.skipIf(!HAVE_API)('there and back in one batch', () => {
     const r = await batch([tool, there], [tool, back])
     expect(r, JSON.stringify(r)).toMatchObject({ saved: false, unchanged: true, change_id: null, revision: before._rev })
     expect(srv.stored(UID)).toEqual(before)
+  })
+  // One id alone may have the weekday's own routines beside it, a list of one is the whole day (queue.js overrideOn).
+  test('a coach session alone on its day is not the session with the weekday beside it', async () => {
+    const on = day(2), coach = await srv.assistant((await srv.token('u_coach', ALL)).token), one = () => coach('set_day_plan', { date: on, routine_ids: ['r2'] })
+    expect(await one()).toMatchObject({ saved: true, change_id: expect.any(String) })
+    expect(srv.stored('u_coach').dayPlan[on]).toEqual(['r2'])
+    expect(await one()).toMatchObject({ saved: false, unchanged: true })
+    // Any other routine is stored as itself.
+    expect(await coach('set_day_plan', { date: on, routine_ids: ['r3'] })).toMatchObject({ saved: true })
+    expect(srv.stored('u_coach').dayPlan[on]).toBe('r3')
+    expect(await coach('pin_session', { routine_id: 'r1', date: day(4) })).toMatchObject({ saved: true })
+    expect(srv.stored('u_coach').dayPlan[day(4)]).toBe('r1')
+  })
+  test('a planned routine in the archive and out is off its days, and that is saved', async () => {
+    const { dayPlan } = srv.stored(UID)
+    expect(dayPlan[day(2)]).toEqual(['r2'])
+    expect(await batch(['archive_routine', { routine_id: 'r2', archived: true }], ['archive_routine', { routine_id: 'r2', archived: false }])).toMatchObject({ saved: true })
+    expect(srv.stored(UID).dayPlan).toEqual({})
+    expect(await ai('undo_last_change', { confirm: true })).toMatchObject({ saved: true })
+    expect(srv.stored(UID).dayPlan).toEqual(dayPlan)
   })
   test('a weigh-in deleted and logged again as it was', async () => {
     const before = srv.stored(UID)

@@ -18,6 +18,7 @@ import { missingOf, scopeError } from './access.js'
 import { STAMPED_MAPS } from '../../frontend/src/lib/sync-merge.js'
 import { basesInUnit } from '../../frontend/src/lib/units.js'
 import { saidOfDay } from '../../frontend/src/lib/body-log.js'
+import { queueOf } from '../../frontend/src/lib/queue.js'
 import { userToday } from './clock.js'
 
 // Two writers racing the same profile resolve in a round or two; past that something keeps
@@ -152,17 +153,19 @@ function bare(v) {
 }
 // A check-in saved again has every field it could have, the ones not measured as null.
 const measured = ({ t, ...day }) => Object.fromEntries(Object.entries(day).filter(([, x]) => x != null && x !== '' && !(Array.isArray(x) && !x.length)))
-function said(key, v, zone) {
+function said(key, v, S) {
   if (!RECORDS.has(key) || !v || typeof v !== 'object') return JSON.stringify(canonical(v))
   let left = bare(v)
-  if (Array.isArray(v) && key === 'bodyweight') left = left.map(day => (isMap(day) ? saidOfDay(day, zone) : day))
+  if (Array.isArray(v) && key === 'bodyweight') left = left.map(day => (isMap(day) ? saidOfDay(day, userToday(S).zone) : day))
   if (Array.isArray(v) && key === 'measurements') left = left.map(day => (isMap(day) ? measured(day) : day))
-  // A day with one routine is that routine, or a list of it.
-  if (isMap(v) && PLANS.has(key)) left = Object.fromEntries(Object.entries(left).map(([k, x]) => [k, Array.isArray(x) && x.length === 1 ? x[0] : x]))
+  // A day with one routine is that routine, or a list of it. Not a date with a coach session: alone it has the
+  // weekday's own routines beside it, in a list it is the whole day (queue.js overrideOn).
+  const coach = key === 'dayPlan' ? queueOf(S)?.ids || [] : []
+  if (isMap(v) && PLANS.has(key)) left = Object.fromEntries(Object.entries(left).map(([k, x]) => [k, Array.isArray(x) && x.length === 1 && !coach.includes(x[0]) ? x[0] : x]))
   return Object.keys(left).length ? JSON.stringify(canonical(left)) : undefined
 }
 const sameDocument = (a, b) => [...new Set([...Object.keys(a), ...Object.keys(b)])]
-  .every(k => SYNC_NOTES.has(k) || JSON.stringify(a[k]) === JSON.stringify(b[k]) || said(k, a[k], userToday(a).zone) === said(k, b[k], userToday(b).zone))
+  .every(k => SYNC_NOTES.has(k) || JSON.stringify(a[k]) === JSON.stringify(b[k]) || said(k, a[k], a) === said(k, b[k], b))
 
 // A batch asks each of its tools for the change it would make, and saves them together (batch-tools.js).
 const collecting = new AsyncLocalStorage()
