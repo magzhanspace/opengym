@@ -135,7 +135,9 @@ const NO_ENTRY = { undoable: false, warning: 'This was saved, but the openGym se
    sync notes for itself, the stamps on a record and the order of keys are no change of the user's. A
    save of nothing would get no entry there, and the next undo would take back the change before it. */
 const SYNC_NOTES = new Set(['_rev', '_wid', '_wids', '_ts', '_unstamped', '_prior', 'deleted', 'edited', 'undone'])
-const STAMPS = new Set(['_ts', '_f', '_u'])
+// `wAt`: when the weight of a routine's exercise was typed (progression.js). Since when a routine is in the
+// archive and a note is settled is not compared either, only that it is.
+const STAMPS = new Set(['_ts', '_f', '_u', 'wAt']), SINCE = new Set(['archivedAt', 'resolvedAt'])
 // Lists and maps of records: one with nothing in it is as good as none.
 const RECORDS = new Set([...STAMPED_MAPS, 'workouts', 'routines', 'customEx', 'bodyweight', 'measurements', 'gymCards', 'equipProfiles', 'week', 'dayPlan', 'exWeights', 'exNotes'])
 const PLANS = new Set(['week', 'dayPlan'])
@@ -146,7 +148,7 @@ const isStampOnly = (x, was) => isMap(x) && !Object.keys(x).length && Object.key
 function bare(v) {
   if (Array.isArray(v)) return v.map(bare)
   if (!isMap(v)) return v
-  return Object.fromEntries(Object.entries(v).filter(([k]) => !STAMPS.has(k)).map(([k, x]) => [k, bare(x), x]).filter(([, x, was]) => !isStampOnly(x, was)))
+  return Object.fromEntries(Object.entries(v).filter(([k]) => !STAMPS.has(k)).map(([k, x]) => [k, SINCE.has(k) ? !!x : bare(x), x]).filter(([, x, was]) => !isStampOnly(x, was)))
 }
 // A check-in saved again has every field it could have, the ones not measured as null.
 const measured = ({ t, ...day }) => Object.fromEntries(Object.entries(day).filter(([, x]) => x != null && x !== '' && !(Array.isArray(x) && !x.length)))
