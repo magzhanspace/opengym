@@ -2062,6 +2062,7 @@ paths:
                   change_id: { type: string, description: The line this write got in the journal (`GET /api/changes`). }
                   replayed: { type: boolean, description: The same `change.idem` was answered before; nothing was written. }
                   result: { description: 'With `replayed`: the `change.result` of the first request.' }
+        '503': { description: 'With `change.require_journal`: the way back could not be stored, so nothing was saved (`ENOJOURNAL`). Also when the stored profile cannot be read.' }
         '410': { description: 'What `change.restores` names is not among the deleted entries any more (`EGONE`); nothing was saved.' }
         '422': { description: 'The idempotency key was used for another request (`idempotency-mismatch`).' }
         '409':
