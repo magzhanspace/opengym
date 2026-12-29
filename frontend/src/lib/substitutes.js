@@ -3,7 +3,7 @@
 // place, lib/exercise-substitutes.js; here is what the place has for them and whether the weight the
 // user works at can be made there.
 import { allExercises, exerciseOf, isAssisted, isCardio } from './exercises.js'
-import { substituteTiers } from './exercise-substitutes.js'
+import { relatedSubstitutes, substituteTiers, suggestedSubstitutes } from './exercise-substitutes.js'
 import { sameMuscleFirst } from './similar-exercises.js'
 import { ACC_V, ALL_EQUIPMENT, accessoriesOf, activeProfile, cleanKit, exAvailable, kitOf, profileEquipment } from './equipment.js'
 import { KIND_BY_ID, NO_MACHINE, machineKindOf, profileMachines } from './machine-kinds.js'
@@ -17,8 +17,10 @@ import { phaseForSet } from './workout-model.js'
 const tidy = w => Math.round(w * 1000) / 1000
 
 /** The closest few of `list` to swap `exercise` for: the first kind of match that has any. */
-export const closestSubstitutes = (list, exercise, max = 3) =>
-  (substituteTiers(list, exercise).find(tier => tier.list.length)?.list || []).slice(0, max)
+export function closestSubstitutes(list, exercise, max = 3) {
+  const close = suggestedSubstitutes(list, exercise, max)
+  return close.length ? close : relatedSubstitutes(list, exercise, max)
+}
 
 /**
  * The state as a place has it, filter on: gym `gymId`, or a bare list of equipment (with your own kit
