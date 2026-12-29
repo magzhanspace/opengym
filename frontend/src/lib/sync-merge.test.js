@@ -147,6 +147,19 @@ describe('mergeStates', () => {
       expect(mergeStates(noLater, edited).exWeights.sq).toEqual({ w: 85, d: '2026-08-01' })
     })
 
+    // What the edit itself decided about the sets both copies have is not decided again: a heavier set
+    // put right in an old session is not handed out as the next weight, and the day stays its own.
+    it('keeps the editing copy\'s kept load as it is while the other copy logged nothing new', () => {
+      const w2 = { ...workout('w2', '2026-09-03'), entries: [set(60)] }
+      const old = base({ _ts: 200, workouts: [logged([set(50)]), w2], exWeights: { sq: { w: 60, d: '2026-09-03' } } })
+      const heavier = base({ _ts: 100, workouts: [stampWorkout(logged([set(70)]), 100), w2], exWeights: { sq: { w: 60, d: '2026-09-03' } } })
+      const moved = base({ _ts: 100, workouts: [stampWorkout({ ...logged([set(80)]), d: '2026-09-02' }, 100), w2], exWeights: { sq: { w: 80, d: '2026-09-01' } } })
+      for (const [edited, kept] of [[heavier, { w: 60, d: '2026-09-03' }], [moved, { w: 80, d: '2026-09-01' }]]) {
+        expect(mergeStates(old, edited).exWeights.sq).toEqual(kept)
+        expect(mergeStates(edited, old).exWeights.sq).toEqual(kept)
+      }
+    })
+
     it('keeps assisted-machine kept loads ordered by less help', () => {
       const edited = base({ _ts: 100, workouts: [stampWorkout(logged([set(20, '0017')]), 100)], exWeights: { '0017': { w: 20, d: '2026-09-01' } } })
       const stale = base({ _ts: 200, workouts: [logged([set(30, '0017')])], exWeights: { '0017': { w: 30, d: '2026-09-01' } } })
