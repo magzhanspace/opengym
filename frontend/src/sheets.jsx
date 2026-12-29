@@ -34,7 +34,7 @@ import { FormVideosSection } from './components/SetVideo.jsx'
 import { workoutSetVideos } from './lib/set-videos.js'
 import { entryPhotosOf } from './lib/entry-photos.js'
 import { entryPhotoSheet, EntryPhotoStrip } from './components/EntryPhotos.jsx'
-import { mediaOf, normalizeMediaRef, cleanUrl, workoutMediaOf } from './lib/media-refs.js'
+import { mediaOf, normalizeMediaRef, workoutMediaOf } from './lib/media-refs.js'
 import { syncMedia } from './lib/media-sync.js'
 import { voiceOnlyNow } from './components/VoiceNoteButton.jsx'
 import LineChart from './components/LineChart.jsx'
@@ -45,6 +45,7 @@ import { cleanBackups, cleanBackupConfigs, withBackups, MAX_BACKUPS, backupSlotC
 import { replaceSlotExercise } from './lib/routines.js'
 import KitChips from './components/KitChips.jsx'
 import { normalizeAliases } from './lib/exercise-aliases.js'
+import { customExerciseForm, checkCustomExercise, saveCustomExercise } from './lib/custom-exercise.js'
 import ExerciseAliasesEditor, { ExerciseAliasesField, ExerciseAliasesLink } from './components/ExerciseAliases.jsx'
 import { SG_NAME_MAX } from './lib/superset-meta.js'
 import { cleanCircuit, defaultCircuit, RUNWALK, RUNWALK_WARM, applyProgramAdvances, withoutAdvances } from './lib/circuit.js'
@@ -64,7 +65,7 @@ import { suggestedSubstitutes, relatedSubstitutes } from './lib/exercise-substit
 import { backupSuggestions } from './lib/backup-suggestions.js'
 import { refusalsFor, markUsed } from './lib/session-targets.js'
 import { isGymSplit, brandAt, withExGym, currentGymId, cleanBrand, BRAND_MAX, placesOf, onlyPlace } from './lib/gym-split.js'
-import { exerciseMuscleSnapshot, loadOfWorkouts, MUSCLES, MUSCLE_NAME, muscleWeightsOf, muscleGroupsOf, hasExplicitMuscleMetadata, inMuscleOrder, canonicalMuscle, MUSCLE_MODEL } from './lib/muscles.js'
+import { exerciseMuscleSnapshot, loadOfWorkouts, MUSCLES, MUSCLE_NAME, muscleWeightsOf, inMuscleOrder, canonicalMuscle } from './lib/muscles.js'
 import { mergeImport, importHasWeighIn } from './lib/import-csv.js'
 import { addWeighIn, editWeighIn, removeWeighIn, restoreWeighIn, readingsOf, readingTime, allReadings, defaultTimeFor, cleanTime, timeOf, dailyModeOf, DEFAULT_TIME } from './lib/weigh-ins.js'
 import { parseImportFile, mergeImportedRoutines, freshRoutines } from './lib/import-apps.js'
@@ -1794,42 +1795,30 @@ export const addToRoutineSheet = ex => ui().openSheet(close => <AddToRoutine ex=
 function CustomExForm({ existing, prefill, onDone, close }) {
   const nameRef = useRef(null)
   const onNameFocus = useSheetKeyboard(nameRef)
-  const [n, setN] = useState(existing ? existing.n : (prefill || ''))
-  const [aliases, setAliases] = useState(() => normalizeAliases(existing?.aliases).join(', '))
+  const form = useMemo(() => customExerciseForm(existing), []) // eslint-disable-line react-hooks/exhaustive-deps
+  const [n, setN] = useState(existing ? form.name : (prefill || ''))
+  const [aliases, setAliases] = useState(form.aliases.join(', '))
   const [aliasesOpen, setAliasesOpen] = useState(false)
-  const [bp, setBp] = useState(existing ? existing.bp : '')
-  const [eq, setEq] = useState(existing ? (existing.eq || '') : '')
+  const [bp, setBp] = useState(form.bp)
+  const [eq, setEq] = useState(form.eq)
   // Your own kit it needs (#323): it then shows only at gyms whose profile has it.
-  const [kit, setKit] = useState(() => kitOf(existing))
+  const [kit, setKit] = useState(form.kit)
   const knownKitList = knownKit(useStore.getState().S)
   const storedEq = existing && typeof existing.eq === 'string' && existing.eq && !ALL_EQUIPMENT.includes(existing.eq) ? existing.eq : null
-  const [desc, setDesc] = useState(existing ? (existing.desc || '') : '')
+  const [desc, setDesc] = useState(form.desc)
   const [media, setMedia] = useState(() => mediaOf(existing))
   // Whether this form changed the media at all. An edit that did not touch it writes back what the
   // exercise had, byte for byte: a ref from a newer version of the app (a codec or type this one
   // does not know) reads as nothing here, and re-normalizing it on a rename would delete it on
   // every device.
   const [mediaTouched, setMediaTouched] = useState(false)
-  const [url, setUrl] = useState(existing && typeof existing.url === 'string' ? existing.url : '')
+  const [url, setUrl] = useState(form.url)
   const onMedia = patch => {
     if ('media' in patch) { setMedia(patch.media); setMediaTouched(true) }
     if ('url' in patch) setUrl(patch.url)
   }
-  // Saved before the 1.4.5 split (#638, no `mv: 2`): "Lats & upper back" was one muscle, so it
-  // opens as both. A plain "Shoulders" stays as it is, a chip of its own until it is swapped for a head.
-  const legacyEx = !!existing && existing.mv !== MUSCLE_MODEL
-  const fromLegacy = list => (legacyEx ? [...new Set(list.flatMap(m => (m === 'upper-back' ? ['lats', 'upper-back'] : [m])))] : list)
-  const [primaries, setPrimaries] = useState(() => {
-    if (existing && Array.isArray(existing.primaries) && existing.primaries.length) return fromLegacy([...existing.primaries])
-    if (existing?.bp === 'cardio') return ['cardiovascular system']
-    const norm = hasExplicitMuscleMetadata(existing || {}) ? muscleGroupsOf(existing || {}) : []
-    return norm.length ? [norm[0]] : []
-  })
-  const [secondaries, setSecondaries] = useState(() => {
-    if (existing && Array.isArray(existing.primaries) && existing.primaries.length) return fromLegacy([...(existing.secondaries || [])])
-    const norm = hasExplicitMuscleMetadata(existing || {}) ? muscleGroupsOf(existing || {}) : []
-    return norm.slice(1)
-  })
+  const [primaries, setPrimaries] = useState(form.primaries)
+  const [secondaries, setSecondaries] = useState(form.secondaries)
   // Every primary chip this sheet saw a tap on, in that order. `primaries` alone cannot say what the
   // user reached for first: an existing exercise seeds it in the map's order, because that is how the
   // muscles are stored. The taps are the only record of the user's own order, and they decide the
@@ -1842,50 +1831,20 @@ function CustomExForm({ existing, prefill, onDone, close }) {
     setPrimaries(current => current.includes(value) ? current.filter(m => m !== value) : [...current, value])
   }
   const toggleSecondary = value => setSecondaries(current => current.includes(value) ? current.filter(m => m !== value) : [...current, value])
+  // What is refused and what is stored is lib/custom-exercise.js, which an assistant saves through too.
   const save = () => {
     const name = n.trim()
-    if (!name) { toast(t('Give it a name')); return }
-    if (!bp) { toast(t('Pick a body part')); return }
-    if (!eq) { toast(t('Pick equipment')); return }
-    // An exercise kept under its own name is not a duplicate, even when the catalogue has one
-    // spelled the same (an imported "trap bar deadlift"): only a new or changed name is checked.
-    const renamed = !existing || name.toLowerCase() !== String(existing.n || '').trim().toLowerCase()
-    const dup = renamed && allExercises(S()).find(e => e.n.toLowerCase() === name.toLowerCase() && e.id !== (existing || {}).id)
-    if (dup) { toast(t('“{0}” already exists', dup.n)); return }
-    const d = desc.trim().slice(0, 1000)
-    // An empty field removes the link; anything else has to be a web address.
-    const link = url.trim() ? cleanUrl(url) : null
-    if (url.trim() && !link) { toast(t('That link is not a web address')); return }
     const keepMedia = !!existing && !mediaTouched
+    const input = { name, bp, eq, desc, primaries, secondaries, taps: primaryTaps, aliases, kit, url, ...(keepMedia ? {} : { media }) }
+    const why = checkCustomExercise(S(), input, { id: existing?.id })[0]
+    if (why) {
+      toast(why.code === 'name' ? t('Give it a name') : why.code === 'body_part' ? t('Pick a body part') : why.code === 'equipment' ? t('Pick equipment')
+        : why.code === 'duplicate' ? t('“{0}” already exists', why.candidates[0].name) : t('That link is not a web address'))
+      return
+    }
     const ref = keepMedia ? null : normalizeMediaRef(media)
-    // Stored in the map's order, not the order the chips were tapped in — the tags on the exercise
-    // used to shuffle with every edit.
-    const prim = bp === 'cardio' ? ['cardiovascular system'] : inMuscleOrder(primaries)
-    const sm = inMuscleOrder(secondaries.filter(m => !prim.includes(m)))
-    const groups = [...prim, ...sm]
-    // The one-word target (the library row, the picker, the Muscles view) is not the sorted list's
-    // head — a hip thrust with Traps as an extra primary is not a Traps exercise. It is the primary
-    // tapped first, and an edit keeps the exercise's target as long as that muscle is still a primary.
-    // Once that muscle is gone the next answer is the first one tapped here that survived — a tap that
-    // only turned a chip off says nothing and is skipped with it. The sorted list is the last resort,
-    // for the user who drops the target and adds nothing in its place.
-    const tg = (existing && prim.includes(existing.tg)) ? existing.tg : (primaryTaps.find(m => prim.includes(m)) || prim[0] || '')
-    let id = existing && existing.id
-    const extra = c => {
-      c.aliases = normalizeAliases(aliases)
-      if (kit.length) c.kit = kit; else delete c.kit
-      if (!keepMedia) { if (ref) c.media = ref; else delete c.media }
-      if (link) c.url = link; else delete c.url
-    }
-    if (existing) update(s => { const c = (s.customEx || []).find(x => x.id === id); if (c) {
-      c.n = name; c.bp = bp; c.desc = d; c.tg = tg; c.sm = sm; c.muscleGroups = groups; c.primaries = prim; c.secondaries = sm; c.eq = eq
-      c.mv = MUSCLE_MODEL
-      extra(c)
-    } })
-    else {
-      id = 'c' + uid()
-      update(s => { const c = { id, n: name, bp, desc: d, tg, sm, muscleGroups: groups, primaries: prim, secondaries: sm, eq, custom: true, mv: MUSCLE_MODEL }; extra(c); (s.customEx = s.customEx || []).push(c) })
-    }
+    let id = existing?.id
+    update(s => { id = saveCustomExercise(s, input, { id: existing?.id }).exercise?.id || id })
     // The file goes to the server now rather than after the state's own debounce: another device
     // that sees the reference first shows a tile until it arrives.
     if (ref) syncMedia({ force: true })

@@ -34,6 +34,10 @@ export const TOOL_NEEDS = {
   undo_last_change: all(any(W2, P2, ['bodyweight', 'apply'], ['measurements', 'apply'], L2)),
   get_active_session: all(L),
   update_active_session: all(L2), start_session: all(L2), finish_session: all(L2), discard_session: all(L2),
+  log_bodyweight: all(['bodyweight', 'apply']), delete_bodyweight: all(['bodyweight', 'apply'], D),
+  get_measurements: all(['measurements', 'view']), log_measurements: all(['measurements', 'apply']), delete_measurements: all(['measurements', 'apply'], D),
+  // The user's own exercises belong to plans and to workouts alike (api/tokens.js customEx).
+  create_exercise: all(any(P2, W2)), update_exercise: all(any(P2, W2)),
 }
 
 const RANK = { off: 0, view: 1, apply: 2 }
@@ -110,6 +114,12 @@ const GROUPS = [
   ['read training: list_workouts, get_workout, estimate_1rm, muscle_balance', 'list_workouts'],
   ['read the plan: list_routines, get_routine, preview_session, get_week_plan, get_programme', 'list_routines'],
   ['read body weight: get_bodyweight', 'get_bodyweight'],
+  ['log or correct body weight: log_bodyweight', 'log_bodyweight'],
+  ['delete a weigh-in: delete_bodyweight', 'delete_bodyweight'],
+  ['read body measurements: get_measurements', 'get_measurements'],
+  ['log or change body measurements: log_measurements', 'log_measurements'],
+  ['delete a check-in of measurements: delete_measurements', 'delete_measurements'],
+  ['add or change the user\'s own exercises: create_exercise, update_exercise', 'create_exercise'],
 ]
 
 export function instructionsFor(scopes = null) {

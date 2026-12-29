@@ -25,7 +25,8 @@ import { loadOfWorkouts, rankOf, levelsOf } from '../../frontend/src/lib/muscles
 import { policyFor, profileRule } from '../../frontend/src/lib/progression.js'
 import { buildSessionEntries, startsFromLast } from '../../frontend/src/lib/session-start.js'
 import { programmesOf, programmeStatus, programmeRoutineIds } from '../../frontend/src/lib/programmes.js'
-import { readingsOf, dailyModeOf } from '../../frontend/src/lib/weigh-ins.js'
+import { dailyModeOf } from '../../frontend/src/lib/weigh-ins.js'
+import { weighInsOf } from '../../frontend/src/lib/body-log.js'
 import { setVideosOf, setVideoCount } from '../../frontend/src/lib/set-videos.js'
 import { withIds } from '../../frontend/src/lib/session-ids.js'
 import { syncKeyOf } from '../../frontend/src/lib/workout-date.js'
@@ -420,7 +421,7 @@ export const getWorkout = {
 /** get_bodyweight — recent weigh-ins with the goal line. */
 export const getBodyweight = {
   name: 'get_bodyweight',
-  description: 'Get the body-weight log: one entry per day, chronological, with the day\'s weight, current goal, deltas vs goal (signed positive = above goal), and a latest summary. A day can hold several weigh-ins: each entry lists them under `readings` with their local time (HH:MM, null when unknown), and the day\'s `weight` is the one the profile\'s daily-value setting picks (`daily_value`: first = morning, avg = average of the day, last). Useful for "am I trending toward my weight goal?" questions.',
+  description: 'Get the body-weight log: one entry per day, chronological, with the day\'s weight, current goal, deltas vs goal (signed positive = above goal), and a latest summary. A day can hold several weigh-ins: each entry lists them under `readings` with their local time (HH:MM, null when unknown), and the day\'s `weight` is the one the profile\'s daily-value setting picks (`daily_value`: first = morning, avg = average of the day, last). `revision` is what log_bodyweight and delete_bodyweight take as expected_revision. Useful for "am I trending toward my weight goal?" questions.',
   schema: {
     from: isoDate().optional().describe('Inclusive start date YYYY-MM-DD.'),
     to: isoDate().optional().describe('Inclusive end date YYYY-MM-DD. Defaults to today.')
@@ -428,7 +429,7 @@ export const getBodyweight = {
   handler: ({ from, to }) => {
     const S = getState()
     if (!S) return noState()
-    const goal = S.targetW || null
+    const goal = S.targetW || null, { zone } = userToday(S)
     // Same documented default as list_workouts: a future-dated weigh-in is not "latest".
     const hi = to || todayIso(S)
     const bw = (S.bodyweight || []).filter(b => {
@@ -447,8 +448,10 @@ export const getBodyweight = {
         date: b.d,
         weight: b.w,
         delta_vs_goal: goal != null ? Math.round((b.w - goal) * 10) / 10 : null,
-        readings: readingsOf(b).map(r => ({ time: r.at || null, weight: r.w, ...(r.src ? { source: r.src } : {}) }))
-      }))
+        // On the user's clock: a weigh-in from before they had a time takes it from when it was typed.
+        readings: weighInsOf(b, zone).map(({ id, ...r }) => r)
+      })),
+      revision: typeof S._rev === 'number' ? S._rev : null
     }
   }
 }
