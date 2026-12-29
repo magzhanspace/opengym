@@ -24,6 +24,7 @@ import { buildSessionEntries, startsFromLast } from '../../frontend/src/lib/sess
 import { programmesOf, programmeStatus, programmeRoutineIds } from '../../frontend/src/lib/programmes.js'
 import { readingsOf, dailyModeOf } from '../../frontend/src/lib/weigh-ins.js'
 import { setVideosOf, setVideoCount } from '../../frontend/src/lib/set-videos.js'
+import { withIds } from '../../frontend/src/lib/session-ids.js'
 
 /* ---------- helpers ---------- */
 
@@ -34,6 +35,7 @@ import { setVideosOf, setVideoCount } from '../../frontend/src/lib/set-videos.js
 // as a zod refine that is a -32602 at the SDK boundary instead of a confident wrong answer.
 const localIso = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0')
 const todayIso = () => localIso(new Date())
+const hhmm = t => { const d = new Date(t); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0') }
 export const isoDate = () => z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'must be YYYY-MM-DD').refine(
   v => { const d = new Date(v + 'T12:00:00'); return !Number.isNaN(d.getTime()) && localIso(d) === v },
   { message: 'not a date the calendar has (YYYY-MM-DD)' }
@@ -65,13 +67,17 @@ export function entryView(e, S, speedUnit = speedUnitOf(S)) {
   const cfg = { ...(e.target || {}), id: e.id }
   const mode = modeOf(cfg)
   return {
+    ...(e.eid ? { eid: e.eid } : {}),
     id: e.id,
     name: ex.n,
     body_part: ex.bp || null,
     mode,
     target: e.target || null,
+    ...(e.note ? { note: e.note } : {}),
     sets: (e.sets || []).map(s => ({
+      ...(s.sid ? { sid: s.sid } : {}),
       done: !!s.done,
+      ...(isWarmupRow(s) ? { type: 'warmup' } : {}),
       // Cardio in the profile's speed unit (mph on an lb profile that never chose), as the app shows it.
       label: setLabel(e.id, { ...s, done: undefined }, cfg, speedUnit),
       // Taken to failure (the app's "F"): RIR 0 for effort when nothing was rated by hand.
@@ -81,6 +87,9 @@ export function entryView(e, S, speedUnit = speedUnitOf(S)) {
       sec: Number(s.sec) || 0,
       min: Number(s.min) || 0,
       speed: Number(s.speed) || 0,
+      ...(s.incline ? { incline: s.incline } : {}),
+      ...(s.rir != null ? { rir: s.rir } : {}),
+      ...(s.rpe != null ? { rpe: s.rpe } : {}),
       // The set's own note (set menu → Note in the app), when it has one.
       ...(setNoteOf(s) ? { note: setNoteOf(s) } : {}),
       // The set's colour tag (set menu → Colour tag), the lifter's own code: "red", "blue", …
@@ -299,6 +308,7 @@ export const listWorkouts = {
     const filtered = matching.slice(0, lim)
     return {
       unit: S.unit || 'kg',
+      revision: typeof S._rev === 'number' ? S._rev : null,
       // total_count is all-time and predates the filter — kept as it is, since callers read it
       // that way. matching_count is how many are in the from/to range, and truncated says the
       // limit cut the list: without them "how many sessions did I do in March" was unanswerable,
@@ -334,10 +344,41 @@ export const listWorkouts = {
 // Where a workout was done: the name of the gym (equipment profile) the app recorded (#808).
 const gymOf = w => (w && w.gym && typeof w.gym === 'object' && String(w.gym.name || '').trim()) || null
 
+/** One finished workout as get_workout reads it, with the ids update_workout names its parts by:
+ *  `eid` for an exercise in it, `sid` for a set. A workout from before the app stored them gets
+ *  the ids its first edit will store (lib/session-ids.js), the same every time it is read. */
+export function workoutView(stored, S) {
+  const w = withIds(stored)
+  return {
+    id: w.id || null,
+    date: w.d,
+    start: w.start ? hhmm(w.start) : null,
+    routine_id: w.routineId || null,
+    routine_name: w.name || null,
+    unit: S.unit || 'kg',
+    bodyweight_at_workout: w.bw || null,
+    gym: gymOf(w),
+    ...(w.note ? { note: w.note } : {}),
+    volume: workoutVolume(w),
+    sets_done: setsDone(w),
+    sets_planned: setUnitsTotal(w.entries),
+    duration: w.end && w.start ? friendlyDuration(w.end - w.start) : null,
+    prs: (w.prs || []).map(id => {
+      const ex = exerciseOf(id, S)
+      return ex.missing ? id : ex.n
+    }),
+    entries: (w.entries || []).map(e => entryView(e, S)),
+    // The number of sets filmed that day (form videos), nothing about the videos themselves.
+    ...(setVideoCount(w) ? { form_videos: setVideoCount(w) } : {}),
+    // What update_workout and delete_workout take as expected_revision.
+    revision: typeof S._rev === 'number' ? S._rev : null,
+  }
+}
+
 /** get_workout — full entry/set breakdown for one date. */
 export const getWorkout = {
   name: 'get_workout',
-  description: 'Get the full breakdown of one workout: every exercise, its mode (reps/time/cardio), the target, and per-set labels (e.g. "5 @ 60 kg", "1:30 · 20 kg"), and form_videos: how many sets the user filmed (a count only; the videos are never shared). Identify it by workout_id (from list_workouts) or by date. Use list_workouts first if you don\'t know either.',
+  description: 'Get the full breakdown of one workout: every exercise with its `eid`, its mode (reps/time/cardio) and target, every set with its `sid` and a label (e.g. "5 @ 60 kg", "1:30 · 20 kg"), the `revision` a correction can be held to, and form_videos: how many sets the user filmed (a count only; the videos are never shared). Identify it by workout_id (from list_workouts) or by date. Use list_workouts first if you don\'t know either. To correct what it shows, pass the eid and sid to update_workout.',
   schema: {
     date: isoDate().optional().describe('The workout date as YYYY-MM-DD. If two sessions share that date, the answer lists them instead and asks for a workout_id.'),
     workout_id: z.string().min(1).optional().describe('The id from list_workouts. Preferred: it names one session even on a day with two.')
@@ -373,26 +414,7 @@ export const getWorkout = {
     } else {
       const e = new Error('get_workout needs either workout_id or date'); e.code = 'EINVAL'; throw e
     }
-    return {
-      id: w.id || null,
-      date: w.d,
-      routine_id: w.routineId || null,
-      routine_name: w.name || null,
-      unit: S.unit || 'kg',
-      bodyweight_at_workout: w.bw || null,
-      gym: gymOf(w),
-      volume: workoutVolume(w),
-      sets_done: setsDone(w),
-      sets_planned: setUnitsTotal(w.entries),
-      duration: w.end && w.start ? friendlyDuration(w.end - w.start) : null,
-      prs: (w.prs || []).map(id => {
-        const ex = exerciseOf(id, S)
-        return ex.missing ? id : ex.n
-      }),
-      entries: (w.entries || []).map(e => entryView(e, S)),
-      // The number of sets filmed that day (form videos), nothing about the videos themselves.
-      ...(setVideoCount(w) ? { form_videos: setVideoCount(w) } : {})
-    }
+    return workoutView(w, S)
   }
 }
 

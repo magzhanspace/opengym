@@ -5,11 +5,12 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { TOOLS } from './tools.js'
 import { WRITE_TOOLS } from './write-tools.js'
 import { ROUTINE_TOOLS } from './routine-tools.js'
+import { CHANGE_TOOLS } from './change-tools.js'
 import { TOOL_NEEDS, toolAllowed, missingOf, scopeError, scopeAnswer, instructionsFor } from './access.js'
 
 export { TOOL_NEEDS, toolAllowed }
 export const VERSION = '0.3.0'
-export const ALL_TOOLS = [...TOOLS, ...WRITE_TOOLS, ...ROUTINE_TOOLS]
+export const ALL_TOOLS = [...TOOLS, ...WRITE_TOOLS, ...ROUTINE_TOOLS, ...CHANGE_TOOLS]
 
 const READ_ONLY = new Set([...TOOLS.map(t => t.name), 'list_changes', 'get_active_session'])
 const DESTRUCTIVE = new Set(['delete_routine', 'delete_workout', 'finish_session', 'discard_session', 'undo_last_change'])

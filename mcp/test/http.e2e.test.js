@@ -133,7 +133,7 @@ describe.skipIf(!HAVE_API)('MCP over HTTP with scoped tokens', () => {
   })
 
   test('plans at apply: create, update over the exact revision, delete with confirm, and nothing else', async () => {
-    const { token } = await makeToken(A, { plans: 'apply', workouts: 'view' })
+    const { token } = await makeToken(A, { plans: 'apply', workouts: 'view', delete: 'apply' })
     const client = await connect(token)
     const names = (await client.listTools()).tools.map(t => t.name)
     expect(names).toEqual(expect.arrayContaining(['create_routine', 'update_routine', 'delete_routine', 'list_routines']))

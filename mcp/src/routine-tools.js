@@ -15,7 +15,7 @@ import { writeProfile, writeFields, problemsAnswer, needConfirm } from './write-
 import { createRoutine, updateRoutine, removeRoutine, routineWeekdays, ROUTINE_LIMITS, WEEKDAYS } from '../../frontend/src/lib/routine-write.js'
 
 // The routine as get_routine reads it, from the document just built.
-const routineView = (S, id) => {
+export const routineView = (S, id) => {
   const p = currentProfile()
   const v = withProfile({ ...(p || {}), state: S, user: p?.user || { id: localUid() || 'profile', name: '' } }, () => getRoutine.handler({ routine_id: id }))
   delete v.revision

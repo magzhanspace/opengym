@@ -105,5 +105,6 @@ export async function apiFetch(cfg, path, { method = 'GET', body, timeoutMs = TI
   if (res.status === 429) throw fail('ERATE', 'the openGym server says this token made too many requests; wait a minute and try again', { status: 429 })
   if (res.status === 413) throw fail('ETOOBIG', 'the profile is larger than the server accepts in one write (MAX_BODY); nothing was saved')
   const said = data && typeof data.error === 'string' ? `: ${data.error.slice(0, 200)}` : ''
-  throw fail('EAPI', `the openGym server answered ${res.status}${said}`, { status: res.status })
+  // The server's own code tells "no such change" from "no such route" (an older server).
+  throw fail('EAPI', `the openGym server answered ${res.status}${said}`, { status: res.status, serverCode: typeof data?.code === 'string' ? data.code : null })
 }
