@@ -17,7 +17,7 @@ function stub(docs) {
     const send = (c, b) => { res.writeHead(c, { 'content-type': 'application/json' }); res.end(JSON.stringify(b)) }
     const who = docs[(req.headers.authorization || '').slice(7)]
     if (!who) return send(401, { error: 'no' })
-    if (req.url === '/api/me' || req.url === '/api/token/me') return send(200, { user: { id: who.id, name: who.id }, ...(req.url.includes('token') ? { token: { scopes: { plans: 'view' } } } : {}) })
+    if (req.url === '/api/me' || req.url === '/api/token/me') return send(200, { user: { id: who.id, name: who.id }, ...(req.url.includes('token') ? { token: { scopes: who.scopes || { plans: 'view' } } } : {}) })
     if (req.url.endsWith('/data/rev')) return send(200, { rev: who.rev })
     if (req.url.endsWith('/data')) return send(200, { state: who.doc, rev: who.rev })
     send(404, {})
@@ -49,6 +49,49 @@ describe('remote profile', () => {
     t.invalidate()
     await t.refresh()
     expect(hits.at(-1)).toBe('GET /api/token/data')
+  })
+
+  test('rights changed in Settings: the document is read again, though its revision did not move', async () => {
+    const token = 'ogt_' + 'z'.repeat(43)
+    const who = { id: 'u3', doc: doc('A'), rev: 4, scopes: { plans: 'view' } }
+    const { base, hits } = await stub({ [token]: who })
+    const t = createRemoteProfile({ base, token })
+    await t.refresh()
+    who.scopes = { workouts: 'view', plans: 'view' }
+    who.doc = { ...doc('A'), workouts: [{ id: 'w1' }] }
+    await t.me({ fresh: true })
+    await t.refresh()
+    expect(t.snapshot()).toMatchObject({ scopes: { workouts: 'view' }, state: { workouts: [{ id: 'w1' }] } })
+    // The same rights again: only the revision is asked.
+    hits.length = 0
+    await t.me({ fresh: true })
+    await t.refresh()
+    expect(hits).toEqual(['GET /api/token/me', 'GET /api/token/data/rev'])
+  })
+
+  test('rights changed while the document was on its way: what the old ones showed is not kept', async () => {
+    const token = 'ogt_' + 'w'.repeat(43)
+    const who = { id: 'u4', doc: doc('A'), rev: 4, scopes: { plans: 'view' } }
+    const { base } = await stub({ [token]: who })
+    let hold = null, reached
+    const slow = async (url, o) => {
+      const r = await fetch(url, o)
+      if (hold && url.endsWith('/data')) { const h = hold; hold = null; reached(); await h }
+      return r
+    }
+    const t = createRemoteProfile({ base, token }, { fetchImpl: slow })
+    let go
+    hold = new Promise(r => { go = r })
+    const there = new Promise(r => { reached = r })
+    const first = t.refresh()
+    await there
+    who.scopes = { workouts: 'view', plans: 'view' }
+    who.doc = { ...doc('A'), workouts: [{ id: 'w1' }] }
+    await t.me({ fresh: true })
+    go()
+    await first
+    await t.refresh()
+    expect(t.snapshot().state.workouts).toHaveLength(1)
   })
 
   test('the tools read the profile of the request in hand, concurrently', async () => {

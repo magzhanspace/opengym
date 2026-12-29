@@ -33,8 +33,12 @@ if (viaApi) {
   }
   server = buildServer({
     scopes,
-    around: async fn => {
+    // Asked at every call: what the person allows in Settings counts from the next one.
+    rights: async () => {
       if (!remote) remote = createRemoteProfile(apiConfig(env))
+      return remote.scoped ? (await remote.me({ fresh: true })).scopes || {} : null
+    },
+    around: async fn => {
       await remote.refresh()
       return withProfile(remote.snapshot(), fn)
     },
