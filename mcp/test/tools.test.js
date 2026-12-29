@@ -693,6 +693,15 @@ describe('get_bodyweight', () => {
     expect(old.readings).toHaveLength(1)
     expect(old.readings[0].weight).toBe(old.weight)
   })
+
+  test('a weigh-in without a time of its own is shown on the user\'s clock, beside the revision', () => {
+    Object.assign(S, { _rev: 41, tz: 'Asia/Almaty', bodyweight: [{ d: '2026-05-03', w: 82, t: Date.parse('2026-05-03T07:05:00+05:00'), src: 'import' }, { d: '2026-05-04', w: 81, t: Date.parse('2026-05-04T02:30:00+05:00') }] })
+    const was = structuredClone(S.bodyweight)
+    const r = call('get_bodyweight')
+    expect(r.revision).toBe(41)
+    expect(r.entries.map(e => e.readings)).toEqual([[{ time: '07:05', weight: 82, source: 'import' }], [{ time: '02:30', weight: 81 }]])
+    expect(S.bodyweight).toEqual(was)
+  })
 })
 
 /* ---------- estimate_1rm ---------- */

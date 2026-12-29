@@ -7,10 +7,11 @@ import { useStore } from './store/useStore.js'
 import { exView, exUnitPin, exUnitOf, exUnitTag, withExUnit, profileUnit, viewTarget, storedTarget, storedBar, viewEntry, viewRow, shownWeight } from './lib/ex-unit.js'
 import { useUI } from './store/useUI.js'
 import { EXDB, EXIDX, BODYPARTS, isCardio, isBodyweightEq, allExercises, equipmentOf, byCategory, smOf, searchExercises, similarExercises, exOr, isAssisted, betterWeight, beatsWeight, isCustomEx } from './lib/exercises.js'
-import { activeProfile, exAvailable, ALL_EQUIPMENT, newProfile, profileEquipment, ACC_V, kitOf, knownKit } from './lib/equipment.js'
+import { activeProfile, exAvailable, ALL_EQUIPMENT, profileEquipment, kitOf, knownKit } from './lib/equipment.js'
 import { MACHINE_EQ, profileMachines, machinesOf, machineFields, machinesSummary } from './lib/machine-kinds.js'
 import { machinePickerSheet, NotHereButton } from './components/MachinePicker.jsx'
 import { activeGym, gymsOf, gymLabel, copyInventory, gymHasStack } from './lib/gym-inventory.js'
+import { putGym } from './lib/gym-write.js'
 import { autoGymHere } from './lib/gym-auto.js'
 import { withDayApart } from './lib/day-sessions.js'
 import { isoRun } from './lib/bidi.js'
@@ -34,7 +35,7 @@ import { FormVideosSection } from './components/SetVideo.jsx'
 import { workoutSetVideos } from './lib/set-videos.js'
 import { entryPhotosOf } from './lib/entry-photos.js'
 import { entryPhotoSheet, EntryPhotoStrip } from './components/EntryPhotos.jsx'
-import { mediaOf, normalizeMediaRef, cleanUrl, workoutMediaOf } from './lib/media-refs.js'
+import { mediaOf, normalizeMediaRef, workoutMediaOf } from './lib/media-refs.js'
 import { syncMedia } from './lib/media-sync.js'
 import { voiceOnlyNow } from './components/VoiceNoteButton.jsx'
 import LineChart from './components/LineChart.jsx'
@@ -43,8 +44,10 @@ import DateField from './components/DateField.jsx'
 import { durationSheet } from './components/DurationWheel.jsx'
 import { cleanBackups, cleanBackupConfigs, withBackups, MAX_BACKUPS, backupSlotConfig } from './lib/routine-backups.js'
 import { replaceSlotExercise } from './lib/routines.js'
+import { activeRoutines, isArchived } from './lib/routine-archive.js'
 import KitChips from './components/KitChips.jsx'
 import { normalizeAliases } from './lib/exercise-aliases.js'
+import { customExerciseForm, checkCustomExercise, saveCustomExercise } from './lib/custom-exercise.js'
 import ExerciseAliasesEditor, { ExerciseAliasesField, ExerciseAliasesLink } from './components/ExerciseAliases.jsx'
 import { SG_NAME_MAX } from './lib/superset-meta.js'
 import { cleanCircuit, defaultCircuit, RUNWALK, RUNWALK_WARM, applyProgramAdvances, withoutAdvances } from './lib/circuit.js'
@@ -60,11 +63,12 @@ import MuscleExplorer from './components/MuscleExplorer.jsx'
 import GymHiddenLine from './components/GymHiddenLine.jsx'
 import ExerciseViewToggle from './components/ExerciseViewToggle.jsx'
 import { sameMuscleFirst, swapMuscleOf } from './lib/similar-exercises.js'
-import { suggestedSubstitutes, relatedSubstitutes } from './lib/exercise-substitutes.js'
+import { suggestedSubstitutes } from './lib/exercise-substitutes.js'
+import { closestSubstitutes } from './lib/substitutes.js'
 import { backupSuggestions } from './lib/backup-suggestions.js'
 import { refusalsFor, markUsed } from './lib/session-targets.js'
 import { isGymSplit, brandAt, withExGym, currentGymId, cleanBrand, BRAND_MAX, placesOf, onlyPlace } from './lib/gym-split.js'
-import { exerciseMuscleSnapshot, loadOfWorkouts, MUSCLES, MUSCLE_NAME, muscleWeightsOf, muscleGroupsOf, hasExplicitMuscleMetadata, inMuscleOrder, canonicalMuscle, MUSCLE_MODEL } from './lib/muscles.js'
+import { exerciseMuscleSnapshot, loadOfWorkouts, MUSCLES, MUSCLE_NAME, muscleWeightsOf, inMuscleOrder, canonicalMuscle } from './lib/muscles.js'
 import { mergeImport, importHasWeighIn } from './lib/import-csv.js'
 import { addWeighIn, editWeighIn, removeWeighIn, restoreWeighIn, readingsOf, readingTime, allReadings, defaultTimeFor, cleanTime, timeOf, dailyModeOf, DEFAULT_TIME } from './lib/weigh-ins.js'
 import { parseImportFile, mergeImportedRoutines, freshRoutines } from './lib/import-apps.js'
@@ -293,7 +297,7 @@ export function loadStarterPlan(planId, profile) {
     const idOf = {}
     const sameLift = (a, b) => a.ex.length === b.ex.length && a.ex.every((e, i) => e.id === b.ex[i].id)
     plan.routines.forEach(r => {
-      const have = st.routines.find(x => x.name === r.name && sameLift(x, r))
+      const have = st.routines.find(x => x.name === r.name && !isArchived(x) && sameLift(x, r))
       if (have) idOf[r.id] = have.id
       else { st.routines.push(r); idOf[r.id] = r.id }
     })
@@ -1809,7 +1813,7 @@ function AddToRoutine({ ex, close }) {
     <h3 className={exerciseNameClass(ex)}>{t('Add “{0}”', exerciseNameFor(ex))}</h3>
     <div className="muted small" style={{ marginBottom: 12 }}>{t('Pick a routine. Sets, reps and weight come next.')}</div>
     <div className="list">
-      {st.routines.map(r => <div key={r.id} className="item" {...tappable(() => pick(r.id))}>
+      {activeRoutines(st).map(r => <div key={r.id} className="item" {...tappable(() => pick(r.id))}>
         <span className="lrow-i"><Icon name={glyphOf(r.emoji)} /></span>
         <div className="grow"><div className="tt">{r.name}</div><div className="ss">{exCount(r.ex.length)}</div></div>
         {r.ex.some(e => e.id === ex.id) && <span className="tag">{t('already in')}</span>}<Icon name="plus" className="chev" />
@@ -1829,42 +1833,30 @@ export const addToRoutineSheet = ex => ui().openSheet(close => <AddToRoutine ex=
 function CustomExForm({ existing, prefill, onDone, close }) {
   const nameRef = useRef(null)
   const onNameFocus = useSheetKeyboard(nameRef)
-  const [n, setN] = useState(existing ? existing.n : (prefill || ''))
-  const [aliases, setAliases] = useState(() => normalizeAliases(existing?.aliases).join(', '))
+  const form = useMemo(() => customExerciseForm(existing), []) // eslint-disable-line react-hooks/exhaustive-deps
+  const [n, setN] = useState(existing ? form.name : (prefill || ''))
+  const [aliases, setAliases] = useState(form.aliases.join(', '))
   const [aliasesOpen, setAliasesOpen] = useState(false)
-  const [bp, setBp] = useState(existing ? existing.bp : '')
-  const [eq, setEq] = useState(existing ? (existing.eq || '') : '')
+  const [bp, setBp] = useState(form.bp)
+  const [eq, setEq] = useState(form.eq)
   // Your own kit it needs (#323): it then shows only at gyms whose profile has it.
-  const [kit, setKit] = useState(() => kitOf(existing))
+  const [kit, setKit] = useState(form.kit)
   const knownKitList = knownKit(useStore.getState().S)
   const storedEq = existing && typeof existing.eq === 'string' && existing.eq && !ALL_EQUIPMENT.includes(existing.eq) ? existing.eq : null
-  const [desc, setDesc] = useState(existing ? (existing.desc || '') : '')
+  const [desc, setDesc] = useState(form.desc)
   const [media, setMedia] = useState(() => mediaOf(existing))
   // Whether this form changed the media at all. An edit that did not touch it writes back what the
   // exercise had, byte for byte: a ref from a newer version of the app (a codec or type this one
   // does not know) reads as nothing here, and re-normalizing it on a rename would delete it on
   // every device.
   const [mediaTouched, setMediaTouched] = useState(false)
-  const [url, setUrl] = useState(existing && typeof existing.url === 'string' ? existing.url : '')
+  const [url, setUrl] = useState(form.url)
   const onMedia = patch => {
     if ('media' in patch) { setMedia(patch.media); setMediaTouched(true) }
     if ('url' in patch) setUrl(patch.url)
   }
-  // Saved before the 1.4.5 split (#638, no `mv: 2`): "Lats & upper back" was one muscle, so it
-  // opens as both. A plain "Shoulders" stays as it is, a chip of its own until it is swapped for a head.
-  const legacyEx = !!existing && existing.mv !== MUSCLE_MODEL
-  const fromLegacy = list => (legacyEx ? [...new Set(list.flatMap(m => (m === 'upper-back' ? ['lats', 'upper-back'] : [m])))] : list)
-  const [primaries, setPrimaries] = useState(() => {
-    if (existing && Array.isArray(existing.primaries) && existing.primaries.length) return fromLegacy([...existing.primaries])
-    if (existing?.bp === 'cardio') return ['cardiovascular system']
-    const norm = hasExplicitMuscleMetadata(existing || {}) ? muscleGroupsOf(existing || {}) : []
-    return norm.length ? [norm[0]] : []
-  })
-  const [secondaries, setSecondaries] = useState(() => {
-    if (existing && Array.isArray(existing.primaries) && existing.primaries.length) return fromLegacy([...(existing.secondaries || [])])
-    const norm = hasExplicitMuscleMetadata(existing || {}) ? muscleGroupsOf(existing || {}) : []
-    return norm.slice(1)
-  })
+  const [primaries, setPrimaries] = useState(form.primaries)
+  const [secondaries, setSecondaries] = useState(form.secondaries)
   // Every primary chip this sheet saw a tap on, in that order. `primaries` alone cannot say what the
   // user reached for first: an existing exercise seeds it in the map's order, because that is how the
   // muscles are stored. The taps are the only record of the user's own order, and they decide the
@@ -1877,50 +1869,20 @@ function CustomExForm({ existing, prefill, onDone, close }) {
     setPrimaries(current => current.includes(value) ? current.filter(m => m !== value) : [...current, value])
   }
   const toggleSecondary = value => setSecondaries(current => current.includes(value) ? current.filter(m => m !== value) : [...current, value])
+  // What is refused and what is stored is lib/custom-exercise.js, which an assistant saves through too.
   const save = () => {
     const name = n.trim()
-    if (!name) { toast(t('Give it a name')); return }
-    if (!bp) { toast(t('Pick a body part')); return }
-    if (!eq) { toast(t('Pick equipment')); return }
-    // An exercise kept under its own name is not a duplicate, even when the catalogue has one
-    // spelled the same (an imported "trap bar deadlift"): only a new or changed name is checked.
-    const renamed = !existing || name.toLowerCase() !== String(existing.n || '').trim().toLowerCase()
-    const dup = renamed && allExercises(S()).find(e => e.n.toLowerCase() === name.toLowerCase() && e.id !== (existing || {}).id)
-    if (dup) { toast(t('“{0}” already exists', dup.n)); return }
-    const d = desc.trim().slice(0, 1000)
-    // An empty field removes the link; anything else has to be a web address.
-    const link = url.trim() ? cleanUrl(url) : null
-    if (url.trim() && !link) { toast(t('That link is not a web address')); return }
     const keepMedia = !!existing && !mediaTouched
+    const input = { name, bp, eq, desc, primaries, secondaries, taps: primaryTaps, aliases, kit, url, ...(keepMedia ? {} : { media }) }
+    const why = checkCustomExercise(S(), input, { id: existing?.id })[0]
+    if (why) {
+      toast(why.code === 'name' ? t('Give it a name') : why.code === 'body_part' ? t('Pick a body part') : why.code === 'equipment' ? t('Pick equipment')
+        : why.code === 'duplicate' ? t('“{0}” already exists', why.candidates[0].name) : t('That link is not a web address'))
+      return
+    }
     const ref = keepMedia ? null : normalizeMediaRef(media)
-    // Stored in the map's order, not the order the chips were tapped in — the tags on the exercise
-    // used to shuffle with every edit.
-    const prim = bp === 'cardio' ? ['cardiovascular system'] : inMuscleOrder(primaries)
-    const sm = inMuscleOrder(secondaries.filter(m => !prim.includes(m)))
-    const groups = [...prim, ...sm]
-    // The one-word target (the library row, the picker, the Muscles view) is not the sorted list's
-    // head — a hip thrust with Traps as an extra primary is not a Traps exercise. It is the primary
-    // tapped first, and an edit keeps the exercise's target as long as that muscle is still a primary.
-    // Once that muscle is gone the next answer is the first one tapped here that survived — a tap that
-    // only turned a chip off says nothing and is skipped with it. The sorted list is the last resort,
-    // for the user who drops the target and adds nothing in its place.
-    const tg = (existing && prim.includes(existing.tg)) ? existing.tg : (primaryTaps.find(m => prim.includes(m)) || prim[0] || '')
-    let id = existing && existing.id
-    const extra = c => {
-      c.aliases = normalizeAliases(aliases)
-      if (kit.length) c.kit = kit; else delete c.kit
-      if (!keepMedia) { if (ref) c.media = ref; else delete c.media }
-      if (link) c.url = link; else delete c.url
-    }
-    if (existing) update(s => { const c = (s.customEx || []).find(x => x.id === id); if (c) {
-      c.n = name; c.bp = bp; c.desc = d; c.tg = tg; c.sm = sm; c.muscleGroups = groups; c.primaries = prim; c.secondaries = sm; c.eq = eq
-      c.mv = MUSCLE_MODEL
-      extra(c)
-    } })
-    else {
-      id = 'c' + uid()
-      update(s => { const c = { id, n: name, bp, desc: d, tg, sm, muscleGroups: groups, primaries: prim, secondaries: sm, eq, custom: true, mv: MUSCLE_MODEL }; extra(c); (s.customEx = s.customEx || []).push(c) })
-    }
+    let id = existing?.id
+    update(s => { id = saveCustomExercise(s, input, { id: existing?.id }).exercise?.id || id })
     // The file goes to the server now rather than after the state's own debounce: another device
     // that sees the reference first shows a tile until it arrives.
     if (ref) syncMedia({ force: true })
@@ -2099,7 +2061,7 @@ function ExercisePicker({ onPick, title, close, like, actionIcon, backups }) {
   // A planned backup is already listed first, so it is not suggested a second time.
   const pool = backupList.length && !q.trim() ? f.filter(e => !backupList.includes(e)) : f
   const closeMatches = showSuggestions ? suggestedSubstitutes(pool, likeEx) : []
-  const suggested = closeMatches.length ? closeMatches : showSuggestions ? relatedSubstitutes(pool, likeEx) : []
+  const suggested = showSuggestions ? closestSubstitutes(pool, likeEx) : []
   const remaining = f.filter(e => !suggested.includes(e))
   const chosenCount = Object.keys(usage).length
   const favCount = (st.favEx || []).length
@@ -2356,20 +2318,7 @@ function EquipmentProfileSheet({ profile, close }) {
   const save = () => {
     const name = (nameRef.current.value || '').trim()
     if (!name) { return }
-    update(s => {
-      s.equipProfiles = s.equipProfiles || []
-      const fields = kinds ? machineFields([...checked], kinds) : { equipment: [...checked] }
-      if (profile) {
-        const p = s.equipProfiles.find(x => x.id === profile.id)
-        if (p) { p.name = name; p.equipment = fields.equipment; p.accV = ACC_V; if (fields.machines) p.machines = fields.machines; if (kit.length) p.kit = kit; else delete p.kit }
-      } else {
-        const p = newProfile(name); p.equipment = fields.equipment
-        if (kit.length) p.kit = kit
-        if (fields.machines?.length) p.machines = fields.machines
-        s.equipProfiles.push(p)
-        if (!s.activeEquipId) s.activeEquipId = p.id
-      }
-    })
+    update(s => { putGym(s, profile?.id ?? null, { name, equipment: [...checked], machines: kinds, kit }) })
     close()
   }
   const summaryOf = kinds ? machinesSummary(machineFields([...checked], kinds)) : machinesSummary(draft)
@@ -3349,7 +3298,7 @@ export const effortPickerSheet = (kind, value, onPick, { cardio = false } = {}) 
 
 /* ============================ share / print / import a plan ============================ */
 // What the Plan menu does with a plan: export it, print it, import a friend's.
-export const planHasRoutines = st => (st.routines || []).some(r => r.ex && r.ex.length)
+export const planHasRoutines = st => activeRoutines(st).some(r => r.ex && r.ex.length)
 export async function exportPlanFile() {
   const st = S(), user = useStore.getState().user
   const bundle = buildPlanBundle(st, user?.name ? t('{0}’s plan', user.name) : '')
@@ -3571,7 +3520,7 @@ function DayOverride({ iso, close }) {
       <div className="list" style={{ marginBottom: 8 }}>{coach.map(row)}</div>
     </>}
     <div className="list">
-      {st.routines.filter(r => !coach.includes(r)).map(row)}
+      {st.routines.filter(r => !coach.includes(r) && (!isArchived(r) || effIds.includes(r.id))).map(row)}
       <div className="item" {...tappable(() => set('rest'))}><span className="lrow-i" style={{ background: 'var(--surface-3)' }}><Icon name="moon" /></span><div className="grow"><div className="tt">{t('Rest / skip this day')}</div></div>{effIds.length === 0 && <Icon name="check" className="accent" />}</div>
       {hasOvr && <div className="item" {...tappable(() => set(''))}><span className="lrow-i" style={{ background: 'var(--surface-3)' }}><Icon name="reset" /></span><div className="grow"><div className="tt">{t('Back to weekly plan')}</div></div></div>}
     </div>
@@ -3580,7 +3529,7 @@ function DayOverride({ iso, close }) {
       : <div style={{ marginTop: 12 }}>
         {effIds.length > 0 && <Row icon="calendar" title={t('Move to another day')}>
           <DateField compact value={iso} min={todayISO()} onChange={moveTo} label={t('Move to another day')} /></Row>}
-        {st.routines.length > 1 && <Row icon="checkCircle" title={t('Several routines this day')} accessory="chevron" onClick={() => setSeveral(true)} />}
+        {activeRoutines(st).length > 1 && <Row icon="checkCircle" title={t('Several routines this day')} accessory="chevron" onClick={() => setSeveral(true)} />}
       </div>)}
   </>
 }
@@ -3641,7 +3590,7 @@ function DayAssign({ day, close }) {
     <div className="muted small" style={{ marginBottom: 10 }}>{t('Pick one routine, or more to train them together.')}</div>
     <div className="list menu-list">
       <div className="item menu-item" {...tappable(rest)}><span className="lrow-i" style={{ background: 'var(--surface-3)' }}><Icon name="moon" /></span><div className="grow"><div className="tt">{t('Rest day')}</div></div><span className={'menu-on' + (!cur.length ? ' is-on' : '')}><Icon name="check" /></span></div>
-      {st.routines.map(r => {
+      {st.routines.filter(r => !isArchived(r) || cur.includes(r.id)).map(r => {
         const on = cur.includes(r.id)
         return <div key={r.id} className="item menu-item" aria-pressed={on} {...tappable(() => toggle(r.id))}>
           <span className="lrow-i"><Icon name={glyphOf(r.emoji)} /></span>
@@ -4265,7 +4214,7 @@ function LogPastWorkout({ initial, close }) {
   const options = [
     { value: '', label: t('Freestyle') },
     ...(planned.length > 1 ? [{ value: PLANNED_DAY, label: deriveSessionName(planned.map(r => r.name)) }] : []),
-    ...st.routines.map(r => ({ value: r.id, label: r.name })),
+    ...activeRoutines(st).map(r => ({ value: r.id, label: r.name })),
   ]
 
   const go = replaceId => {
@@ -4335,7 +4284,8 @@ function beginBackfill({ iso, time, durationMin, routineIds, replaceId }) {
   const st = S()
   const start = backfillStart(iso, time)
   const past = historyAsOf(st, { d: iso, start, replaceId })
-  const { entries, routineIds: rids, routines } = buildCombinedEntries(past, routineIds || [])
+  // The day itself is what a break, a deload week and a programme's week count to, as in a live one.
+  const { entries, routineIds: rids, routines } = buildCombinedEntries({ ...past, active: { d: iso } }, routineIds || [])
   update(s => {
     s.active = {
       id: uid(), d: iso, start,
@@ -4379,7 +4329,7 @@ function AddRoutineToSession({ close }) {
   return <>
     <h3>{t('Add routine')}</h3>
     <div className="list">
-      {st.routines.map(r => {
+      {activeRoutines(st).map(r => {
         const already = inSession.has(r.id)
         const empty = !(r.ex || []).length
         const disabled = already || empty

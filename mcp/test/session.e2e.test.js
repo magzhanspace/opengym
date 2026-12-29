@@ -55,6 +55,48 @@ describe.skipIf(!HAVE_API)('the workout in progress, assistant to phone', () => 
     expect(srv.stored(UID).routines).toEqual(DOC().routines)
   })
 
+  test('pounds for an exercise pinned to them reach the phone and the routine exactly, others to the tenth', async () => {
+    const OTHER = 'u_lb', doc = { ...DOC(), exUnit: { '0294': { unit: 'lb', _ts: 1 }, '0289': { unit: 'lb', _ts: 1 } } }
+    const own = await startServer({ [OTHER]: doc }), it = await own.assistant((await own.token(OTHER, ALL)).token)
+    const p = phone(own, OTHER, { ...doc, active: session() }, { apply: applySessionBatch })
+    try {
+      await p.report()
+      p.run()
+      const r = await it('update_active_session', { unit: 'lb', save_to_routine: true, operations: [
+        { op: 'set_update', eid: 'e1', sid: 'a3', weight: 45 }, { op: 'set_update', eid: 'e2', sid: 'b1', weight: 45 }, { op: 'set_update', eid: 'e2', sid: 'b2', weight: 45 },
+        { op: 'exercise_add', exercise: '0289', sets: [{ weight: 50, reps: 8 }] },
+      ] })
+      expect(r).toMatchObject({ status: 'applied', routine: { saved: true } })
+      expect(p.S.active.entries.map(e => e.sets.at(-1).w)).toEqual([20.4, 20.4117, 22.6796])
+      expect(own.stored(OTHER).routines[0].ex.slice(1).map(x => x.weight)).toEqual([20.4117, 22.6796])
+      // After a swap in the same call the weight is the new exercise's.
+      await it('update_active_session', { unit: 'lb', operations: [{ op: 'exercise_replace', eid: 'e1', exercise: '0289', allow_done: true }, { op: 'set_add', eid: 'e1', weight: 45, reps: 5 }] })
+      expect(p.S.active.entries[0].sets.at(-1).w).toBe(20.4117)
+    } finally { p.stop(); await own.stop() }
+  }, 30000)
+
+  test('a carry in pounds keeps its metres and its exact weight, on the phone and in the routine', async () => {
+    const OTHER = 'u_carry', CARRY = '2917', doc = { ...DOC(), exUnit: { [CARRY]: { unit: 'lb', _ts: 1 } } }
+    const own = await startServer({ [OTHER]: doc }), it = await own.assistant((await own.token(OTHER, ALL)).token)
+    const p = phone(own, OTHER, { ...doc, active: session() }, { apply: applySessionBatch })
+    try {
+      await p.report()
+      p.run()
+      const add = (...sets) => it('update_active_session', { unit: 'lb', save_to_routine: true, operations: [{ op: 'exercise_add', exercise: CARRY, sets }] })
+      const slots = () => own.stored(OTHER).routines[0].ex.filter(x => x.id === CARRY)
+      expect(await add({ metres: 40, weight: 45 }, { metres: 40, weight: 45 })).toMatchObject({ status: 'applied', routine: { saved: true } })
+      expect(p.S.active.entries.at(-1).sets.map(s => [s.m, s.w])).toEqual([[40, 20.4117], [40, 20.4117]])
+      expect(slots()).toEqual([expect.objectContaining({ mode: 'distance', sets: 2, m: 40, weight: 20.4117 })])
+      // Different weights: the metres go in, the weight is said to be left out.
+      const r = await add({ metres: 20, weight: 45 }, { metres: 20, weight: 50 })
+      expect(r.routine, JSON.stringify(r.routine)).toMatchObject({ saved: true, left_alone: [{ op: 'exercise_add', reason: expect.stringMatching(/without a weight/) }] })
+      expect(slots()[1]).toMatchObject({ mode: 'distance', sets: 2, m: 20 })
+      expect(slots()[1].weight || 0).toBe(0)
+      expect(await add({ metres: 40, weight: 45 }, { metres: 60, weight: 45 })).toMatchObject({ status: 'applied', routine: { saved: false } })
+      expect(slots()).toHaveLength(2)
+    } finally { p.stop(); await own.stop() }
+  }, 30000)
+
   test('undo of a change to the workout goes through the phone too', async () => {
     await ai('update_active_session', { operations: [{ op: 'set_update', eid: 'e1', sid: 'a3', weight: 85 }] })
     expect(sets('e1')[2].w).toBe(85)
@@ -216,6 +258,16 @@ describe.skipIf(!HAVE_API)('the workout in progress, assistant to phone', () => 
     expect(r).toMatchObject({ status: 'partial', routine: { saved: true } })
     expect(srv.stored(UID).routines[0].ex.map(e => e.id)).toEqual(before)
     expect(srv.stored(UID).routines[0].ex[0].restSec).toBe(150)
+  })
+
+  test('save_to_routine adds an exercise of their own the way it is logged', async () => {
+    const own = { id: 'c1', n: 'Zorbl hold', bp: 'waist', eq: 'body weight', custom: true, hd: true, tg: 'abs', sm: [], primaries: ['abs'], secondaries: [], aliases: [] }
+    await srv.appSave(UID, s => { s.customEx = [own] })
+    tel.S.customEx = [own]
+    await tel.report()
+    const r = await ai('update_active_session', { save_to_routine: true, operations: [{ op: 'exercise_add', exercise: 'c1' }] })
+    expect(r, JSON.stringify(r)).toMatchObject({ status: 'applied', routine: { saved: true } })
+    expect(srv.stored(UID).routines[0].ex.at(-1)).toMatchObject({ id: 'c1', mode: 'time', sec: 45 })
   })
 
   test('save_to_routine waits for the phone\'s word', async () => {

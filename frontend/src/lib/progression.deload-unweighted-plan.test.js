@@ -4,10 +4,14 @@
 // Last workout both tried, extra sets added on top. Every one of those, started and logged the way
 // the app does it (session-merge → finish-workout), deloads on the third miss in a row and keeps
 // backing off while the misses go on. Kept as a guard so none of those settings ever stops it.
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, afterAll, beforeAll, vi } from 'vitest'
 import { buildCombinedEntries } from './session-merge.js'
 import { buildCompletedWorkout } from './finish-workout.js'
 import { isWarmupRow } from './workout-model.js'
+
+// A break is counted from today (lib/layoff.js), so today is the week of the sessions below.
+beforeAll(() => { vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 9, 12, 12) }) })
+afterAll(() => { vi.useRealTimers() })
 
 const SQUAT = '0043'
 const work = e => e.sets.filter(s => !isWarmupRow(s))

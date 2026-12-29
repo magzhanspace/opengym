@@ -5476,6 +5476,12 @@ export default {
   "Assistant: {0}, set {1} is now {2}.": "Ассистент: {0}, подход {1} теперь {2}.",
   "Assistant changed {0}.": "Ассистент изменил: {0}.",
   "Assistant changed the workout while you were away.": "Пока тебя не было, ассистент изменил тренировку.",
+  // fork: the notes on how you feel (components/BodyNotes.jsx)
+  "How you feel": "Самочувствие",
+  "These notes stay with every workout until you put them away. They change nothing in your plan.": "Эти заметки видны на каждой тренировке, пока ты их не уберёшь. План от них не меняется.",
+  "It’s over": "Прошло",
+  "Note put away": "Заметка убрана",
+  "No open notes.": "Открытых заметок нет.",
   // fork: how the weight of an exercise is counted (lib/load-type.js)
   "How is the weight counted?": "Как считать вес?",
   "For what you log from now on. Past workouts stay as they are.": "Для того, что запишешь дальше. Прошлые тренировки не меняются.",
@@ -5498,4 +5504,28 @@ export default {
   // fork: the right to exercise settings and gyms (lib/scope-labels.js)
   "Exercise settings & gyms": "Настройки упражнений и залы",
   "See reads. Change directly also writes, over the exact version it read. Delete entries works for what it may change. Exercise settings & gyms covers how a weight is counted, names, favourites and the equipment of your gyms.": "Смотреть только читает. Менять сразу ещё и записывает, поверх именно той версии, что прочитал. Удаление записей работает там, где можно менять. Настройки упражнений и залы: как считать вес, названия, избранное и оборудование твоих залов.",
+  // fork: back after a break (lib/layoff.js)
+  "Back after a break": "После перерыва",
+  "Days since last time: {0}. It was {1} {2}, start at {3} {2} (about {4} % less).": "Дней с прошлого раза: {0}. Было {1} {2}, начни с {3} {2} (примерно на {4} % меньше).",
+  "Days since last time: {0}. The plan sets the weight, so it stays. Consider {1} {2} (about {3} % less).": "Дней с прошлого раза: {0}. Вес задан планом и остаётся прежним. Можно взять {1} {2} (примерно на {3} % меньше).",
+  "Days since last time: {0}. It was {1} {2} of help, start with {3} {2} (about {4} % more).": "Дней с прошлого раза: {0}. Помощь была {1} {2}, начни с {3} {2} (примерно на {4} % больше).",
+  "Days since last time: {0}. The plan sets the help, so it stays. Consider {1} {2} (about {3} % more).": "Дней с прошлого раза: {0}. Помощь задана планом и остаётся прежней. Можно поставить {1} {2} (примерно на {3} % больше).",
+  "Days since last time: {0}. It was {1} reps, aim for {2} (about {3} % less).": "Дней с прошлого раза: {0}. Повторов было {1}, цель {2} (примерно на {3} % меньше).",
+  "Days since last time: {0}. The plan sets the reps, so they stay. Consider {1} (about {2} % less).": "Дней с прошлого раза: {0}. Повторы заданы планом и остаются прежними. Можно сделать {1} (примерно на {2} % меньше).",
+  "Days since last time: {0}. It was {1}s, aim for {2}s (about {3} % less).": "Дней с прошлого раза: {0}. Было {1} с, цель {2} с (примерно на {3} % меньше).",
+  "Days since last time: {0}. The plan sets the time, so it stays. Consider {1}s (about {2} % less).": "Дней с прошлого раза: {0}. Время задано планом и остаётся прежним. Можно держать {1} с (примерно на {2} % меньше).",
+  "Days since last time: {0}. That is your usual gap, so nothing is taken off. Consider {1} {2} (about {3} % less).": "Дней с прошлого раза: {0}. Это твой обычный перерыв, поэтому вес не снижен. Можно взять {1} {2} (примерно на {3} % меньше).",
+  "Days since last time: {0}. That is your usual gap, so the help stays as it is. Consider {1} {2} (about {3} % more).": "Дней с прошлого раза: {0}. Это твой обычный перерыв, поэтому помощь не изменена. Можно поставить {1} {2} (примерно на {3} % больше).",
+  "Days since last time: {0}. That is your usual gap, so the reps stay. Consider {1} (about {2} % less).": "Дней с прошлого раза: {0}. Это твой обычный перерыв, поэтому повторы не снижены. Можно сделать {1} (примерно на {2} % меньше).",
+  "Days since last time: {0}. That is your usual gap, so the time stays. Consider {1}s (about {2} % less).": "Дней с прошлого раза: {0}. Это твой обычный перерыв, поэтому время не снижено. Можно держать {1} с (примерно на {2} % меньше).",
+  "Days since last time: {0}. The sets open at {1} {2}. Consider {3} {2} (about {4} % less).": "Дней с прошлого раза: {0}. Вес в подходах: {1} {2}. Можно взять {3} {2} (примерно на {4} % меньше).",
+  "Days since last time: {0}. The sets open at {1} {2} of help. Consider {3} {2} (about {4} % more).": "Дней с прошлого раза: {0}. Помощь в подходах: {1} {2}. Можно поставить {3} {2} (примерно на {4} % больше).",
+  "Days since last time: {0}. The sets open at {1} reps. Consider {2} (about {3} % less).": "Дней с прошлого раза: {0}. Повторы в подходах: {1}. Можно сделать {2} (примерно на {3} % меньше).",
+  "Days since last time: {0}. There is nothing lighter to load than {1} {2}, so take it easy.": "Дней с прошлого раза: {0}. Легче, чем {1} {2}, поставить нечего, поэтому работай без спешки.",
+  // fork: archived routines (lib/routines.js archiveRoutine)
+  "To archive": "В архив",
+  "Move “{0}” to the archive": "Убрать «{0}» в архив",
+  "“{0}” is in the archive.": "«{0}» теперь в архиве.",
+  "“{0}” is part of the running programme. End the programme first.": "«{0}» входит в запущенный цикл. Сначала заверши цикл.",
+  "Archived routines are on no day. Their workouts stay in your history.": "Архивные программы не стоят ни на одном дне. Тренировки по ним остаются в истории.",
 }

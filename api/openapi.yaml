@@ -3720,7 +3720,7 @@ components:
       properties:
         state: { type: string, enum: [active, none, stale, unknown] }
         srev: { type: integer }
-        session: { type: object, nullable: true }
+        session: { type: object, nullable: true, description: 'The workout as the phone sent it. `knows` lists fields of an operation the app there takes that an older one drops without a word (`metres`): send such a field only when it is listed.' }
         sessionId: { type: string, nullable: true }
         at: { type: integer, nullable: true, description: When this snapshot was last confirmed (ms). }
         device: { type: object, properties: { seen_at: { type: integer, nullable: true }, online: { type: boolean } } }
@@ -3728,13 +3728,13 @@ components:
         note: { type: string }
     TokenScopes:
       type: object
-      description: Per category `off`, `view` or `apply` (notes at most `view`). Missing is `off`.
+      description: Per category `off`, `view` or `apply`. Missing is `off`.
       properties:
         workouts: { type: string, enum: [off, view, apply] }
         plans: { type: string, enum: [off, view, apply] }
         bodyweight: { type: string, enum: [off, view, apply] }
         measurements: { type: string, enum: [off, view, apply] }
-        notes: { type: string, enum: [off, view] }
+        notes: { type: string, enum: [off, view, apply] }
         session: { type: string, enum: [off, view, apply], description: The workout in progress. }
         setup: { type: string, enum: [off, apply], description: 'Changing exercise settings (how a weight is counted, the bar, other names, favourites) and gyms with their equipment. Reading them needs nothing more. Absent means `off`.' }
         delete: { type: string, enum: [off, apply], description: 'Deleting workouts, routines, own exercises, weigh-ins and check-ins. Absent on a token from before this right, which may delete what it may change.' }

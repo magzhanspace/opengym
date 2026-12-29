@@ -10,13 +10,14 @@ import { dropGrid } from './plates.js'
 import { backoffStepOf, applyBackoff } from './backoff.js'
 import { dbLoadFor, historyAs, ownedWeightsFor, withMeaning } from './dumbbells.js'
 import { isAssisted } from './exercises.js'
-import { sessionHistory } from './backfill.js'
+import { historyOn, sessionHistory } from './backfill.js'
 import { programmeSlot, pctWeight, programmeStatus } from './programmes.js'
 import { isDeloadDay, deloadSets } from './deload-cycle.js'
 import { todayISO } from './format.js'
 import { exConverted, exView, viewTarget, storedTarget, storedRow } from './ex-unit.js'
 import { warmupSource, warmupModeOf, withWarmupBlock } from './warmup-ramp.js'
 import { withSessionTarget } from './session-targets.js'
+import { layoffWarning } from './layoff.js'
 
 /**
  * Where a planned session's reps come from (Settings → During a workout). 'plan', the default:
@@ -96,7 +97,9 @@ function carriedWarmups(st, cfg, routine, noProg) {
  * `noProg` builds the routine's own numbers with no prescription, as an excluded routine does.
  */
 export function buildPlannedEntry(stored, cfg, routine, opts) {
-  return inExUnit(stored, cfg, (st, c) => planEntry(st, c, routine, opts))
+  // What was logged after the day of the session is not its past (a preview of an earlier day).
+  const day = stored?.active?.d
+  return inExUnit(day ? historyOn(stored, day) : stored, cfg, (st, c) => planEntry(st, c, routine, opts))
 }
 
 function planEntry(stored, { loadType: _type, loadBase: _base, loadUnit: _unit, ...cfg }, routine, { noProg = false } = {}) {
@@ -106,7 +109,8 @@ function planEntry(stored, { loadType: _type, loadBase: _base, loadUnit: _unit, 
   const meaning = dbLoadFor(stored, cfg)
   const st = historyAs(stored, cfg.id, meaning)
   // `plan` is kept on the entry purely so the workout can explain the number it chose.
-  let plan = noProg ? { policy: 'off', kind: 'off' } : nextPrescription(st, cfg, routine)
+  const iso = stored?.active?.d || todayISO()
+  let plan = noProg ? { policy: 'off', kind: 'off' } : nextPrescription(st, cfg, routine, iso)
   // The warm-up ramp and the prescription snap to the exercise's own increment (1.25 kg
   // plates exist), not the unit default; a timed exercise's `inc` is seconds, so it keeps the
   // default for its optional load.
@@ -114,11 +118,10 @@ function planEntry(stored, { loadType: _type, loadBase: _base, loadUnit: _unit, 
   // A running programme's target for this exercise this week (lib/programmes.js) replaces the
   // policy's prescription: the weight from the %1RM, the reps from the routine, so neither the
   // policy nor "Your last session" moves numbers the programme set.
-  const slot = noProg ? null : programmeSlot(stored, routine?.id, cfg.id, stored?.active?.d || todayISO())
+  const slot = noProg ? null : programmeSlot(stored, routine?.id, cfg.id, iso)
   // A deload week of your own (lib/deload-cycle.js), with no programme running: fewer work sets,
   // the weight and reps where they were, and the session kept out of progression (the caller
   // reads `deload`). Only a lifting exercise of a routine; a timed hold or cardio trains as usual.
-  const iso = stored?.active?.d || todayISO()
   const cycle = !noProg && !slot && !!routine && modeOf(cfg) === 'reps' && !(Array.isArray(cfg.pyramid) && cfg.pyramid.length)
     && isDeloadDay(stored, iso, !!programmeStatus(stored, iso)?.current)
   if (cycle) {
@@ -130,6 +133,8 @@ function planEntry(stored, { loadType: _type, loadBase: _base, loadUnit: _unit, 
       ...(cfg.reps > 0 ? { reps: cfg.reps } : {}),
       why: ['Deload week: {0} of {1} sets, same weight. Lighter on purpose.', n, Math.max(1, cfg.sets || 1)],
       prog: { deload: true },
+      // A break before it takes nothing more off: the week is light already.
+      ...(plan.layoff ? { layoff: { ...plan.layoff, applied: false }, warn: layoffWarning(plan.layoff) } : {}),
     }
   }
   // What the rows are built from: the routine's own, with a deload week's fewer sets.
@@ -180,6 +185,9 @@ function planEntry(stored, { loadType: _type, loadBase: _base, loadUnit: _unit, 
   // Undulating's day (progression.js DUP_DAYS): the next session reads it to pick the day after.
   if (Number.isInteger(plan.dup)) target.dup = plan.dup
   else delete target.dup
+  // The first day back after a break (lib/layoff.js), which the next session is not to read as a stall.
+  if (plan.layoff?.applied) target.comeback = plan.layoff.pct
+  else delete target.comeback
   // Shorter rests (density): the rest this session runs on, which the next one steps down from.
   // "No timer" on the exercise stays no timer.
   if (plan.rest > 0 && !target.restOff) target.restSec = plan.rest
@@ -219,15 +227,23 @@ function inExUnit(stored, cfg, build) {
 export function programmePlan(st, cfg, plan, slot, step) {
   const reps = modeOf(cfg) === 'reps' && !isBw(cfg) && !isAssisted(cfg)
   const owned = reps ? ownedWeightsFor(st, cfg) : null
+  // One weight for the whole exercise, where the pyramid had one for each set.
+  const back = Array.isArray(plan.layoff?.now) && slot.pct != null && plan.layoff.of === 'weight'
+    ? { ...plan.layoff, was: Math.max(...plan.layoff.was), now: Math.max(...plan.layoff.now) } : plan.layoff
   let weight = reps && slot.pct != null ? pctWeight(st, cfg.id, slot.pct, { step, owned, floor: barFloor(st, cfg.id) }) : null
   if (weight == null && slot.deload && reps) {
-    const base = plan.weight ?? cfg.weight
+    // The week's own cut, from what was lifted: not on top of the one for a break.
+    const base = back?.applied && back.of === 'weight' ? back.was : plan.weight ?? cfg.weight
     if (base > 0) weight = deloadTo(base, step, DELOAD_FACTOR)
   }
+  // Only the policy's own weight carries the cut for a break; what the programme set stays, with a word.
+  const applied = !!back?.applied && weight == null && plan.weight != null && (back.of === 'weight' || back.of === 'help')
+  const warn = !back ? null : applied ? plan.why : weight != null && back.of === 'weight' && weight <= back.now ? null : layoffWarning(back)
   const why = [slot.pct != null && weight != null ? 'Week {0} of {1}: {2}% of your best 1RM' : slot.deload ? 'Week {0} of {1}: deload week' : 'Week {0} of {1}',
     slot.week, slot.weeks, slot.pct]
   return {
     policy: plan.policy, kind: 'programme', why,
+    ...(warn ? { layoff: { ...back, applied }, warn } : {}),
     // Without a weight of its own the policy's stands, so the weight still moves as it would have.
     ...(weight != null ? { weight } : plan.weight != null ? { weight: plan.weight } : {}),
     prog: { week: slot.week, weeks: slot.weeks, ...(slot.pct != null ? { pct: slot.pct } : {}), ...(slot.rpe != null ? { rpe: slot.rpe } : {}), ...(slot.deload ? { deload: true } : {}) },

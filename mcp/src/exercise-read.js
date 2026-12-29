@@ -18,6 +18,7 @@ import { entryReading } from '../../frontend/src/lib/dumbbells.js'
 import { loadTypeOf, loadTypeFields } from '../../frontend/src/lib/load-type.js'
 import { syncKeyOf } from '../../frontend/src/lib/workout-date.js'
 import { withIds } from '../../frontend/src/lib/session-ids.js'
+import { isArchived } from '../../frontend/src/lib/routine-archive.js'
 
 const may = (category, level = 'view') => !missingOf([[category, level]], currentProfile()?.scopes).length
 const idSchema = z.string().min(1).max(80).describe('An exercise id from search_exercises, get_routine or get_workout.')
@@ -46,7 +47,7 @@ export const getExercise = {
   name: 'get_exercise',
   description: [
     'Everything about one exercise. Call it when the user asks what an exercise is, how it is done or which muscles it works, or to tell two similar search results apart.',
-    'Returns the names (`name` in English, `name_ru`, `shown_name` when the user named it, `aliases`), description and steps (in Russian for a Russian profile where there is a translation, else in English; `…_language` says which), muscles, equipment, category, how it is logged (`mode`), the last time the user did it with its sets, their standing note, which routines hold it and which progression rule is in force there.',
+    'Returns the names (`name` in English, `name_ru`, `shown_name` when the user named it, `aliases`), description and steps (in Russian for a Russian profile where there is a translation, else in English; `…_language` says which), muscles, equipment, category, how it is logged (`mode`), the last time the user did it with its sets, their standing note, which routines hold it (`archived: true` for one in the archive) and which progression rule is in force there.',
     '`load_type` is what its weight counts: total, per_side (plates on one side, `base_weight` is the empty bar or machine), per_hand, bodyweight_plus, assisted, or unknown: then ask before adding weights up.',
     '`image_url` and `clip_url` are links to a still and a short clip on the user\'s own server, null when its public address is not known. Show the links; do not download, copy or analyse the pictures, their licence does not allow it.',
     'Weights are in the profile\'s unit (`unit`). Example: { "exercise_id": "0025" }. Reads only.',
@@ -74,8 +75,8 @@ export const getExercise = {
         ...(note ? { note } : {}),
         ...(may('plans') ? {
           // The rule of a slot; without a routine, what adding it to one would start with.
-          progression: slots.length ? undefined : rule({ id: ex.id, ...(mode === 'time' ? { mode } : {}) }, null),
-          routines: slots.map(({ r, cfg, i }) => ({ routine_id: r.id, routine_name: r.name, position: i + 1, ...rule(cfg, r), policy_override: cfg.prog || null })),
+          progression: slots.length ? undefined : rule({ id: ex.id, ...(mode === 'time' || mode === 'distance' ? { mode } : {}) }, null),
+          routines: slots.map(({ r, cfg, i }) => ({ routine_id: r.id, routine_name: r.name, ...(isArchived(r) ? { archived: true } : {}), position: i + 1, ...rule(cfg, r), policy_override: cfg.prog || null })),
         } : {}),
         image_url: own || ex.missing ? null : mediaUrl(imgSrc(ex, figure), at),
         clip_url: own || ex.missing ? null : mediaUrl(gifSrc(ex, figure), at),
@@ -109,7 +110,6 @@ function setView(v, row, mode, kinds) {
       out[k] = { done: s.done === true, ...(s.w != null ? { w: Number(s.w) || 0 } : {}), ...(s.r != null ? { r: Number(s.r) || 0 } : {}), ...(s.sec != null ? { sec: Number(s.sec) || 0 } : {}), ...(s.rir != null ? { rir: s.rir } : {}), ...(s.rpe != null ? { rpe: s.rpe } : {}) }
     }
   }
-  if (row.m != null) out.metres = Number(row.m) || 0
   return { ...out, type: v.type || 'work', ...(kinds?.length ? { record: kinds } : {}) }
 }
 
@@ -117,7 +117,7 @@ export const getExerciseHistory = {
   name: 'get_exercise_history',
   description: [
     'Every time the user did one exercise, newest first, in one call. Use it for "how did my bench go this month", before advising a weight, and to find the set to correct with update_workout (it takes the workout_id, eid and sid given here).',
-    'Each item is the exercise in one workout: `date`, `workout_id`, `eid`, the exercise\'s `note` that day, `estimated_1rm` from its best set, `pr: true` when the workout counts as a weight record of it, and `sets`, each with `sid`, `done`, `type` (work or warmup), `w` weight, `r` reps, `sec` seconds, `rir` or `rpe` when rated, its note, and `record`: what that set beat at the time (weight, reps, e1rm, volume).',
+    'Each item is the exercise in one workout: `date`, `workout_id`, `eid`, the exercise\'s `note` that day, `estimated_1rm` from its best set, `pr: true` when the workout counts as a weight record of it, and `sets`, each with `sid`, `done`, `type` (work or warmup), `w` weight, `r` reps, `sec` seconds, `metres` of a carry or a sled, `rir` or `rpe` when rated, its note, and `record`: what that set beat at the time (weight, reps, e1rm, volume).',
     '`load_type` says what the weights of that day counted (total, per_side with `base_weight`, per_hand, bodyweight_plus, assisted, unknown): do not compare numbers of different types.',
     'A set done on each side has `L` and `R` with their own numbers; its `r` is both sides together. A hold done side after side is a set for each, with `side`.',
     'Weights are in `unit`, the profile\'s. `matching_count` is how many there are in the range, `truncated` says the limit cut the list.',

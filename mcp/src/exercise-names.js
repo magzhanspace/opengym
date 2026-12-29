@@ -2,7 +2,7 @@
    and the user's own. The Russian names are searched whatever language the profile is in; they come
    from the same generated files the app loads (frontend/src/exercise-names, exercise-desc, instr). */
 import RU from '../../frontend/src/exercise-names/ru.js'
-import { exOr, registerSearchNames, isHold, exerciseOf } from '../../frontend/src/lib/exercises.js'
+import { exOr, registerSearchNames, isHold, isDistanceEx, exerciseOf } from '../../frontend/src/lib/exercises.js'
 import { registerExerciseAliases, exerciseAliases, shownNameOf } from '../../frontend/src/lib/exercise-aliases.js'
 import { favIds } from '../../frontend/src/lib/favourites.js'
 
@@ -36,7 +36,7 @@ export const otherNames = (S, ex) => exerciseAliases(ex, S.exAliases)
 /** What it is and trains, as search_exercises has always listed it. */
 export const traitsOf = ex => ({
   body_part: ex.bp || null, target: ex.tg || null, equipment: ex.eq || null, category: ex.cat || 'strength',
-  ...(isHold(exerciseOf(ex)) ? { mode: 'time' } : ex.bp === 'cardio' ? { mode: 'cardio' } : {}),
+  ...(isHold(exerciseOf(ex)) ? { mode: 'time' } : ex.bp === 'cardio' ? { mode: 'cardio' } : isDistanceEx(exerciseOf(ex)) ? { mode: 'distance' } : {}),
 })
 
 // The descriptions and steps are 3.4 MB: read when the first exercise is asked about, not at start.

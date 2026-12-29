@@ -12,7 +12,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { boundPort } from './helpers.mjs';
-import { stampPut } from '../sync-stamps.js';
+import { FOLLOWS, GONE_MAX, stampPut } from '../sync-stamps.js';
 
 const clone = v => JSON.parse(JSON.stringify(v));
 const NOW = 1_800_000_000_000;
@@ -22,6 +22,69 @@ const stored = () => ({
   routines: [{ id: 'r1', name: 'Push', ex: [], _ts: NOW - 9000 }, { id: 'r2', name: 'Pull', ex: [], _ts: NOW - 9000 }],
   favEx: ['bench'],
   deleted: { workouts: { w9: NOW - 4000 } }, edited: { restSec: NOW - 4000 },
+});
+
+test('what an assistant\'s archiving takes off the plan is marked as following from it, its own choices are not', () => {
+  const cur = { ...stored(), week: { 1: ['r1', 'r2'], 3: ['r1'], 5: ['r2'] }, dayPlan: { '2026-12-31': ['r1', 'r2'] }, queue: { ids: ['r1', 'r2'] }, edited: { 'week.1': NOW - 4000 } };
+  const next = clone(cur);
+  next.routines[1].archivedAt = NOW;
+  next.week = { 1: ['r1'], 3: ['r1', 'r1x'] };
+  next.dayPlan = { '2026-12-31': ['r1'] };
+  next.queue = { ids: ['r1'] };
+  next.restSec = 60;
+  stampPut(cur, next, { overRead: true, knows: true, now: NOW });
+  assert.deepEqual(next.undone, {
+    'week.1': [NOW - 4000, FOLLOWS, next.edited['week.1']], 'week.5': [0, FOLLOWS, next.edited['week.5']],
+    'dayPlan.2026-12-31': [0, FOLLOWS, next.edited['dayPlan.2026-12-31']], queue: [0, FOLLOWS, next.edited.queue],
+  });
+  // The next one archived still counts from the value the first started from.
+  const more = clone(next);
+  more.routines[0].archivedAt = NOW + 10;
+  more.week = { 3: ['r1', 'r1x'] };
+  stampPut(next, more, { overRead: true, knows: true, now: NOW + 10 });
+  assert.deepEqual(more.undone['week.1'], [NOW - 4000, FOLLOWS, more.edited['week.1']]);
+  // An older app, or a write with nothing archived, marks nothing.
+  const plain = clone(cur); plain.week = { 1: ['r1'] };
+  stampPut(cur, plain, { overRead: true, knows: true, now: NOW });
+  assert.equal(plain.undone, undefined);
+});
+
+test('a choice made in the same write as the archiving is stamped as one, key by key', () => {
+  const day = '2026-12-31';
+  const cur = {
+    ...stored(), week: { 1: ['r1', 'r2'] }, dayPlan: { [day]: ['r1', 'r2'] },
+    rotation: { id: 'L', sequence: ['r1', 'rest', 'r2', 'r3'], label: 'x', at: 2 }, queue: { ids: ['r2', 'r3'], since: 5, startsOn: day, label: 'x', rotationId: 'L' },
+    programme: { id: 'p', saved: { week: { 1: ['r1'], 2: ['r2'] }, rotation: { id: 'S', sequence: ['r1', 'r2'], label: '' } } }, edited: {},
+  };
+  const archived = {
+    week: { 1: ['r2'] }, dayPlan: { [day]: ['r2'] }, rotation: { id: 'L', sequence: ['rest', 'r2', 'r3'], label: 'x', at: 1 },
+    programme: { id: 'p', saved: { week: { 2: ['r2'] }, rotation: { id: 'S', sequence: ['r2'], label: '' } } },
+  };
+  const put = change => {
+    const next = Object.assign(clone(cur), clone(archived), clone(change));
+    next.routines[0].archivedAt = NOW;
+    stampPut(cur, next, { overRead: true, knows: true, now: NOW });
+    for (const k of Object.keys(next.undone || {})) assert.deepEqual(next.undone[k], [0, FOLLOWS, next.edited[k]]);
+    return Object.keys(next.undone || {}).sort();
+  };
+  const all = [`dayPlan.${day}`, 'programme', 'rotation', 'week.1'];
+  assert.deepEqual(put({}), all);
+  const but = (k, change) => assert.deepEqual(put(change), all.filter(x => x !== k), k);
+  but('week.1', { week: { 1: ['r2', 'r3'] } });
+  but(`dayPlan.${day}`, { dayPlan: { [day]: ['r3'] } });
+  but('rotation', { rotation: { ...archived.rotation, at: 2 } });
+  but('programme', { programme: { ...archived.programme, saved: { ...archived.programme.saved, week: { 2: ['r3'] } } } });
+  // The pass goes with its loop; a session skipped beside it does not.
+  const pass = { rotation: { ...cur.rotation, sequence: ['r2', 'rest', 'r1', 'r3'] }, queue: { ...cur.queue, ids: ['r1', 'r3'] } };
+  const queued = queue => {
+    const next = { ...clone(cur), ...clone(pass), rotation: { ...pass.rotation, sequence: ['r2', 'rest', 'r3'] }, queue };
+    next.routines[0].archivedAt = NOW;
+    stampPut({ ...clone(cur), ...clone(pass) }, next, { overRead: true, knows: true, now: NOW });
+    assert.ok(next.edited.queue >= NOW);
+    return next.undone.queue?.[1];
+  };
+  assert.equal(queued({ ...pass.queue, ids: ['r3'] }), FOLLOWS);
+  assert.equal(queued({ ...pass.queue, ids: ['r3'], skipped: [{ id: 'r3', at: NOW }] }), undefined);
 });
 
 test('an older app\'s push over the current revision keeps the records and gets its changes stamped', () => {
@@ -431,4 +494,32 @@ test('an unstamped push keeps the Coach lines another device added, and an Undo 
   assert.deepEqual(next.coach.chat.map(m => m.id), ['c1', 'c2', 'a1']);
   assert.deepEqual(next.coach.log.map(e => e.id), ['l1', 'r1']);
   assert.deepEqual(next.coach.snapshots.map(x => x.proposalId), ['p1']);   // p2 was undone
+});
+
+test('the marks of the weigh-ins taken out of a day add up, whoever writes it, also over a day that was away', () => {
+  const D = '2026-10-01', r = (id, t = NOW - 9000) => ({ id, at: '08:00', w: 80, t });
+  for (const stamped of [false, true]) {
+    let cur = { ...stored(), bodyweight: [{ d: D, w: 80, t: NOW - 9000, ins: [r('a'), r('b')] }] };
+    const put = (days, n) => {
+      const next = { ...clone(cur), bodyweight: days };
+      if (stamped && !days.length) next.deleted.bodyweight = { ...next.deleted.bodyweight, [D]: NOW + n };
+      stampPut(cur, next, { overRead: true, stamped, now: NOW + n });
+      cur = next;
+      return next.bodyweight[0];
+    };
+    assert.deepEqual(Object.keys(put([{ d: D, w: 80, t: NOW, ins: [r('c', NOW)] }], 0).gone).sort(), ['a', 'b']);
+    assert.deepEqual(Object.keys(put([{ d: D, w: 80, t: NOW + 1, ins: [r('e', NOW + 1)] }], 1).gone).sort(), ['a', 'b', 'c']);
+    put([], 2);
+    assert.deepEqual(Object.keys(put([{ d: D, w: 80, t: NOW + 3, ins: [r('f', NOW + 3)] }], 3).gone).sort(), ['a', 'b', 'c', 'e']);
+  }
+});
+
+test('a day keeps the newest marks only, so it does not grow for ever', () => {
+  const D = '2026-10-01', gone = Object.fromEntries(Array.from({ length: GONE_MAX }, (_, i) => ['g' + i, NOW - 5000 + i]));
+  const cur = { ...stored(), bodyweight: [{ d: D, w: 80, t: NOW - 100, ins: [{ id: 'a', at: '08:00', w: 80, t: NOW - 100 }], gone }] };
+  const next = { ...clone(cur), bodyweight: [{ d: D, w: 81, t: NOW, ins: [{ id: 'b', at: '08:00', w: 81, t: NOW }] }] };
+  stampPut(cur, next, { overRead: true, now: NOW });
+  const left = next.bodyweight[0].gone;
+  assert.equal(Object.keys(left).length, GONE_MAX);
+  assert.ok(left.a && !left.g0 && left.g1);
 });

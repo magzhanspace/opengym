@@ -15,13 +15,16 @@ import { missingOf, scopeError, scopeAnswer } from './access.js'
 import { sessionOps, OPS_TEXT } from './op-schema.js'
 import { routineChanges, routineView } from './routine-tools.js'
 import { friendlyDuration, setLabel } from './labels.js'
+import { openNotes } from './wellbeing.js'
 import { applySessionBatch, HAS_MEDIA, rowsOfSet, rowsOverCount, seenMedia, seenSet, seenSets, workSetCount } from '../../frontend/src/lib/session-ops.js'
 import { readSet } from '../../frontend/src/lib/entry-ops.js'
 import { isSideSet } from '../../frontend/src/lib/workout-model.js'
-import { basesInUnit } from '../../frontend/src/lib/units.js'
+import { basesInUnit, givenWeight } from '../../frontend/src/lib/units.js'
+import { resolveExercise } from '../../frontend/src/lib/log-workout.js'
 import { findEntry, findSet } from '../../frontend/src/lib/session-ids.js'
 import { ownExerciseRest } from '../../frontend/src/lib/supersetFlow.js'
 import { effectiveRoutineIds, doneUnits, setsDoneActive, setUnitsTotal } from '../../frontend/src/lib/history.js'
+import { activeRoutines, isArchived } from '../../frontend/src/lib/routine-archive.js'
 import { sessionOpsToRoutines } from '../../frontend/src/lib/routine-from-session.js'
 
 // The phone holds a request open while the app is on screen, so its answer comes in a second or
@@ -102,13 +105,14 @@ export const getActiveSession = {
     'See the workout the user is doing right now, as it is on their phone: every exercise with its eid, every set with its sid and whether it is done (`sets_done` counts each side of a per-side set, as the phone does), the current exercise, what each weight counts (`load_type`: total, per_side with `base_weight`, per_hand, bodyweight_plus, assisted, unknown), the rest running on the screen (`timer`, null when none runs or the app does not tell), and `session_revision`.',
     'Call it before update_active_session, and again when the user has gone on training since.',
     '`state`: "active" (this is on the phone now), "none" (the phone says no workout is going on), "stale" (the phone is not connected; the last it said, from `as_of`), "unknown" (no phone ever reported). With "stale" and "unknown" do not say there is no workout: say it cannot be seen, and ask.',
+    '`wellbeing_notes` are the user\'s open notes on pain and how they feel; null means this connection may not see them.',
     'With operation_id it tells what became of a change sent earlier. Example, for that: {operation_id: "b_x1Yz"}. Without parameters it reads the workout. Weights are in the profile\'s unit.',
   ].join(' '),
   schema: { operation_id: z.string().min(1).max(80).optional().describe('From update_active_session, start_session, finish_session or discard_session.') },
   handler: async (p, { env = process.env, fetchImpl } = {}) => {
     const l = await live(env, fetchImpl)
     if (p.operation_id) return resultView(p.operation_id, (await result(l, p.operation_id, 0)) || {})
-    return viewOfLive(await l.now())
+    return { ...viewOfLive(await l.now()), ...openNotes(getState()) }
   },
 }
 
@@ -141,6 +145,17 @@ function baseOf(session, o, S) {
     default: return o
   }
 }
+/* An app from before an operation could set the metres does not say it knows them. It would leave the field out
+   without a word, and it compares a set by `meters`, so its `base` carries that name as well. */
+const knows = (session, field) => Array.isArray(session.knows) && session.knows.includes(field)
+const withOldName = b => ({ ...b, ...('metres' in b ? { meters: b.metres } : {}), ...(b.sets ? { sets: b.sets.map(withOldName) } : {}) })
+const withNewName = parts => JSON.parse(JSON.stringify(parts || []).replaceAll('"meters":', '"metres":'))
+const tooOld = (session, ops) => (knows(session, 'metres') ? [] : ops.flatMap((o, i) => [
+  ...(o.metres !== undefined ? [`operations[${i}].metres`] : []), ...(o.sets || []).flatMap((s, j) => (s.metres !== undefined ? [`operations[${i}].sets[${j}].metres`] : [])),
+]).map(field => ({
+  code: 'app-too-old', field, problem: 'the openGym app on the phone is an older version that cannot take metres from here; nothing was sent',
+  hint: 'Tell the user: update the app, or type the metres in on the phone. Changes without metres can be sent in a call of their own.',
+})))
 /** Each operation with `base`: what this side saw. The phone keeps the user's value where it differs.
     An operation after another of the same call is about what that one leaves, not a value the user changed. */
 export function withBase(session, ops, S) {
@@ -148,7 +163,7 @@ export function withBase(session, ops, S) {
   return withCustomsIndexed(S, () => ops.map(o => {
     const op = baseOf(copy.active, o, S)
     applySessionBatch(copy, { id: 'base', ops: [op], sessionId: session.id })
-    return op
+    return knows(session, 'metres') || !op.base ? op : { ...op, base: withOldName(op.base) }
   }))
 }
 
@@ -162,7 +177,8 @@ const PHONE = {
   rejected: 'The phone did not apply it; nothing changed. The reason is in `left_alone`.',
   expired: 'The phone never took it, and it is no longer waiting. Nothing changed.',
 }
-function resultView(id, r) {
+function resultView(id, answer) {
+  const r = { ...answer, parts: withNewName(answer.parts) }
   const status = r.status || 'queued'
   return {
     saved: status === 'applied' || status === 'partial', status, applied_on_phone: status === 'applied' || status === 'partial',
@@ -189,7 +205,7 @@ async function send(l, { tool, params, ops, seen, summary, needsSession = true }
   console.error(`[opengym-mcp] ${tool} queued ${id}`)
   let res = r.body
   try { res = await result(l, id, r.body.replayed ? 0 : ACK_WAIT_MS) } catch { /* still queued, then: the id says how to ask */ }
-  return { parts: res?.parts || [], view: { ...resultView(id, res || {}), ...(r.body.replayed ? { replayed: true } : {}) } }
+  return { parts: withNewName(res?.parts), view: { ...resultView(id, res || {}), ...(r.body.replayed ? { replayed: true } : {}) } }
 }
 
 function refusedView(b, params) {
@@ -294,8 +310,10 @@ export const updateActiveSession = {
     const seen = await l.now()
     if (!seen.session) return noSession(seen)
     if (p.expected_revision != null && p.expected_revision !== seen.srev) return refusedView(seen, p)
+    const old = tooOld(seen.session, p.operations)
+    if (old.length) return problemsAnswer(old)
     const S = doc(seen.session)
-    const ops = withBase(seen.session, p.unit && p.unit !== (S.unit || 'kg') ? p.operations.map(o => inProfileUnit(o, p.unit)) : p.operations, S)
+    const ops = withBase(seen.session, p.unit && p.unit !== (S.unit || 'kg') ? withCustomsIndexed(S, () => inProfileUnit(S, seen.session, p.operations, p.unit)) : p.operations, S)
     const tried = tryOut(seen.session, ops, S)
     if (tried.problems) return problemsAnswer(tried.problems)
     const what = tried.changed.length === 1 ? tried.changed[0].what : `${tried.changed.length} changes`
@@ -324,8 +342,17 @@ export const updateActiveSession = {
   },
 }
 
-const inProfileUnit = (o, unit) => {
-  const conv = w => (w == null ? w : Math.round((unit === 'lb' ? w * 0.45359237 : w / 0.45359237) * 10) / 10)
+// The weights of `ops` as the profile stores them: exactly for an exercise pinned to `unit`, which after
+// a swap earlier in the same call is the new one.
+const inProfileUnit = (S, session, ops, unit) => {
+  const ids = new Map((session.entries || []).map(e => [e.eid, e.id]))
+  return ops.map(o => {
+    const named = o.exercise == null ? null : resolveExercise(S, o.exercise).id
+    if (o.op === 'exercise_replace' && named) ids.set(o.eid, named)
+    return opInProfileUnit(o, w => givenWeight(S, o.op === 'exercise_add' ? named : ids.get(o.eid), w, unit))
+  })
+}
+const opInProfileUnit = (o, conv) => {
   return { ...o, ...(o.weight !== undefined ? { weight: conv(o.weight) } : {}), ...(o.sets ? { sets: o.sets.map(s => ({ ...s, ...(s.weight !== undefined ? { weight: conv(s.weight) } : {}) })) } : {}) }
 }
 
@@ -340,7 +367,7 @@ async function saveToRoutine(p, session, ops, { env, fetchImpl }) {
       params: { operations: p.operations, dry_run: p.dry_run, expected_revision: p.routine_revision, ...(p.idempotency_key ? { idempotency_key: p.idempotency_key + ':routine' } : {}) },
       change: S => {
         const before = structuredClone(S)
-        const r = sessionOpsToRoutines(S, session, ops)
+        const r = withCustomsIndexed(S, () => sessionOpsToRoutines(S, session, ops))
         if (r.problems) return r
         const changed = r.routines.flatMap(x => routineChanges(routineView(before, x.id).routine, routineView(S, x.id).routine).map(c => ({ routine: x.name, ...c })))
         return { summary: `Changed ${r.routines.map(x => `"${x.name}"`).join(', ') || 'no routine'} like the workout in progress`, changed, shown: r.skipped.length ? { left_alone: r.skipped } : {} }
@@ -358,7 +385,7 @@ export const startSession = {
     'Example, "start legs": {routine_ids: ["r_legs"]}.',
     'openGym has to be open on the phone; an unanswered start expires after 30 minutes. A workout already going on is never replaced.',
     'If the state is "stale" or "unknown" a workout may be going on that cannot be seen from here: tell the user, the phone refuses the start if so.',
-    'Say it started only when applied_on_phone is true.',
+    'Say it started only when applied_on_phone is true. `wellbeing_notes` in the answer are the user\'s open notes on pain and how they feel: ask about them; null means this connection may not see them.',
   ].join(' '),
   schema: {
     routine_ids: z.array(z.string().min(1).max(80)).min(1).max(10).optional().describe('From list_routines, in order. Today\'s plan without it.'),
@@ -374,12 +401,14 @@ export const startSession = {
     if (!ids.length) return { ...day?.note, ...problemsAnswer([{ code: 'nothing_planned', field: 'routine_ids', problem: S?.routines ? 'nothing is planned today; name the routines' : 'this connection does not see the plan; name the routines, or allow Plans in Settings' }]) }
     const known = S?.routines
     const lost = known ? ids.filter(id => !known.some(r => r?.id === id)) : []
-    if (lost.length) return problemsAnswer(lost.map(id => ({ code: 'unknown-routine', field: 'routine_ids', problem: `no routine with id ${JSON.stringify(id)}`, candidates: known.map(r => ({ id: r.id, name: r.name })) })))
+    if (lost.length) return problemsAnswer(lost.map(id => ({ code: 'unknown-routine', field: 'routine_ids', problem: `no routine with id ${JSON.stringify(id)}`, candidates: activeRoutines(S).map(r => ({ id: r.id, name: r.name })) })))
+    const shelved = known ? ids.map(id => known.find(r => r.id === id)).filter(isArchived) : []
+    if (shelved.length) return problemsAnswer(shelved.map(r => ({ code: 'archived-routine', field: 'routine_ids', problem: `"${r.name}" is in the archive, so it cannot be started`, hint: `ask the user, then bring it back with archive_routine {routine_id: ${JSON.stringify(r.id)}, archived: false} and start it, or start one of the candidates`, candidates: activeRoutines(S).map(x => ({ id: x.id, name: x.name })) })))
     const names = ids.map(id => known?.find(r => r.id === id)?.name || id)
     const warn = seen.state === 'stale' || seen.state === 'unknown' ? { warning: ONSCREEN[seen.state], ...day?.note } : { ...day?.note }
-    if (p.dry_run) return { saved: false, dry_run: true, would_start: { routine_ids: ids, routine_names: names }, state: seen.state || null, ...warn }
+    if (p.dry_run) return { saved: false, dry_run: true, would_start: { routine_ids: ids, routine_names: names }, state: seen.state || null, ...warn, ...openNotes(S) }
     const sent = await send(l, { tool: 'start_session', params: { ...p, routine_ids: ids }, ops: [{ op: 'start', routineIds: ids }], seen, needsSession: false, summary: `Start ${names.join(' + ')}` })
-    return sent.answer || { ...sent.view, routine_ids: ids, routine_names: names, ...warn }
+    return sent.answer || { ...sent.view, routine_ids: ids, routine_names: names, ...warn, ...openNotes(S) }
   },
 }
 

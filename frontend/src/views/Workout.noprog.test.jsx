@@ -75,7 +75,7 @@ const marker = () => container.querySelector('.noprog')
 const active = () => useStore.getState().S.active
 
 beforeEach(() => {
-  vi.useFakeTimers()
+  vi.useFakeTimers({ now: new Date(2026, 8, 23, 18) })   // three days after the history below: no break (lib/layoff.js)
   localStorage.clear()
   useUI.setState({ sheets: [], toastMsg: '', timer: null, work: null })
   root = null; container = null; sheetRoot = null; sheetContainer = null

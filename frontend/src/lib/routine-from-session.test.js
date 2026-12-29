@@ -1,5 +1,6 @@
 import { describe, test, expect } from 'vitest'
 import { sessionOpsToRoutines } from './routine-from-session.js'
+import { EXIDX } from './exercises.js'
 
 // 0025 barbell bench press, 0294 dumbbell curl, 0289 dumbbell bench press
 const setup = () => {
@@ -55,6 +56,46 @@ describe('a change of the workout in progress, in the routine too', () => {
     sessionOpsToRoutines(two.S, two.session, [{ op: 'exercise_remove', eid: 'e2' }, { op: 'exercise_add', exercise: '0289', at: 0, sets: [{ weight: 30, reps: 10 }, { weight: 30, reps: 10 }] }])
     expect(two.ex().map(s => s.id)).toEqual(['0289', '0025'])
     expect(two.ex()[0]).toMatchObject({ sets: 2, reps: 10, weight: 30 })
+  })
+
+  const add = (exercise, sets, more = {}) => {
+    const { S, session, ex } = setup(), before = structuredClone(S)
+    Object.assign(S, more)
+    const r = sessionOpsToRoutines(S, session, [{ op: 'exercise_add', exercise, sets }])
+    return { ...r, slot: ex()[2], same: JSON.stringify(S.routines) === JSON.stringify(before.routines), reason: r.skipped?.map(x => x.reason).join() }
+  }
+  test('an added exercise whose sets differ is not planned at a made up target, and that is said', () => {
+    for (const [exercise, a, b] of [
+      ['2917', { metres: 40, weight: 30 }, { metres: 60, weight: 30 }], ['0463', { seconds: 40 }, { seconds: 60 }], ['0289', { reps: 12, weight: 30 }, { reps: 8, weight: 30 }],
+      ['3666', { minutes: 5, speed: 6 }, { minutes: 30, speed: 6 }], ['3666', { minutes: 5, speed: 6 }, { minutes: 5, speed: 12 }],
+    ]) {
+      const r = add(exercise, [a, b])
+      expect(r, exercise).toMatchObject({ same: true, routines: [], skipped: [{ op: 'exercise_add' }] })
+      expect(r.reason).toMatch(/not added to the routine.*one (metres|seconds|reps|minutes|speed) for all sets/)
+    }
+    expect(add('2917', [{ metres: 10, type: 'warmup' }])).toMatchObject({ same: true, skipped: [{ op: 'exercise_add' }] })
+  })
+  test('an added exercise whose sets are alike is planned so: metres, seconds, cardio', () => {
+    const twice = s => [s, { ...s }]
+    expect(add('2917', [{ metres: 10, type: 'warmup' }, ...twice({ metres: 40, weight: 30 })])).toMatchObject({ skipped: [], slot: { mode: 'distance', sets: 2, m: 40, weight: 30 } })
+    expect(add('0463', twice({ seconds: 70 }))).toMatchObject({ skipped: [], slot: { mode: 'time', sets: 2, sec: 70 } })
+    expect(add('3666', twice({ minutes: 7, speed: 11, incline: 3 }))).toMatchObject({ skipped: [], slot: { sets: 2, min: 7, speed: 11, incline: 3 } })
+    expect(add('3666', [{ minutes: 7, speed: 6 }], { unit: 'lb' }).slot.speed).toBeCloseTo(9.66, 1)
+  })
+  test('what is no target is left out of the plan and said: a weight that differs, a speed nobody gave', () => {
+    const r = add('0289', [{ reps: 10, weight: 30 }, { reps: 10, weight: 35 }])
+    expect([r.slot.reps, r.slot.weight, r.reason]).toEqual([10, 0, expect.stringMatching(/without a weight/)])
+    const run = add('3666', [{ minutes: 7 }])
+    expect([run.slot.min, run.reason]).toEqual([7, expect.stringMatching(/no speed was given/)])
+  })
+  test('one more set of another size adds a set, and says its size is left out; a swapped hold keeps its seconds', () => {
+    const { S, session, ex } = setup()
+    S.routines[0].ex = [{ id: '2917', sets: 2, m: 40, weight: 30, mode: 'distance' }, { id: '0463', sets: 2, sec: 70, mode: 'time' }]
+    session.entries = [{ eid: 'e1', id: '2917', rid: 'r1', sets: [{ sid: 'a', m: 40, w: 30 }] }, { eid: 'e2', id: '0463', rid: 'r1', sets: [{ sid: 'b', sec: 70, w: 0 }] }]
+    const hold = Object.values(EXIDX).find(e => e.hd && e.id !== '0463').id
+    const r = sessionOpsToRoutines(S, session, [{ op: 'set_add', eid: 'e1', metres: 40 }, { op: 'set_add', eid: 'e1', metres: 20, weight: 30 }, { op: 'exercise_replace', eid: 'e2', exercise: hold }])
+    expect(ex()).toMatchObject([{ sets: 4, m: 40 }, { id: hold, sets: 2, sec: 70 }])
+    expect(r.skipped).toEqual([{ op: 'set_add', eid: 'e1', reason: expect.stringMatching(/one more set.*its own metres/) }])
   })
 
   test('a superset that loses one of its two is none any more', () => {

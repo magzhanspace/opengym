@@ -723,7 +723,7 @@ describe('a removal holds against a copy that was offline', () => {
     const a = removedOnA()
     expect(a.deleted).toEqual({
       workouts: { W: 1000 }, routines: { r1: 1000 }, customEx: { c1: 1000 },
-      bodyweight: { '2026-09-02': 1000 }, gymCards: { g1: 1000 }, favEx: { c1: 1000 },
+      bodyweight: { '2026-09-02': 1000, '2026-09-02|0': 1000 }, gymCards: { g1: 1000 }, favEx: { c1: 1000 },
     })
     expect(stampDeletions(both, clone(both), 1000).deleted).toBeUndefined()
   })

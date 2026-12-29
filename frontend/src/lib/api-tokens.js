@@ -7,15 +7,17 @@ import { categoryLabel } from './scope-labels.js'
 
 export const TOKEN_CATEGORIES = [
   { id: 'workouts', max: 'apply' }, { id: 'plans', max: 'apply' }, { id: 'bodyweight', max: 'apply' },
-  { id: 'measurements', max: 'apply' }, { id: 'notes', max: 'view' }, { id: 'session', max: 'apply' },
+  { id: 'measurements', max: 'apply' }, { id: 'notes', max: 'apply' }, { id: 'session', max: 'apply' },
   { id: 'setup', max: 'apply', levels: ['off', 'apply'] }, { id: 'delete', max: 'apply', levels: ['off', 'apply'] },
 ]
 const SEEING = TOKEN_CATEGORIES.filter(c => c.id !== 'delete' && c.id !== 'setup')
 /** The levels a category offers. */
 export const levelsOf = c => c.levels || (c.max === 'apply' ? ['off', 'view', 'apply'] : ['off', 'view'])
-/** The rows to offer: what this server knows (`known`, its own list), so an older one is never
- *  asked for a right it would drop without a word. */
-export const categoriesFor = known => (Array.isArray(known) ? TOKEN_CATEGORIES.filter(c => known.some(k => k?.id === c.id)) : TOKEN_CATEGORIES)
+/** The rows to offer: what this server knows (`known`, its own list) and no higher than it goes, so
+ *  an older one is never asked for a right it would drop without a word. */
+export const categoriesFor = known => (Array.isArray(known)
+  ? TOKEN_CATEGORIES.flatMap(c => { const k = known.find(x => x?.id === c.id); return !k ? [] : k.max === 'view' ? [{ ...c, max: 'view' }] : [c] })
+  : TOKEN_CATEGORIES)
 /** Whether this server can change the rights of a token that exists. */
 export const canEditScopes = known => Array.isArray(known) && known.some(k => k?.id === 'delete')
 /** Deleting, or exercise settings and gyms, alone show nothing, so they do not count as something to see. */

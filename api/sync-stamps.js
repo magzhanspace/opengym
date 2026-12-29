@@ -34,6 +34,8 @@
 //   2b. for a writer that does not stamp: the Coach's chat, log and Undo snapshots are joined with
 //      the stored ones (mergeCoach), since its whole `coach` is a copy from before the other
 //      device's messages (#779);
+//   2c. for every writer over the revision it read: the single weigh-ins it took out are noted, and
+//      those noted before stay so (noteWeighIns);
 //   3. for every writer: an entry the document holds while a removal on record says it was
 //      deleted after its last edit is kept, and marked as added back. An updated app never sends
 //      such a document, so this is an older app's merge (or its Coach undo, or a backup it
@@ -67,14 +69,14 @@ const capStamps = m => {
 const OWN_MERGE = new Set([
   '_ts', '_rev', '_wid', '_wids', '_unstamped', '_prior', 'active', 'unit', 'unitSet', 'resetAt', 'resetIds', 'deleted', 'edited', 'undone', 'routineOrder',
   'workouts', 'routines', 'customEx', 'equipProfiles', 'gymCards', 'bodyweight', 'measurements', 'favEx',
-  'exWeights', 'balanceOverrides', 'loadKind', 'plates', 'dbLoad', 'loadType', 'dumbbells', 'stackWeights', 'exUnit', 'dayNotes', 'dayPhotos', 'exMerged', 'exGym', 'sessionTargets', 'exMedia', 'recoverySessions', 'gymNotes', 'journalFolders', 'dayForm', 'activities',
+  'exWeights', 'balanceOverrides', 'loadKind', 'plates', 'dbLoad', 'loadType', 'dumbbells', 'stackWeights', 'exUnit', 'dayNotes', 'dayPhotos', 'exMerged', 'exGym', 'sessionTargets', 'exMedia', 'recoverySessions', 'gymNotes', 'journalFolders', 'dayForm', 'activities', 'bodyNotes',
 ]);
 // `modules` (frontend lib/modules.js) per module, as the app stamps it.
 export const PER_KEY = new Set(['week', 'dayPlan', 'exNotes', 'barWeights', 'exAliases', 'exShownName', 'programmes', 'modules']);
 // The maps whose every entry carries its own edit time (sync-merge.js STAMPED_MAPS): merged per
 // key by the app, so never stamped here as a whole setting. dayNotes is a note per day off,
 // dayPhotos a progress photo filed under a day (#557), one entry per photo.
-export const STAMPED_MAPS = ['balanceOverrides', 'loadKind', 'plates', 'dbLoad', 'loadType', 'dumbbells', 'stackWeights', 'exUnit', 'dayNotes', 'dayPhotos', 'exMerged', 'exGym', 'sessionTargets', 'exMedia', 'recoverySessions', 'gymNotes', 'journalFolders', 'dayForm', 'activities'];
+export const STAMPED_MAPS = ['balanceOverrides', 'loadKind', 'plates', 'dbLoad', 'loadType', 'dumbbells', 'stackWeights', 'exUnit', 'dayNotes', 'dayPhotos', 'exMerged', 'exGym', 'sessionTargets', 'exMedia', 'recoverySessions', 'gymNotes', 'journalFolders', 'dayForm', 'activities', 'bodyNotes'];
 const ENTRY_META = new Set(['id', '_ts', '_f', '_u']);
 const ENTRY_LISTS = ['routines', 'customEx', 'equipProfiles', 'gymCards', 'workouts'];
 
@@ -247,6 +249,51 @@ function notePrior(cur, next) {
   const ks = Object.keys(pr);
   for (const key of ks.slice(0, Math.max(0, ks.length - PRIOR_MAX))) delete pr[key];
   if (Object.keys(pr).length) next._prior = pr; else delete next._prior;
+}
+// Step 2c: the weigh-ins a change took out, so that a merge with a copy that still has them does not
+// bring them back: of a day that is there, on the day itself (`gone`, beside all that was removed from
+// it before); of a day that is not, in the record of removals ('<day>|<id>'), from where a day written
+// again takes them. For every writer: a token never reads that record, and an app from before it leaves
+// neither. Hand copies of frontend lib/weigh-ins.js (GONE_MAX, addGone, noteGone, noteGoneBefore).
+export const GONE_MAX = 500;
+const num = v => Number(v) || 0;
+const readings = day => (Array.isArray(day?.ins) ? day.ins.filter(r => r?.id != null).map(r => [String(r.id), num(r.t)]) : [['0', num(day?.t)]]);
+function addGone(day, marks) {
+  const have = new Set(readings(day).map(([id]) => id)), gone = { ...(isMap(day.gone) ? day.gone : {}) };
+  const add = Object.entries(marks).filter(([id, at]) => !have.has(id) && num(at) > num(gone[id]));
+  if (!add.length) return;
+  Object.assign(gone, Object.fromEntries(add));
+  const ks = Object.keys(gone);
+  if (ks.length > GONE_MAX) for (const k of ks.sort((x, y) => num(gone[x]) - num(gone[y]) || (x < y ? -1 : 1)).slice(0, ks.length - GONE_MAX)) delete gone[k];
+  day.gone = gone;
+  if (Array.isArray(day.ins)) day.t = Math.max(num(day.t), ...add.map(([, at]) => num(at)));
+}
+function noteWeighIns(cur, next, now) {
+  const days = new Map(list(next.bodyweight).filter(isMap).map(e => [e.d, e]));
+  const m = { ...(isMap(next.deleted?.bodyweight) ? next.deleted.bodyweight : {}) }, had = new Set();
+  let noted = false;
+  const mark = (id, at) => { if (at > num(m[id])) { m[id] = at; noted = true; } };
+  for (const was of list(cur.bodyweight)) {
+    if (!isMap(was) || was.d == null) continue;
+    had.add(was.d);
+    const y = days.get(was.d), before = isMap(was.gone) ? was.gone : {};
+    if (y) {
+      addGone(y, before);
+      // A day without readings may come from an app that knows of none: it did not take them out.
+      if (!Array.isArray(y.ins)) continue;
+      const at = Math.max(now, num(was.t) + 1);
+      addGone(y, Object.fromEntries(readings(was).filter(([id, t]) => !(num(y.gone?.[id]) >= Math.max(1, t))).map(([id]) => [id, at])));
+      continue;
+    }
+    for (const [id, at] of Object.entries(before)) mark(`${was.d}|${id}`, num(at));
+    // Removed, or gone in a merge where every reading of it had been taken out already.
+    const at = num(m[was.d]);
+    if (at > 0 && at >= num(was.t)) for (const [id, t] of readings(was)) if (!(num(m[`${was.d}|${id}`]) >= Math.max(1, t))) mark(`${was.d}|${id}`, at);
+  }
+  const back = [...days].filter(([d]) => !had.has(d));
+  const marks = back.length ? Object.entries(m).filter(([k]) => k.includes('|')) : [];
+  for (const [d, y] of back) addGone(y, Object.fromEntries(marks.filter(([k]) => k.startsWith(`${d}|`)).map(([k, at]) => [k.slice(String(d).length + 1), at])));
+  if (noted) next.deleted = { ...(isMap(next.deleted) ? next.deleted : {}), bodyweight: capStamps(m) };
 }
 // Step 2: what a writer that does not stamp changed against the copy it read, stamped at `now`.
 function stampUnstamped(cur, next, sent, now, own = null, knows = false) {
@@ -576,13 +623,98 @@ function keepHeld(next, now) {
 // after a 409 takes such a map whole from the copy it held. A choice stored later than the one sent
 // stays, for a writer that stamps too; every newer app raises the stamp of what it changes
 // (load-type.js). Not for one merged into another exercise: that choice went with it.
-function keepLaterChoice(cur, next, f = 'loadType') {
+// The notes on how you feel (S.bodyNotes, frontend lib/body-notes.js) the same way: one taken back is
+// an entry with only its time, so one that is missing was never removed.
+function keepLaterChoice(cur, next, f) {
   if (!isMap(cur[f])) return;
   const at = x => Number(x?._ts) || 0;
   for (const [k, v] of Object.entries(cur[f])) {
     if (isMap(next[f]) && Object.hasOwn(next[f], k) ? at(next[f][k]) >= at(v) : next.exMerged?.[k]?.into) continue;
     next[f] = { ...(isMap(next[f]) ? next[f] : {}), [k]: clone(v) };
   }
+}
+
+// What an assistant's archiving took out of the plan follows from the archive and is no choice made
+// now: marked as the app marks its own (frontend lib/routines.js markFollowing, sync-merge.js
+// FOLLOWS), so a day a phone planned meanwhile, not synced yet, stays and only the routine comes off
+// it. Only where the write did just that, key by key: what is left is what the archive alone leaves
+// of the stored value. Anything else is a choice (a session skipped in the same batch), and so is
+// what cannot be told from one here (the next round, begun because the archive closed the last).
+export const FOLLOWS = Number.MAX_SAFE_INTEGER;
+const canon = v => JSON.stringify(v ?? null, (k, x) => (isMap(x) ? Object.fromEntries(Object.keys(x).sort().map(y => [y, x[y]])) : x));
+const dayWithout = (v, gone) => {
+  const ids = list([].concat(v ?? [])), left = ids.filter(id => !gone.has(id));
+  return left.length === ids.length ? v : left.length ? left : null;
+};
+const weekWithout = (week, gone) => (isMap(week) ? Object.fromEntries(Object.entries(week).map(([d, v]) => [d, dayWithout(v, gone)]).filter(([, v]) => v != null)) : week);
+const isSimple = xs => !xs.includes('rest') && new Set(xs).size === xs.length;
+// lib/routines.js loopWithout: `at` moves with what went before it, on past a rest day.
+const loopWithout = (rotation, gone) => {
+  if (!isMap(rotation) || !Array.isArray(rotation.sequence) || !rotation.sequence.some(id => gone.has(id))) return rotation;
+  const seq = rotation.sequence, left = seq.filter(id => !gone.has(id));
+  if (!left.some(id => id !== 'rest')) return { ...rotation, sequence: [] };
+  if (!Number.isInteger(rotation.at) || isSimple(seq)) return { ...rotation, sequence: left };
+  let at = seq.slice(0, rotation.at).filter(id => !gone.has(id)).length % left.length;
+  while (left[at] === 'rest') at = (at + 1) % left.length;
+  if (!isSimple(left)) return { ...rotation, sequence: left, at };
+  const { at: _at, ...rest } = rotation;
+  return { ...rest, sequence: [...left.slice(at), ...left.slice(0, at)] };
+};
+// lib/routines.js leaveLoop: the loop and its pass, or a planner's week, without `gone`.
+const passWithout = (S, gone) => {
+  const { rotation, queue: q } = S;
+  if (!isMap(q) || !Array.isArray(q.ids)) return { rotation: loopWithout(rotation, gone), queue: q };
+  const ids = q.ids.filter(id => !gone.has(id));
+  if (!isMap(rotation) || !rotation.id || q.rotationId !== rotation.id || !Array.isArray(rotation.sequence)) {
+    return { rotation: loopWithout(rotation, gone), queue: ids.length === q.ids.length ? q : ids.length ? { ...q, ids } : null };
+  }
+  if (![...rotation.sequence, ...q.ids].some(id => gone.has(id))) return { rotation, queue: q };
+  const looped = !isSimple(rotation.sequence);
+  const { id, sequence, at } = loopWithout(looped ? { ...rotation, at: rotation.at ?? 0 } : { ...rotation, sequence: q.ids }, gone);
+  if (!sequence.length) return { rotation: { ...rotation, sequence }, queue: null, scheduleMode: 'rotation' };
+  const label = q.label || rotation.label || '', simple = isSimple(sequence);
+  let pass = sequence;
+  if (!simple) {
+    let end = at;
+    while (end < sequence.length && sequence[end] !== 'rest' && !sequence.slice(at, end).includes(sequence[end])) end++;
+    pass = sequence.slice(at, end);
+  }
+  const skipped = list(q.skipped).filter(x => pass.includes(x?.id));
+  return {
+    rotation: { id, sequence, label, ...(simple ? {} : { at }) },
+    queue: { ids: pass, since: q.since, startsOn: q.startsOn, label, rotationId: id, ...(q.strict === true ? { strict: true } : {}), ...(skipped.length ? { skipped } : {}) },
+  };
+};
+const without = (S, f, a, gone) => {
+  if (f === 'week' || f === 'dayPlan') return dayWithout(a, gone);
+  if (f === 'queue' || f === 'rotation') return passWithout(S, gone)[f];
+  if (f === 'scheduleMode') return passWithout(S, gone)[f] ?? a;
+  if (f === 'programme' && isMap(a?.saved)) return { ...a, saved: { ...a.saved, week: weekWithout(a.saved.week, gone), rotation: loopWithout(a.saved.rotation, gone) } };
+  return a;
+};
+function markFollowing(cur, next) {
+  // One whose day or setting moved on since says nothing any more.
+  if (isMap(next.undone)) {
+    for (const [k, m] of Object.entries(next.undone)) if (m?.[1] === FOLLOWS && Number(m[2]) !== Number(next.edited?.[k])) delete next.undone[k];
+    if (!Object.keys(next.undone).length) delete next.undone;
+  }
+  const away = S => new Set(list(S.routines).filter(r => Number(r?.archivedAt) > 0).map(r => r.id));
+  const was = away(cur), is = away(next);
+  const moved = [...is].filter(id => !was.has(id)).concat([...was].filter(id => !is.has(id) && list(next.routines).some(r => r?.id === id)));
+  if (!moved.length) return;
+  const at = (S, f, k) => (k == null ? S[f] : isMap(S[f]) ? S[f][k] : undefined);
+  const gone = new Set(moved), marks = {};
+  for (const [key, stamp] of Object.entries(isMap(next.edited) ? next.edited : {})) {
+    const base = Number(cur.edited?.[key]) || 0;
+    if (Number(stamp) === base) continue;
+    const dot = key.indexOf('.'), f = dot < 0 ? key : key.slice(0, dot), k = dot < 0 ? null : key.slice(dot + 1);
+    const a = at(cur, f, k), b = at(next, f, k);
+    const left = without(cur, f, a, gone);
+    if (canon(left) === canon(a) || canon(left) !== canon(b)) continue;
+    const m = cur.undone?.[key];
+    marks[key] = [Array.isArray(m) && m[1] === FOLLOWS && Number(m[2]) === base ? m[0] : base, FOLLOWS, Number(stamp)];
+  }
+  if (Object.keys(marks).length) next.undone = { ...(isMap(next.undone) ? next.undone : {}), ...marks };
 }
 
 /**
@@ -633,9 +765,12 @@ export function stampPut(cur, next, { overRead = false, stamped = false, knows =
       const rec = ownRecord(next, NaN, prevOwn, prevOwn.fp);
       if (rec) next._unstamped = rec;
     }
+    if (overRead) noteWeighIns(cur, next, t);
+    if (!stamped && knows && overRead) markFollowing(cur, next);
+    keepLaterChoice(cur, next, 'bodyNotes');
     if (!stamped && isMap(next.coach) && isMap(cur.coach)) next.coach = mergeCoach(next.coach, cur.coach);
     if (isMap(next.challenges) && isMap(cur.challenges)) next.challenges = mergeChallenges(next.challenges, cur.challenges);
-    if (!knows) keepLaterChoice(cur, next);
+    if (!knows) keepLaterChoice(cur, next, 'loadType');
     if (before != null && content(next) !== before) report.changed = true;
   }
   keepHeld(next, t);

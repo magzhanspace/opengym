@@ -4,6 +4,7 @@
    schema cope with that better than with a union of nine. A field that is not one is refused
    rather than dropped, or a misspelt `weigth` would come back as "saved". */
 import { z } from 'zod'
+import { LOG_LIMITS } from '../../frontend/src/lib/log-workout.js'
 
 const eid = z.string().min(1).max(80).describe('The exercise in this workout: its `eid`.')
 const fields = {
@@ -16,6 +17,7 @@ const fields = {
   weight: z.number().min(0).optional().describe('In `unit`, the profile\'s without it.'),
   reps: z.number().int().min(0).max(1000).optional(),
   seconds: z.number().min(0).max(21600).optional().describe('A hold.'),
+  metres: z.number().min(1).max(LOG_LIMITS.maxMetres).optional().describe('A carry or a sled: the metres of the set, with its weight.'),
   minutes: z.number().min(0).max(360).optional().describe('Cardio.'),
   speed: z.number().min(0).max(60).optional().describe('Cardio, in the profile\'s speed unit (km/h or mph).'),
   incline: z.number().min(0).max(40).optional().describe('Cardio, percent.'),
@@ -28,7 +30,7 @@ const fields = {
 }
 const WORKOUT_OPS = ['set_update', 'set_add', 'set_remove', 'set_move', 'exercise_replace', 'exercise_add', 'exercise_remove', 'exercise_move', 'exercise_update']
 const setSchema = z.strictObject({
-  weight: fields.weight, reps: fields.reps, seconds: fields.seconds, minutes: fields.minutes, speed: fields.speed,
+  weight: fields.weight, reps: fields.reps, seconds: fields.seconds, metres: fields.metres, minutes: fields.minutes, speed: fields.speed,
   incline: fields.incline, type: fields.type, rir: fields.rir, rpe: fields.rpe, done: fields.done,
 })
 const sets = z.array(setSchema).min(1).max(50).optional().describe('exercise_add: its sets.')
@@ -46,7 +48,8 @@ export const sessionOps = z.array(z.strictObject({
 })).min(1).max(50)
 
 export const OPS_TEXT = [
-  'Operations: set_update {eid, sid, weight?, reps?, seconds?, minutes?, speed?, incline?, type?, rir?, rpe?, done?, side?}; set_add {eid, after?, ...the same}; set_remove {eid, sid}; set_move {eid, sid, to};',
+  'Operations: set_update {eid, sid, weight?, reps?, seconds?, metres?, minutes?, speed?, incline?, type?, rir?, rpe?, done?, side?}; set_add {eid, after?, ...the same}; set_remove {eid, sid}; set_move {eid, sid, to};',
+  'A set takes what its exercise is logged in: reps, seconds, metres (mode "distance"), or minutes for cardio.',
   'exercise_replace {eid, exercise}; exercise_add {exercise, sets, at?}; exercise_remove {eid}; exercise_move {eid, to}; exercise_update {eid, note}.',
   'All of them are applied or none is: every problem comes back at once in `problems`, with candidates where a name was unclear.',
 ].join(' ')

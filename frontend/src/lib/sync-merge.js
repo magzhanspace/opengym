@@ -82,8 +82,12 @@ import { sanitizeAccent } from './accent.js'
 import { readDayNote as readNote } from './day-notes.js'
 import { mergeAdvent } from './advent-merge.js'
 import { mergeChallenges } from './challenges.js'
-import { mergeDay, dailyModeOf, settleAll } from './weigh-ins.js'
+import { goneKeys, noteGone, noteGoneBefore, keepMarks, dropRemoved, reviveReadings, readingsOf, mergeDay, dailyModeOf, settleAll } from './weigh-ins.js'
 import { applyExerciseMerges } from './exercise-merge.js'
+import { isArchived, movedKeys, planByKey } from './routine-archive.js'
+import { settleArchive, stampSettled } from './routines.js'
+import { settlePass } from './rotation.js'
+import { todayISO } from './format.js'
 
 const clone = o => JSON.parse(JSON.stringify(o))
 const list = v => (Array.isArray(v) ? v : [])
@@ -92,8 +96,9 @@ const list = v => (Array.isArray(v) ? v : [])
 // dayPhotos is a progress photo filed under a day (lib/day-photos.js), one entry per photo.
 // recoverySessions is a sauna or an ice bath (lib/recovery-sessions.js), one entry per session;
 // gymNotes a note pinned at one gym, journalFolders a saved journal filter (lib/journal.js),
-// activities a run or a football match (lib/activities.js), one entry per session.
-export const STAMPED_MAPS = ['balanceOverrides', 'loadKind', 'plates', 'dbLoad', 'loadType', 'dumbbells', 'stackWeights', 'exUnit', 'dayNotes', 'dayPhotos', 'exMerged', 'exGym', 'sessionTargets', 'exMedia', 'recoverySessions', 'gymNotes', 'journalFolders', 'dayForm', 'activities']
+// activities a run or a football match (lib/activities.js), one entry per session; bodyNotes a note
+// on how you feel or what hurts (lib/body-notes.js), one entry per note.
+export const STAMPED_MAPS = ['balanceOverrides', 'loadKind', 'plates', 'dbLoad', 'loadType', 'dumbbells', 'stackWeights', 'exUnit', 'dayNotes', 'dayPhotos', 'exMerged', 'exGym', 'sessionTargets', 'exMedia', 'recoverySessions', 'gymNotes', 'journalFolders', 'dayForm', 'activities', 'bodyNotes']
 
 /** The copy with the later `_ts`; on a tie the first argument (callers pass local first). */
 export const newerOf = (a, b) => ((b?._ts || 0) > (a?._ts || 0) ? b : a)
@@ -178,7 +183,7 @@ const byDayStart = (a, b) => (a.d === b.d ? (a.start || 0) - (b.start || 0) : a.
  * as edited last, and leaves out the ones either copy removed; `mode` (S.bwDaily) picks the day's
  * value from them.
  */
-export function mergeBodyweight(a = [], b = [], mode = 'first') {
+export function mergeBodyweight(a = [], b = [], mode = 'first', lost = {}) {
   const byDay = new Map()
   for (const e of [...list(a), ...list(b)]) {
     if (!e || e.d == null) continue
@@ -188,7 +193,8 @@ export function mergeBodyweight(a = [], b = [], mode = 'first') {
     if (!cur) byDay.set(e.d, e)
     else {
       const m = mergeDay(cur, e, mode)
-      if (m) byDay.set(e.d, m); else byDay.delete(e.d)
+      if (m) byDay.set(e.d, m)
+      else { byDay.delete(e.d); keepMarks(lost, cur); keepMarks(lost, e) }   // each had taken out what the other still had
     }
   }
   return [...byDay.values()].sort((x, y) => (x.d < y.d ? -1 : 1))
@@ -359,7 +365,18 @@ const undoOf = (marks, k, at) => {
 // An Undo and a change made on the removal can carry the same stamp when both clocks were lifted
 // from the removal's (stampChange: one past the highest stamp). The Undo wins that tie, whichever
 // copy is first: a first-wins tie kept a different value on each device, for good.
+//
+// What archiving took out of the plan is marked the same way, open at the end (routines.js
+// markFollowing): it follows from the archive and is no choice made then, so it counts as old as the
+// value it started from, and any choice made since then on the other side is the later one.
+export const FOLLOWS = Number.MAX_SAFE_INTEGER
 function undoPick(tx, ux, ty, uy) {
+  const fx = Number(ux?.[1]) === FOLLOWS, fy = Number(uy?.[1]) === FOLLOWS
+  if (fx || fy) {
+    const ex = fx ? Number(ux[0]) : tx, ey = fy ? Number(uy[0]) : ty
+    const side = (ex - ey) || (tx - ty)
+    return side > 0 ? ['x', tx > ty ? tx : ty + 1] : side < 0 ? ['y', ty > tx ? ty : tx + 1] : ['', tx]
+  }
   if (tx > ty) return ux && ty > Number(ux[0]) && ty < Number(ux[1]) ? ['y', tx + 1] : ['x', tx]
   if (ty > tx) return uy && tx > Number(uy[0]) && tx < Number(uy[1]) ? ['x', ty + 1] : ['y', ty]
   return ux && !uy ? ['x', tx] : uy && !ux ? ['y', ty] : ['', tx]
@@ -644,6 +661,7 @@ export function stampDeletions(prev, next, now = Date.now()) {
     const before = list(prev?.[f]), after = list(next[f])
     if (before === after) continue
     const have = new Set(after.filter(x => x != null).map(x => String(key(x))))
+    const days = f === 'bodyweight' ? new Map(after.filter(x => x != null).map(x => [x.d, x])) : null
     const m = isMap(del[f]) ? del[f] : {}
     let changed = false
     const time = DEL_TIME[f] || (() => 0)
@@ -652,7 +670,12 @@ export function stampDeletions(prev, next, now = Date.now()) {
       const k = String(key(x))
       // Never stamped before the entry's own time: a removal is always after what it removed,
       // whatever this device's clock says (stampChange).
-      if (!have.has(k)) { m[k] = Math.max(now, time(x) + 1); changed = true }
+      if (have.has(k)) {
+        if (days && days.get(x.d) !== x) noteGone(x, days.get(x.d), now)
+        continue
+      }
+      m[k] = Math.max(now, time(x) + 1); changed = true
+      if (days) for (const r of goneKeys(x)) m[r] = m[k]
     }
     // Added back: only a key this change brought in, not every key the copy merely still holds.
     // A copy keeps an entry whose removal it has on record when that entry was edited after the
@@ -664,6 +687,7 @@ export function stampDeletions(prev, next, now = Date.now()) {
     for (const k of have) {
       if (had.has(k)) continue
       if (k in m ? m[k] > 0 : f === 'favEx') { m[k] = -now; changed = true }
+      if (days) noteGoneBefore(days.get(k), m)
     }
     if (changed) { del[f] = capStamps(m); touched = true }
   }
@@ -707,6 +731,8 @@ function applyDeletions(S, deleted) {
       const at = Number(m[String(key(x))]) || 0
       const drop = at > 0 && at >= time(x)
       if (drop && f === 'workouts') gone.push(x)
+      // Its readings went with it, those the removing device never saw too.
+      if (drop && f === 'bodyweight') keepMarks(m, x, Object.fromEntries(readingsOf(x).map(r => [r.id, at])))
       return !drop
     })
   }
@@ -726,7 +752,7 @@ function applyDeletions(S, deleted) {
 const OWN_MERGE = new Set([
   '_ts', '_rev', '_wid', '_wids', '_unstamped', '_prior', 'active', 'unit', 'unitSet', 'resetAt', 'resetIds', 'deleted', 'edited', 'undone', 'routineOrder',
   'workouts', 'routines', 'customEx', 'equipProfiles', 'gymCards', 'bodyweight', 'measurements', 'favEx',
-  'exWeights', 'balanceOverrides', 'loadKind', 'plates', 'dbLoad', 'loadType', 'dumbbells', 'stackWeights', 'exUnit', 'dayNotes', 'dayPhotos', 'exMerged', 'exGym', 'sessionTargets', 'exMedia', 'recoverySessions', 'gymNotes', 'journalFolders', 'dayForm', 'activities',
+  'exWeights', 'balanceOverrides', 'loadKind', 'plates', 'dbLoad', 'loadType', 'dumbbells', 'stackWeights', 'exUnit', 'dayNotes', 'dayPhotos', 'exMerged', 'exGym', 'sessionTargets', 'exMedia', 'recoverySessions', 'gymNotes', 'journalFolders', 'dayForm', 'activities', 'bodyNotes',
 ])
 // Stamped per key instead of whole: one day of the plan, one exercise's note or bar, one programme
 // (lib/programmes.js; the running one, `programme`, is a plain setting).
@@ -783,6 +809,13 @@ export function stampEdits(prev, next, now = Date.now()) {
     }
     next.edited = ed
   }
+  // What the archive took out is marked with the value it took it from and the one it left
+  // (routines.js markFollowing). Anything else changed in the same save makes it a choice.
+  const open = Object.entries(isMap(next.undone) ? next.undone : {}).filter(([, m]) => Array.isArray(m) && m.length === 4)
+  if (open.length) {
+    const was = planByKey(prev), is = planByKey(next)
+    for (const [k, m] of open) if (m[2] === was[k] && m[3] === is[k]) next.undone[k] = [m[0], FOLLOWS]; else delete next.undone[k]
+  }
   // An Undo's markers (see "Undo" above): completed with this change's stamp, or dropped once
   // their setting moved on.
   if ('undone' in next) {
@@ -807,15 +840,21 @@ export function mergeEdits(a, b) {
  */
 function applyEdits(out, n, o) {
   const en = isMap(n.edited) ? n.edited : {}, eo = isMap(o.edited) ? o.edited : {}
-  const bumps = {}
+  const bumps = {}, given = {}, marks = {}
   for (const k of new Set([...Object.keys(en), ...Object.keys(eo)])) {
     const tn = Number(en[k]) || 0, to = Number(eo[k]) || 0
     const un = undoOf(n.undone, k, tn), uo = undoOf(o.undone, k, to)
-    if (tn === to && !un === !uo) continue
+    if (tn === to && !un === !uo && Number(un?.[1]) !== FOLLOWS && Number(uo?.[1]) !== FOLLOWS) continue
     // An Undo's marker can hand the field to the side whose stamp is older (see "Undo" above).
     const [side, at] = undoPick(tn, un, to, uo)
-    if (at > Math.max(tn, to)) bumps[k] = at
     const src = side === 'y' ? o : n
+    if (at > Math.max(tn, to)) {
+      bumps[k] = at
+      given[k] = chosenAt(src, k)
+      // Picked over what only follows from the archive: it stays as old as it was, so a third copy
+      // meets the same choice whichever two met first.
+      if (Number(un?.[1]) === FOLLOWS || Number(uo?.[1]) === FOLLOWS) marks[k] = [given[k] || 0, FOLLOWS, at]
+    }
     const dot = k.indexOf('.')
     if (dot < 0) {
       if (OWN_MERGE.has(k) || PER_KEY.has(k)) continue
@@ -828,7 +867,35 @@ function applyEdits(out, n, o) {
     const into = isMap(out[f]) ? out[f] : (out[f] = {})
     if (s in from) into[s] = clone(from[s]); else delete into[s]
   }
-  return bumps
+  return { bumps, given, marks }
+}
+/**
+ * Routines that came back from the archive on one copy while the other knew nothing of it. Coming back
+ * puts a routine on no day (routines.js unarchiveRoutine), so what the other copy had it planned on
+ * before that moment goes too: `[{ id, since, may }]`, `may(...keys)` true where the merge took such
+ * a plan. What was planned after a coming back the other copy did see stays, and an Undo of the
+ * archiving is no coming back. `chosen` is applyEdits' `given`.
+ */
+function cameBack(out, n, o, chosen) {
+  return list(out.routines).flatMap(r => {
+    const since = fieldTime(r, 'archivedAt')
+    if (!since || isArchived(r) || r._u?.archivedAt) return []
+    const rn = list(n.routines).find(x => x?.id === r.id), ro = list(o.routines).find(x => x?.id === r.id)
+    const tn = fieldTime(rn, 'archivedAt'), to = fieldTime(ro, 'archivedAt')
+    if (!rn || !ro || tn === to) return []
+    const [there, other, seen] = tn > to ? [n, ro, to] : [o, rn, tn]
+    const old = k => {
+      const at = chosen[k] ?? chosenAt(out, k)
+      return !same(editedValue(out, k), editedValue(there, k)) && at !== null && at < since && !(seen && !isArchived(other) && at >= seen)
+    }
+    const kept = new Set(Object.entries(planByKey(out)).filter(([k, v]) => v.includes(JSON.stringify(r.id)) && !old(k)).map(([k]) => k))
+    return [{ id: r.id, since, may: (...keys) => !keys.some(k => kept.has(k)) }]
+  })
+}
+/** When the value of a setting or plan day was chosen: its stamp, or that of the value it follows from (FOLLOWS). Null when nothing says. */
+export function chosenAt(S, k) {
+  const at = Number(S?.edited?.[k]) || 0, u = undoOf(S?.undone, k, at)
+  return Number(u?.[1]) === FOLLOWS ? Number(u[0]) || 0 : at || null
 }
 
 // `prefer` names the side whose settings, plan and per-exercise config win regardless of `_ts`:
@@ -938,7 +1005,8 @@ export function mergeStates(a0, b0, { prefer } = {}) {
       })
     }
   }
-  out.bodyweight = mergeBodyweight(n.bodyweight, o.bodyweight, dailyModeOf(out)).map(clone)
+  const marks = {}
+  out.bodyweight = mergeBodyweight(n.bodyweight, o.bodyweight, dailyModeOf(out), marks).map(clone)
   // A day's body measurements are one check-in, kept and merged the way a weigh-in is.
   if (list(n.measurements).length || list(o.measurements).length) out.measurements = mergeBodyweight(n.measurements, o.measurements).map(clone)
   if (list(n.favEx).length || list(o.favEx).length) out.favEx = [...new Set([...list(n.favEx), ...list(o.favEx)])]
@@ -948,7 +1016,8 @@ export function mergeStates(a0, b0, { prefer } = {}) {
   // With `prefer` only the preferred side's removals count: a guest's are about the guest's own
   // entries, and keyed by day (weigh-ins) or exercise (favourites) they also named the account's
   // weigh-in of that day and its favourite, which the guest never had.
-  const deleted = prefer ? mergeDeletions(prefer === 'a' ? a.deleted : b.deleted, null) : mergeDeletions(a.deleted, b.deleted)
+  const removed = prefer ? mergeDeletions(prefer === 'a' ? a.deleted : b.deleted, null) : mergeDeletions(a.deleted, b.deleted)
+  const deleted = Object.keys(marks).length ? mergeDeletions(removed, { bodyweight: marks }) : removed
   for (const w of applyDeletions(out, deleted)) {
     const k = String(workoutKey(w))
     const by = [n, o].filter(S => Number(S.deleted?.workouts?.[k]) > 0)
@@ -975,12 +1044,14 @@ export function mergeStates(a0, b0, { prefer } = {}) {
   }
   // Each stamped setting and plan day from the copy that changed it last (the `edited` section
   // above). `prefer` (sign-in) keeps the preferred side's, stamps and all.
+  let chosen = {}
   if (!prefer) {
-    const bumps = applyEdits(out, n, o)
+    const { bumps, given, marks } = applyEdits(out, n, o)
+    chosen = given
     const edited = mergeEdits(n.edited, o.edited)
     if (edited) { Object.assign(edited, bumps); out.edited = edited } else delete out.edited
     // An Undo's markers that still describe the merged stamp of their setting.
-    const undone = {}
+    const undone = marks
     for (const k of new Set([...Object.keys(isMap(n.undone) ? n.undone : {}), ...Object.keys(isMap(o.undone) ? o.undone : {})])) {
       const at = Number(edited?.[k]) || 0
       const m = undoOf(n.undone, k, at) || undoOf(o.undone, k, at)
@@ -1001,6 +1072,7 @@ export function mergeStates(a0, b0, { prefer } = {}) {
   // The monthly challenges (lib/challenges.js): a badge earned on either device stays earned.
   const challenges = mergeChallenges(n.challenges, o.challenges)
   if (challenges) out.challenges = challenges
+  out.bodyweight = dropRemoved(out.bodyweight, deleted?.bodyweight, dailyModeOf(out))
   if (deleted) out.deleted = deleted; else delete out.deleted
   out._ts = Math.max(a._ts || 0, b._ts || 0)
   if (resetAt) out.resetAt = resetAt
@@ -1018,7 +1090,27 @@ export function mergeStates(a0, b0, { prefer } = {}) {
   // An exercise merged into another on either copy (#656, lib/exercise-merge.js exMerged): what
   // the other copy still logged against it moves over too.
   applyExerciseMerges(out)
+  // A loop and its pass that came from two copies fit each other again, and a routine archived on
+  // either copy is off the plan the other one made meanwhile (lib/routines.js settleArchive).
+  if (!prefer) settling(out, () => ownPass(out, n, o))
+  settleArchive(out, { back: prefer ? [] : cameBack(out, n, o, chosen) })
+  settling(out, now => settlePass(out, todayISO(), now))
   return out
+}
+// What the merge puts right in the loop by itself is stamped as settled, and dated by the plan's own
+// stamps, so every device that meets the same two copies ends with the same loop.
+function settling(S, run) {
+  const was = planByKey(S), ed = S.edited || {}
+  run(Math.max(Number(ed.queue) || 0, Number(ed.rotation) || 0) || Number(S._ts) || Date.now())
+  stampSettled(S, movedKeys(was, planByKey(S)))
+}
+// A loop from one copy whose pass lost to the other copy's, which had another loop or none left: it
+// goes on with the pass it had. A planner's week and a loop switched off (Fixed week) stay as merged.
+function ownPass(out, n, o) {
+  const id = out.rotation?.id, q = out.queue
+  if (!id || (q ? !q.rotationId || q.rotationId === id : out.scheduleMode === 'week')) return
+  const own = [n, o].find(c => c.queue?.rotationId === id && same(c.rotation, out.rotation))
+  if (own) out.queue = clone(own.queue)
 }
 
 /**
@@ -1055,6 +1147,8 @@ export function stampRestore(next, others = [], now = Date.now()) {
   let del = mergeDeletions(next.deleted, null)
   for (const o of others) del = mergeDeletions(del, o?.deleted)
   del = del || {}
+  // One by one as well: a reading removed since the backup was made (weigh-ins.js) is entered again.
+  for (const day of list(next.bodyweight)) reviveReadings(day, del.bodyweight, others.flatMap(o => list(o?.bodyweight)).filter(e => e?.d === day?.d), now)
   for (const [f, key] of Object.entries(DEL_LISTS)) {
     const m = del[f]
     if (!isMap(m)) continue
@@ -1188,7 +1282,9 @@ export function stampChange(prev, next, wall = Date.now()) {
     for (const e of list(next[f])) {
       if (!e || typeof e !== 'object' || e.d == null || e.t == null) continue
       const old = before.get(e.d)
-      if (old && old.t === e.t) continue
+      // One read in again after its removal comes with the time it had; it was put here now.
+      const ids = f === 'bodyweight' && Array.isArray(e.ins) ? new Set(readingsOf(old).map(r => r.id)) : null
+      if (old && old.t === e.t && !(ids && e.ins.some(r => r?.id != null && !ids.has(String(r.id))))) continue
       const was = Number(e.t) || 0
       e.t = Math.max(was, now)
       // A day with several weigh-ins (lib/weigh-ins.js): the readings and removals this change
@@ -1284,6 +1380,7 @@ export function localExtras(local, server) {
   const setup = ['gymCards', 'equipProfiles'].reduce((n, f) => n + list(local?.[f]).filter(x => x && x.id != null && !ids(f).has(x.id)).length, 0) +
     list(local?.measurements).filter(e => e && e.d != null && !measured.has(e.d)).length +
     Object.entries(isMap(local?.dayNotes) ? local.dayNotes : {}).filter(([k, v]) => readNote(v) && !readNote(server?.dayNotes?.[k])).length +
+    Object.entries(isMap(local?.bodyNotes) ? local.bodyNotes : {}).filter(([k, v]) => v?.text && !server?.bodyNotes?.[k]).length +
     keysNew('week') + keysNew('dayPlan') + keysNew('exNotes') + keysNew('exAliases') + keysNew('exShownName') + keysNew('programmes')
   return {
     workouts: list(local?.workouts).filter(w => !have.has(workoutKey(w))).length,

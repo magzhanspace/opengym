@@ -1,11 +1,15 @@
 // Back-off sets (lib/backoff.js): the top set is planned and progressed, every set after it is
 // one step lighter, and the sequence only moves up when every planned set reached its target.
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, afterAll, beforeAll, vi } from 'vitest'
 import { isBackoff, backoffAt, backoffWeights, applyBackoff } from './backoff.js'
 import { buildSessionEntries } from './session-start.js'
 import { readSession, nextPrescription } from './progression.js'
 import { cascadeWeight } from './history.js'
 import { isWarmupRow, makeSideSet } from './workout-model.js'
+
+// A break is counted from today (lib/layoff.js), so today is the week of the sessions below.
+beforeAll(() => { vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 0, 10, 12) }) })
+afterAll(() => { vi.useRealTimers() })
 
 const LIFT = '0025'
 

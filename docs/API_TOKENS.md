@@ -18,7 +18,7 @@ Each category is **Off**, **See** or **Change directly**:
 | Plans & routines | routines, the weekly plan, the floating week (`queue`), rotations, programmes, date targets, your own exercises | Change directly |
 | Body weight | weigh-ins, goal weight, weekly rate | Change directly |
 | Body measurements | check-ins and your own fields | Change directly |
-| Notes | day notes, standing exercise notes, notes per gym | See |
+| Notes | day notes, standing exercise notes, notes per gym, notes on how you feel and what hurts | Change directly |
 | Workout in progress | the workout on the phone right now, not the document (see below) | Change directly |
 | Exercise settings & gyms | how a weight is counted, the empty bar or machine, other names, the shown name and favourites of an exercise; your gyms, plates, dumbbells, bars and stacks | Allowed (or Off) |
 | Delete entries | taking a workout, routine, own exercise, weigh-in or check-in out of the profile | Allowed (or Off) |
@@ -40,7 +40,7 @@ journal, for removed workouts it lists and for an undo.
 
 Other settings, such as units, the week start and progression defaults ride along with any token that
 sees anything (they are needed to read the rest the way the app does) and are never writable. The
-time zone of your device (`tz`) goes to every token but one that only sees Notes.
+time zone of your device (`tz`) goes to every token but one that only sees Notes and may not change them.
 Never in any token's read: progress photos, the profile picture, the Coach's conversation,
 linked services and the server's sync bookkeeping. Workouts may name a photo
 or video by its hash; the file itself needs a signed-in session.

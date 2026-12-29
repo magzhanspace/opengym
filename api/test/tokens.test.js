@@ -25,9 +25,17 @@ test('a token is shown once and stored only as its SHA-256', () => {
   assert.equal(listed[0].h, undefined, 'the list carries no hash');
 });
 
+test('the time zone: whoever reads or writes something dated, not one that only reads notes', () => {
+  const S = { tz: 'Asia/Almaty', unit: 'kg', bodyNotes: {} };
+  assert.equal(scopedState(S, { notes: 'view' }).tz, undefined);
+  assert.equal(scopedState(S, { notes: 'apply' }).tz, 'Asia/Almaty');
+  assert.equal(scopedState(S, { notes: 'view', plans: 'view' }).tz, 'Asia/Almaty');
+  assert.throws(() => mergeScoped(S, { tz: 'UTC' }, { notes: 'apply' }), ScopeError);
+});
+
 test('scopes are capped and a token that sees nothing is refused', () => {
   assert.deepEqual(cleanTokenScopes({ notes: 'apply', workouts: 'suggest', plans: 'apply', admin: 'apply' }),
-    { workouts: 'off', plans: 'apply', bodyweight: 'off', measurements: 'off', notes: 'view', session: 'off', setup: 'off', delete: 'off' });
+    { workouts: 'off', plans: 'apply', bodyweight: 'off', measurements: 'off', notes: 'apply', session: 'off', setup: 'off', delete: 'off' });
   assert.throws(() => createToken({}, user(), { scopes: {} }), e => e instanceof ScopeError && e.code === 'nothing-granted');
   assert.throws(() => createToken({}, user(), { scopes: { workouts: 'view' }, days: 5 }), e => e.code === 'bad-days');
   const db = {};
@@ -115,6 +123,24 @@ test('scopedState: own sounds never, body facts only with body weight or measure
   assert.equal(bw.heightCm, 181); assert.equal(bw.sex, 'female'); assert.equal('sounds' in bw, false);
   assert.equal(scopedState(S, { measurements: 'view' }).birthYear, 1990);
   assert.throws(() => mergeScoped(S, { sounds: [] }, { workouts: 'apply' }), e => e.code === 'scope');
+});
+
+test('gyms change with a right of their own, off for every token made before it, and stay readable; wellbeing notes go with the notes', () => {
+  const S = { ...doc(), equipProfiles: [{ id: 'g', name: 'Home' }], activeEquipId: 'g', dumbbells: { kg: { on: true, weights: [5] } }, bodyNotes: { n1: { d: '2026-11-02', text: 'left knee', _ts: 1 } } };
+  assert.ok(scopedState(S, { bodyweight: 'view' }).equipProfiles, 'read as before');
+  assert.equal('bodyNotes' in scopedState(S, { workouts: 'apply', plans: 'apply' }), false);
+  assert.ok(scopedState(S, { notes: 'view' }).bodyNotes);
+  // What a token of before holds, everything at its highest: no word about `setup`.
+  const before = { workouts: 'apply', plans: 'apply', bodyweight: 'apply', measurements: 'apply', notes: 'view', session: 'apply', delete: 'apply' };
+  for (const k of ['equipProfiles', 'activeEquipId', 'invGym', 'plates', 'dumbbells', 'barDefaults', 'stackWeights', 'bodyNotes']) {
+    assert.throws(() => mergeScoped(S, { [k]: { x: 1 } }, before), e => e.status === 403 && e.code === 'scope', k);
+  }
+  assert.doesNotThrow(() => mergeScoped(S, scopedState(S, before), before), 'sent back as read');
+  assert.deepEqual(mergeScoped(S, { activeEquipId: null }, { ...before, setup: 'apply' }).touched, ['setup']);
+  assert.equal(cleanTokenScopes({ setup: 'view' }).setup, 'off');
+  assert.throws(() => createToken({}, user(), { scopes: { setup: 'apply' } }), e => e.code === 'nothing-granted');
+  assert.deepEqual(mergeScoped(S, { bodyNotes: {} }, { notes: 'apply' }).touched, ['notes']);
+  assert.throws(() => mergeScoped(S, { bodyNotes: {} }, { notes: 'view', plans: 'apply' }), e => e.code === 'scope');
 });
 
 test('mergeScoped: writes what it may, ignores what it read back unchanged, refuses the rest', () => {

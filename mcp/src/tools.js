@@ -5,6 +5,7 @@ import { z } from 'zod'
 import { getState, currentProfile } from './state.js'
 import { missingOf, scopeError, scopeAnswer } from './access.js'
 import { userToday, hhmm } from './clock.js'
+import { openNotes } from './wellbeing.js'
 import { setNoteOf } from '../../frontend/src/lib/set-notes.js'
 import { setTagCell } from '../../frontend/src/lib/set-tags.js'
 import { speedUnitOf } from '../../frontend/src/lib/speed.js'
@@ -28,11 +29,14 @@ import {
 import { loadOfWorkouts, rankOf, levelsOf } from '../../frontend/src/lib/muscles.js'
 import { policyFor, profileRule } from '../../frontend/src/lib/progression.js'
 import { buildSessionEntries, startsFromLast } from '../../frontend/src/lib/session-start.js'
+import { historyOn } from '../../frontend/src/lib/backfill.js'
 import { programmesOf, programmeStatus, programmeRoutineIds } from '../../frontend/src/lib/programmes.js'
-import { readingsOf, dailyModeOf } from '../../frontend/src/lib/weigh-ins.js'
+import { dailyModeOf } from '../../frontend/src/lib/weigh-ins.js'
+import { weighInsOf } from '../../frontend/src/lib/body-log.js'
 import { setVideosOf, setVideoCount } from '../../frontend/src/lib/set-videos.js'
 import { withIds } from '../../frontend/src/lib/session-ids.js'
 import { syncKeyOf } from '../../frontend/src/lib/workout-date.js'
+import { activeRoutines, isArchived } from '../../frontend/src/lib/routine-archive.js'
 import { workoutsNamed } from '../../frontend/src/lib/workout-patch.js'
 import { slotFields } from '../../frontend/src/lib/routine-write.js'
 import { loadTypeOf, entryLoadType, loadTypeFields } from '../../frontend/src/lib/load-type.js'
@@ -107,6 +111,7 @@ export function entryView(e, S, speedUnit = speedUnitOf(S)) {
       sec: Number(s.sec) || 0,
       min: Number(s.min) || 0,
       speed: Number(s.speed) || 0,
+      ...(s.m != null ? { metres: Number(s.m) || 0 } : {}),
       ...(s.incline ? { incline: s.incline } : {}),
       ...(s.rir != null ? { rir: s.rir } : {}),
       ...(s.rpe != null ? { rpe: s.rpe } : {}),
@@ -159,18 +164,20 @@ function meantOf(S, id, best) {
 /** list_routines — names + counts of each routine in the user's plan. */
 export const listRoutines = {
   name: 'list_routines',
-  description: 'List the workout routines saved in the user\'s openGym profile (the same list the Plan screen shows). Each routine is a named set of exercises with set/rep targets. Use this to discover the plan structure before diving into a specific routine or today\'s workout.',
-  schema: {},
-  handler: () => {
+  description: 'List the workout routines saved in the user\'s openGym profile (the same list the Plan screen shows). Each routine is a named set of exercises with set/rep targets. Use this to discover the plan structure before diving into a specific routine or today\'s workout. Routines the user archived are left out and only counted (`archived_count`); include_archived: true lists them too, marked archived.',
+  schema: { include_archived: z.boolean().optional().describe('Also list the routines in the archive.') },
+  handler: ({ include_archived } = {}) => {
     const S = getState()
     if (!S) return noState()
     return {
       unit: S.unit || 'kg',
       // The profile's revision: what update_routine and delete_routine take as expected_revision.
       revision: typeof S._rev === 'number' ? S._rev : null,
-      routines: (S.routines || []).map(r => ({
+      ...(include_archived !== true && (S.routines || []).some(isArchived) ? { archived_count: S.routines.filter(isArchived).length } : {}),
+      routines: (include_archived === true ? S.routines || [] : activeRoutines(S)).map(r => ({
         id: r.id,
         name: r.name,
+        ...(isArchived(r) ? { archived: true, archived_at: new Date(r.archivedAt).toISOString() } : {}),
         emoji: r.emoji || null,
         exercise_count: (r.ex || []).length,
         superset_groups: [...new Set((r.ex || []).map(e => e.sg).filter(Boolean))].length || 0,
@@ -186,7 +193,7 @@ export const getRoutine = {
   name: 'get_routine',
   description: [
     'One routine with everything set on each exercise, as the routine editor shows it. Call it before changing a routine, and to answer what is planned. Use routine_id from list_routines.',
-    'Each exercise has position, id, name, mode (reps, time or cardio), sets, reps (the stored number: on an exercise with `side: true` both sides together, with `reps_per_side` beside it, and the same for reps_min and `reps_min_per_side`), weight, rest_sec (absent: the global rest timer) and note. When set: reps_min, seconds, minutes, speed with speed_unit, incline, level, warmup_sets, set_targets (a target per set), side, group (superset or circuit), tempo, target_rir or target_rpe, increment.',
+    'Each exercise has position, id, name, mode (reps, time, distance or cardio), sets, reps (the stored number: on an exercise with `side: true` both sides together, with `reps_per_side` beside it, and the same for reps_min and `reps_min_per_side`), weight, rest_sec (absent: the global rest timer) and note. When set: reps_min, seconds, metres (a carry or a sled), minutes, speed with speed_unit, incline, level, warmup_sets, set_targets (a target per set), side, group (superset or circuit), tempo, target_rir or target_rpe, increment.',
     '`policy` is the progression rule in force, `policy_override` the exercise\'s own one, null when it follows the routine.',
     '`load_type` is what the weight counts: total, per_side (plates on one side, with `base_weight` for the empty bar or machine), per_hand, bodyweight_plus, assisted, or unknown: then ask before adding weights up.',
     'The names are those of update_routine: to change one exercise pass its position and the new values in edit_exercises; passing the list back in `exercises` as it is changes nothing.',
@@ -198,16 +205,18 @@ export const getRoutine = {
     if (!S) return noState()
     const r = (S.routines || []).find(x => x.id === routine_id)
     if (!r) { const e = new Error(`no routine with id ${JSON.stringify(routine_id)}`); e.code = 'ENOENT'; throw e }
-    return {
+    // An exercise of their own is read as the app reads it: what it is decides the rule in force.
+    return withCustomsIndexed(S, () => ({
       id: r.id,
       name: r.name,
+      ...(isArchived(r) ? { archived: true } : {}),
       emoji: r.emoji || null,
       policy: policyFor(null, r, 'reps', profileRule(S)),
       policy_name: policyName(policyFor(null, r, 'reps', profileRule(S))),
       exclude_from_progression: r.excludeFromProgression === true,
       unit: S.unit || 'kg',
       revision: typeof S._rev === 'number' ? S._rev : null,
-      exercises: withCustomsIndexed(S, () => (r.ex || []).map((cfg, i) => {
+      exercises: (r.ex || []).map((cfg, i) => {
         const ex = exerciseOf(cfg.id, S)
         const mode = modeOf(cfg)
         return {
@@ -244,8 +253,8 @@ export const getRoutine = {
           ...slotFields(S, cfg, r.ex),
           ...(mode !== 'cardio' ? loadTypeFields(loadTypeOf(S, cfg)) : {}),
         }
-      }))
-    }
+      })
+    }))
   }
 }
 
@@ -265,7 +274,7 @@ export const getWeekPlan = {
     const routines = S.routines || []
     const nameOf = id => routines.find(x => x.id === id)?.name || null
     // A weekday holds a routine-id list (combine routines); older states hold one id.
-    const weekdayIds = d => [].concat(S.week?.[d] || []).filter(id => routines.some(x => x.id === id))
+    const weekdayIds = d => [].concat(S.week?.[d] || []).filter(id => activeRoutines(S).some(x => x.id === id))
     const todayIds = effectiveRoutineIds(S, isoToday, isoToday)
     const view = queueView(S, isoToday)
     const days = Array.from({ length: 7 }, (_, i) => {
@@ -486,7 +495,7 @@ const twinsAnswer = (hits, S) => ({
 /** get_workout — full entry/set breakdown for one date. */
 export const getWorkout = {
   name: 'get_workout',
-  description: 'Get the full breakdown of one workout: every exercise with its `eid`, its mode (reps/time/cardio) and target, every set with its `sid` and a label (e.g. "5 @ 60 kg", "1:30 · 20 kg") and, on a hold done side after side, its `side`, `load_type`: what its weights counted when logged (total, per_side with `base_weight` for the empty bar or machine, per_hand, bodyweight_plus, assisted, unknown), the `revision` a correction can be held to, and form_videos: how many sets the user filmed (a count only; the videos are never shared). Identify it by workout_id (from list_workouts) or by date. Use list_workouts first if you don\'t know either. To correct what it shows, pass the eid and sid to update_workout.',
+  description: 'Get the full breakdown of one workout: every exercise with its `eid`, its mode (reps/time/distance/cardio) and target, every set with its `sid` and a label (e.g. "5 @ 60 kg", "1:30 · 20 kg") and, on a hold done side after side, its `side`, `load_type`: what its weights counted when logged (total, per_side with `base_weight` for the empty bar or machine, per_hand, bodyweight_plus, assisted, unknown), the `revision` a correction can be held to, and form_videos: how many sets the user filmed (a count only; the videos are never shared). Identify it by workout_id (from list_workouts) or by date. Use list_workouts first if you don\'t know either. To correct what it shows, pass the eid and sid to update_workout.',
   schema: {
     date: isoDate().optional().describe('The workout date as YYYY-MM-DD. If two sessions share that date, the answer lists them instead and asks for a workout_id.'),
     workout_id: z.string().min(1).optional().describe('The id from list_workouts. Preferred: it names one session even on a day with two.')
@@ -533,7 +542,7 @@ export const getWorkout = {
 /** get_bodyweight — recent weigh-ins with the goal line. */
 export const getBodyweight = {
   name: 'get_bodyweight',
-  description: 'Get the body-weight log: one entry per day, chronological, with the day\'s weight, current goal, deltas vs goal (signed positive = above goal), and a latest summary. A day can hold several weigh-ins: each entry lists them under `readings` with their local time (HH:MM, null when unknown), and the day\'s `weight` is the one the profile\'s daily-value setting picks (`daily_value`: first = morning, avg = average of the day, last). Useful for "am I trending toward my weight goal?" questions.',
+  description: 'Get the body-weight log: one entry per day, chronological, with the day\'s weight, current goal, deltas vs goal (signed positive = above goal), and a latest summary. A day can hold several weigh-ins: each entry lists them under `readings` with their local time (HH:MM, null when unknown), and the day\'s `weight` is the one the profile\'s daily-value setting picks (`daily_value`: first = morning, avg = average of the day, last). `revision` is what log_bodyweight and delete_bodyweight take as expected_revision. Useful for "am I trending toward my weight goal?" questions.',
   schema: {
     from: isoDate().optional().describe('Inclusive start date YYYY-MM-DD.'),
     to: isoDate().optional().describe('Inclusive end date YYYY-MM-DD. Defaults to today.')
@@ -541,7 +550,7 @@ export const getBodyweight = {
   handler: ({ from, to }) => {
     const S = getState()
     if (!S) return noState()
-    const goal = S.targetW || null
+    const goal = S.targetW || null, { zone } = userToday(S)
     // Same documented default as list_workouts: a future-dated weigh-in is not "latest".
     const hi = to || todayIso(S)
     const bw = (S.bodyweight || []).filter(b => {
@@ -560,8 +569,10 @@ export const getBodyweight = {
         date: b.d,
         weight: b.w,
         delta_vs_goal: goal != null ? Math.round((b.w - goal) * 10) / 10 : null,
-        readings: readingsOf(b).map(r => ({ time: r.at || null, weight: r.w, ...(r.src ? { source: r.src } : {}) }))
-      }))
+        // On the user's clock: a weigh-in from before they had a time takes it from when it was typed.
+        readings: weighInsOf(b, zone).map(({ id, ...r }) => r)
+      })),
+      revision: typeof S._rev === 'number' ? S._rev : null
     }
   }
 }
@@ -709,7 +720,7 @@ const SOURCE_TEXT = {
 export const previewSession = {
   name: 'preview_session',
   description:
-    'Preview the session a routine will actually open with — the numbers the user will see after the progression policy and their training history have overridden the routine\'s own targets. This is NOT the same as get_routine: a routine storing "squat 3x8 @ 60kg" can open at 75kg because the policy progressed or deloaded from that routine\'s last logged session. The reps are the routine\'s own unless a policy that moves reps moved them, or the profile starts planned sessions from the last session (starts_from). Always call this (not get_routine) before telling someone what weight they are about to lift, or before judging whether an edit to a routine had any effect. Returns, per exercise, the planned target, `load_type` (what the weight counts: total, per_side with `base_weight`, per_hand, bodyweight_plus, assisted, unknown), the policy\'s decision and its stated reason, the opening set rows, and where each number came from. Defaults to what is planned today. A day can hold several routines: `exercises` is then the whole session in the order the app opens it, each with its routine_id, and `routines` lists them; routine_id, routine_name and policy at the top are the first one\'s.',
+    'Preview the session a routine will actually open with — the numbers the user will see after the progression policy and their training history have overridden the routine\'s own targets. This is NOT the same as get_routine: a routine storing "squat 3x8 @ 60kg" can open at 75kg because the policy progressed or deloaded from that routine\'s last logged session. The reps are the routine\'s own unless a policy that moves reps moved them, or the profile starts planned sessions from the last session (starts_from). Always call this (not get_routine) before telling someone what weight they are about to lift, or before judging whether an edit to a routine had any effect. Returns, per exercise, the planned target, `load_type` (what the weight counts: total, per_side with `base_weight`, per_hand, bodyweight_plus, assisted, unknown), the policy\'s decision and its stated reason, the opening set rows, and where each number came from. After 14 days or more without an exercise it opens lighter: `after_break` says how many days, what it was and what is suggested (both in its `unit`), and `warning` says it where the numbers stay (the plan sets them, or `usual_gap`: the user trains it that rarely anyway); tell the user why. Defaults to what is planned today. A day can hold several routines: `exercises` is then the whole session in the order the app opens it, each with its routine_id, and `routines` lists them; routine_id, routine_name and policy at the top are the first one\'s. `wellbeing_notes` are the user\'s open notes on pain and how they feel: bring them up; null means this connection may not see them.',
   schema: {
     routine_id: z.string().min(1).optional().describe('Routine to preview. Defaults to every routine planned for `date`.'),
     date: isoDate().optional().describe('Date the session would be started on, YYYY-MM-DD. Affects which routine is scheduled and any one-off day override. Defaults to today.')
@@ -730,7 +741,7 @@ export const previewSession = {
       if (!routines.length) {
         const planned_by = daySource(S, iso, today)
         return {
-          date: iso, ...note, routine_id: null, routine_name: null, routines: [], rest_day: true, planned_by,
+          date: iso, ...note, routine_id: null, routine_name: null, routines: [], rest_day: true, planned_by, ...openNotes(S),
           note: planned_by === 'skipped' ? 'the session of this date was skipped, nothing else is scheduled' : 'no routine is scheduled for this date (rest day)',
           exercises: [],
         }
@@ -743,8 +754,10 @@ export const previewSession = {
     // prescription, step, progression-off targets, deload routines and warm-up ramps all come from
     // there, so the preview cannot drift from what the screen shows.
     // Several routines are one session, one after the other (session-merge.js).
+    const past = historyOn(S, iso)
     const slots = withCustomsIndexed(S, () => routines.flatMap(from => {
-      const built = buildSessionEntries(S, from)
+      // As on the date asked about: a break, a deload week and a programme's week are counted to it.
+      const built = buildSessionEntries({ ...past, active: { d: iso } }, from)
       return (from.ex || []).map((cfg, i) => ({ cfg, from, plan: built[i].plan, rows: built[i].sets, load: loadTypeOf(S, cfg) }))
     }))
     const exercises = slots.map(({ cfg, from, plan, rows, load }, i) => {
@@ -755,8 +768,16 @@ export const previewSession = {
       const openR = work.length ? (work[0].r || 0) : 0
       const openSec = work.length ? (work[0].sec || 0) : 0
       const openMin = work.length ? (work[0].min || 0) : 0
-      const wSrc = sourceOf(S, cfg, plan, 'weight', from)
-      const rSrc = sourceOf(S, cfg, plan, 'reps', from)
+      const openM = work.length ? (work[0].m || 0) : 0, planM = mode === 'distance' ? slotFields(S, cfg).metres : 0
+      const changed = [
+        ...((mode === 'reps' || mode === 'distance') && cfg.weight != null && openW !== cfg.weight ? ['weight'] : []),
+        ...(mode === 'reps' && (cfg.reps || 0) > 0 && openR !== cfg.reps ? ['reps'] : []),
+        ...(mode === 'time' && (cfg.sec || 0) > 0 && openSec !== cfg.sec ? ['sec'] : []),
+        ...(mode === 'cardio' && (cfg.min || 0) > 0 && openMin !== cfg.min ? ['min'] : []),
+        ...(planM > 0 && openM !== planM ? ['metres'] : []),
+      ]
+      const wSrc = sourceOf(past, cfg, plan, 'weight', from)
+      const rSrc = sourceOf(past, cfg, plan, 'reps', from)
       return {
         position: i + 1,
         routine_id: from.id,
@@ -771,6 +792,7 @@ export const previewSession = {
           reps: mode === 'reps' ? (cfg.reps || 0) : undefined,
           sec: mode === 'time' ? (cfg.sec || 0) : undefined,
           min: mode === 'cardio' ? (cfg.min || 0) : undefined,
+          metres: planM || undefined,
           weight: cfg.weight != null ? cfg.weight : undefined,
           summary: exLine(cfg, unit)
         },
@@ -783,6 +805,11 @@ export const previewSession = {
           row_reps: Array.isArray(plan.rowReps) ? plan.rowReps : undefined,
           sec: plan.sec != null ? plan.sec : undefined,
           why: plan.why ? fmt(plan.why[0], plan.why.slice(1)) : null,
+          // Back after 14 days or more without this exercise (lib/layoff.js). applied: the numbers here
+          // are the lowered ones; otherwise they stayed as planned and `warning` has the suggestion.
+          // usual_gap: the last sessions were as far apart. A target for every set: was and suggested are lists.
+          after_break: plan.layoff ? { days: plan.layoff.days, percent: plan.layoff.pct, ...(plan.layoff.rhythm ? { usual_gap: true } : {}), was: plan.layoff.was, suggested: plan.layoff.now, of: plan.layoff.of, unit: { sec: 'sec', reps: 'reps' }[plan.layoff.of] || plan.layoff.unit, applied: plan.layoff.applied === true } : undefined,
+          warning: plan.warn ? fmt(plan.warn[0], plan.warn.slice(1)) : undefined,
           // This week's target of a running programme, when it speaks to this exercise.
           programme: plan.prog ? { week: plan.prog.week, weeks: plan.prog.weeks, pct_1rm: plan.prog.pct, target_rpe: plan.prog.rpe, deload: plan.prog.deload === true } : undefined
         },
@@ -795,7 +822,8 @@ export const previewSession = {
           r: Number(s.r) || 0,
           sec: Number(s.sec) || 0,
           min: Number(s.min) || 0,
-          speed: Number(s.speed) || 0
+          speed: Number(s.speed) || 0,
+          ...(s.m != null ? { metres: Number(s.m) || 0 } : {}),
         })),
         weight_source: wSrc,
         weight_source_text: SOURCE_TEXT[wSrc],
@@ -804,17 +832,8 @@ export const previewSession = {
         // The headline: did editing the routine change anything the user will see? Tracked per
         // dimension — a bodyweight exercise whose weight is 0 either way still counts when the
         // rep target moved, and saying which one moved saves the caller diffing it themselves.
-        changed: [
-          ...(mode === 'reps' && cfg.weight != null && openW !== cfg.weight ? ['weight'] : []),
-          ...(mode === 'reps' && (cfg.reps || 0) > 0 && openR !== cfg.reps ? ['reps'] : []),
-          ...(mode === 'time' && (cfg.sec || 0) > 0 && openSec !== cfg.sec ? ['sec'] : []),
-          ...(mode === 'cardio' && (cfg.min || 0) > 0 && openMin !== cfg.min ? ['min'] : [])
-        ],
-        differs_from_plan:
-          (mode === 'reps' && cfg.weight != null && openW !== cfg.weight) ||
-          (mode === 'reps' && (cfg.reps || 0) > 0 && openR !== cfg.reps) ||
-          (mode === 'time' && (cfg.sec || 0) > 0 && openSec !== cfg.sec) ||
-          (mode === 'cardio' && (cfg.min || 0) > 0 && openMin !== cfg.min)
+        changed,
+        differs_from_plan: changed.length > 0
       }
     })
 
@@ -833,6 +852,7 @@ export const previewSession = {
       starts_from: startsFromLast(S) ? 'last_session' : 'plan',
       policy: policyFor(null, r, 'reps', profileRule(S)),
       policy_name: policyName(policyFor(null, r, 'reps', profileRule(S))),
+      ...openNotes(S),
       exercises,
       // Surfaced separately so a coach reading this cannot miss it: these are the exercises
       // where what the routine stores and what the athlete will see are two different numbers.

@@ -141,7 +141,7 @@ describe('coach week: a day for a session', () => {
     pinSession(s, 'pull', FRI, at)
     expect(s.dayPlan).toEqual({ [FRI]: ['push', 'pull'] })
     pinSession(s, 'push', TOMORROW, at)
-    expect(s.dayPlan).toEqual({ [FRI]: 'pull', [TOMORROW]: 'push' })
+    expect(s.dayPlan).toEqual({ [FRI]: ['pull'], [TOMORROW]: 'push' })
     unpinSession(s, FRI, at)
     expect(s.dayPlan).toEqual({ [TOMORROW]: 'push' })
     expect(codes(unpinSession(s, FRI, at))).toEqual(['not-pinned'])
@@ -149,7 +149,7 @@ describe('coach week: a day for a session', () => {
   it('the same where a day is given a whole plan: its sessions leave the days they were pinned to', () => {
     const s = coach({ dayPlan: { [FRI]: ['pull', 'core'], [TOMORROW]: 'legs' } })
     const r = setDayPlan(s, TODAY, { routine_ids: ['pull', 'core'] }, at)
-    expect(s.dayPlan).toEqual({ [TODAY]: ['pull', 'core'], [FRI]: 'core', [TOMORROW]: 'legs' })
+    expect(s.dayPlan).toEqual({ [TODAY]: ['pull', 'core'], [FRI]: ['core'], [TOMORROW]: 'legs' })
     expect(r.changes.map(c => c.date)).toEqual(expect.arrayContaining([TODAY, FRI]))
     // An ordinary routine may be on as many days as one likes; a day that has passed is history.
     const t = coach({ dayPlan: { '2026-09-08': 'pull', [FRI]: 'core' } })
@@ -164,7 +164,7 @@ describe('coach week: a day for a session', () => {
     pinSession(s, 'pull', TOMORROW, at)
     expect(s.dayPlan[TOMORROW]).toBe('pull')
     unpinSession(s, FRI, at)
-    expect(s.dayPlan[FRI]).toBe('core')
+    expect(s.dayPlan[FRI]).toEqual(['core'])
   })
   it('two sessions on today: one is next, the other wears today', () => {
     const s = coach()
@@ -265,7 +265,7 @@ describe('your own loop', () => {
     const s = loop()
     s.dayPlan = { [FRI]: ['legs', 'core'], '2026-09-08': ['legs', 'core'], [TOMORROW]: 'legs' }
     saveRotation(s, ['push', 'pull'], '', TODAY, at.now)
-    expect(s.dayPlan).toEqual({ [FRI]: 'core', '2026-09-08': ['legs', 'core'] })
+    expect(s.dayPlan).toEqual({ [FRI]: ['core'], '2026-09-08': ['legs', 'core'] })
   })
 })
 
@@ -348,7 +348,7 @@ describe('a routine deleted and put back', () => {
     const before = clone(s)
     const snap = routineSnapshot(s, 'legs')
     expect(deleteRoutine(s, 'legs')).toEqual({ [TODAY]: 'legs', [TOMORROW]: 'legs', [FRI]: 'legs' })
-    expect(s.dayPlan).toEqual({ [TODAY]: ['pull', 'core'], [TOMORROW]: 'core', '2026-09-12': 'push' })
+    expect(s.dayPlan).toEqual({ [TODAY]: ['pull', 'core'], [TOMORROW]: ['core'], '2026-09-12': 'push' })
     restoreRoutine(s, snap)
     expect(s).toEqual(before)
   })

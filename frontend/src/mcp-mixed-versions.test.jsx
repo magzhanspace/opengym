@@ -271,6 +271,57 @@ describe.skipIf(!HAVE_SERVERS || !has)('two versions around one profile, end to 
     expect(full(S()).ex[0]).toMatchObject({ tempo: '2-0-1-0', tRir: 2, warmupRows: [{ w: 42.5 }] })
   }, 40000)
 
+  it('a routine in the archive and a first day back after a break keep their marks through the app and the server of before', async () => {
+    await serve()
+    ai = await srv.assistant((await srv.token('me', ALL)).token)
+    app = await openApp({ App, useStore })
+    // Bench again after 40 days: it opens lighter, and the workout says so (target.comeback).
+    await save(s => { s.workouts.unshift({ id: 'w0', d: day(-40), start: Date.now() - 40 * 864e5, end: Date.now() - 40 * 864e5 + 36e5, name: 'push', routineIds: ['push'], prs: [], vol: 900, entries: [{ id: BENCH, rid: 'push', topW: 60, target: { id: BENCH, sets: 3, reps: 5, weight: 60, mode: 'reps' }, sets: [1, 2, 3].map(() => ({ w: 60, r: 5, done: true })) }] }) })
+    await act(() => liveSessionActions.start(['push'], { id: 'back' }))
+    expect(S().active.entries[0].target).toMatchObject({ weight: 50, comeback: 15 })
+    await save(s => { s.workouts.push({ ...s.active, end: s.active.start + 36e5, prs: [], vol: 750, entries: s.active.entries.map(e => ({ ...e, sets: e.sets.map(x => ({ ...x, done: true })) })) }); s.active = null })
+    expect((await ai('archive_routine', { routine_id: 'pull', archived: true })).saved).toBe(true)
+    await act(() => useStore.getState().pullState())
+    const marks = d => [d.routines.map(r => [r.id, r.archivedAt || 0]), d.workouts.find(w => w.id === 'back')?.entries[0].target.comeback]
+    const was = marks(stored())
+    expect(was).toEqual([[['push', 0], ['pull', expect.any(Number)], ['legs', 0]], 15])
+    expect(was[0][1][1]).toBeGreaterThan(0)
+    // The two apps are two devices here: each has a storage of its own.
+    const shelf = { new: null, old: { gym_owner: 'me' } }
+    const device = (to, from) => { shelf[from] = { ...localStorage }; localStorage.clear(); for (const [k, v] of Object.entries(shelf[to])) localStorage.setItem(k, v) }
+    device('old', 'new')
+    // The old app has it all, edits the archived routine and the workout itself, and merges over a conflict.
+    const O = () => old.useStore.getState().S
+    const oldSave = async fn => { old.useStore.getState().update(fn, false); await old.useStore.getState().pushState() }
+    old.useStore.setState({ S: clone(old.DEF), user: { id: 'me', name: 'me' }, ready: true })
+    await old.useStore.getState().pullState()
+    expect(marks(O())).toEqual(was)
+    await ai('update_routine', { routine_id: 'legs', name: 'Legs B' })
+    await oldSave(s => { s.routines.find(r => r.id === 'pull').ex[0].reps = 8; const w = s.workouts.find(x => x.id === 'back'); w.note = 'easy'; w._ts = Date.now() })
+    expect(stored().routines.map(r => [r.name, r.ex[0].reps])).toEqual([['push', 5], ['pull', 8], ['Legs B', 5]])
+    expect(stored().workouts.find(w => w.id === 'back').note).toBe('easy')
+    expect(marks(stored())).toEqual(was)
+    // The new app takes that in, and so does the server of before.
+    device('new', 'old')
+    await save(s => { s.restSec = 77 })
+    expect(marks(S())).toEqual(was)
+    const data = srv.dir
+    await srv.stop({ keep: true })
+    await serve({ api: oldApi, dir: data })
+    await save(s => { s.restSec = 78 })
+    expect(stored().restSec).toBe(78)
+    expect(marks(stored())).toEqual(was)
+    await srv.stop({ keep: true })
+    await serve({ dir: data })
+    ai = await srv.assistant((await srv.token('me', ALL)).token)
+    expect((await ai('list_routines')).routines.map(r => r.id)).toEqual(['push', 'legs'])
+    expect((await ai('archive_routine', { routine_id: 'pull', archived: false })).saved).toBe(true)
+    // Taken out of the archive it stays out: the old copy, which had it there, does not put it back.
+    device('old', 'new')
+    await oldSave(s => { s.restSec = 79 })
+    expect('archivedAt' in stored().routines.find(r => r.id === 'pull')).toBe(false)
+  }, 40000)
+
   it('a setting the assistant replaces or takes off while the server is rolled back stays so, there and forward again', async () => {
     await serve()
     ai = await srv.assistant((await srv.token('me', ALL)).token)

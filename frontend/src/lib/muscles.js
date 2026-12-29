@@ -17,6 +17,7 @@ import { isWarmupRow } from './workout-model.js'
 import { EXIDX, smOf, isBuiltinEx } from './exercises.js'
 import { todayISO, weekKey, MONDAY } from './format.js'
 import { queueOf } from './queue.js'
+import { activeRoutines } from './routine-archive.js'
 import { workoutAt } from './history.js'
 
 // The muscles a map can shade, in head-to-toe order — also the order of any list
@@ -390,7 +391,7 @@ export function sessionLevels({ done, planned }) {
  * beside your own weekday routines — the same split the Home streak card tallies (weekTally).
  */
 export function loadOfWeeklyPlan(S) {
-  const routines = new Map((S?.routines || []).map(routine => [routine.id, routine]))
+  const routines = new Map(activeRoutines(S).map(routine => [routine.id, routine]))
   const exercises = Object.fromEntries((S?.customEx || []).map(exercise => [exercise.id, exercise]))
   const q = queueOf(S)
   const queued = new Set(q ? (S.queue.ids || []) : [])

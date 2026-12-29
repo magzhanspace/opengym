@@ -46,6 +46,12 @@ export function exUnitPin(S, exId) {
   const u = v && typeof v === 'object' ? v.unit : v
   return u === 'kg' || u === 'lb' ? u : null
 }
+/** A weight described in `unit` (an assistant's, not one typed in the app) as the profile stores it:
+ *  exactly for an exercise pinned to the other unit, as the app does (ex-unit.js), else to the tenth. */
+export function givenWeight(S, exId, w, unit) {
+  const own = S?.unit === 'lb' ? 'lb' : 'kg'
+  return convertExact(w, unit, own, (exUnitPin(S, exId) || own) !== own ? EXACT_STORE : 1)
+}
 
 // Body weight is not loaded on a bar: the weigh-in sheet steps and stores it at 0.1, so plate
 // rounding would move most weigh-ins on a kg → lb → kg round trip (78.6 → 173.5 → 78.75; QA C15).

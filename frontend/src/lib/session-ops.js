@@ -14,6 +14,7 @@ import { bestWeightForEntry, setSpanAt, setsDoneActive } from './history.js'
 import { isSideSet, isWarmupRow } from './workout-model.js'
 import { ownExerciseRest } from './supersetFlow.js'
 import { REST_MAX } from './session-targets.js'
+import { isArchived } from './routine-archive.js'
 
 export const SESSION_OPS = [...ENTRY_OPS, 'rest_set', 'set_count', 'timer', 'start', 'finish', 'discard']
 export const TIMER_ACTIONS = ['start', 'stop', 'skip', 'pause', 'resume', 'add']
@@ -34,6 +35,10 @@ const SET_KEYS = ['sid', 'side', 'type', 'phase', 'warmup', 'w', 'r', 'sec', 'mi
 const ENTRY_KEYS = ['eid', 'id', 'sg', 'rid', 'noProg', 'note', 'notePin', 'target', 'planned', 'plan', 'carried', 'topW', 'addedInSession', 'brand', 'sets']
 const SESSION_KEYS = ['id', 'name', 'note', 'd', 'start', 'pausedAt', 'pausedMs', 'pauses', 'bw', 'cur', 'routineIds', 'workoutView', 'groupMeta', 'autoHoldsOff', 'entries']
 const PRIVATE = /^media$|photo|video|avatar|voice|audio|clip|secret|token|password/i
+
+/** What this app's operations take that an app from before did not know, told in the snapshot (`knows`): what is
+ *  not in it would be dropped there without a word, so whoever sends an operation asks here first. */
+export const SESSION_KNOWS = ['metres']
 
 const pick = (o, keys) => Object.fromEntries(keys.filter(k => o[k] !== undefined).map(k => [k, o[k]]))
 const clean = v => JSON.parse(JSON.stringify(v, (k, x) => (PRIVATE.test(k) ? undefined : x)))
@@ -63,6 +68,7 @@ export function sessionSnapshot(S, rest) {
   return {
     ...clean(pick(own, SESSION_KEYS.filter(k => k !== 'entries'))),
     unit: S.unit === 'lb' ? 'lb' : 'kg',
+    knows: SESSION_KNOWS,
     ...(A.backfill ? { backfill: true } : {}),
     ...(rest !== undefined ? { timer: restOut(rest, own.entries) } : {}),
     ...(isObj(A.gym) && A.gym.name ? { gym: { id: A.gym.id ?? null, name: String(A.gym.name) } } : {}),
@@ -108,15 +114,18 @@ const same = (a, b) => (typeof a === 'number' && typeof b === 'number' ? Math.ab
 // A grade of 0 is the one that is no grade; the row has none then.
 const sameValue = (f, a, b) => (f === 'incline' ? same(a || 0, b || 0) : same(a, b))
 
+// `meters` is what `base` called the metres before an operation could set them: a batch or a way back from then
+// may still be waiting.
+const seenIn = (b, f) => (f === 'metres' ? b.metres ?? b.meters : b[f])
 // Whether the person changed one of `fields` since `base` was read. A field base does not name is
 // not judged; per side, base may name the side ({ L: { weight } }) or give one value for both.
 function movedOn(ctx, entry, row, base, fields, side) {
   if (!isObj(base)) return false
   const now = readSet(ctx.S, entry, row, ctx)
   const views = now.L ? (side ? [side] : ['L', 'R']).map(sd => [now[sd], isObj(base[sd]) ? base[sd] : base]) : [[now, base]]
-  return fields.some(f => views.some(([v, b]) => (f === 'type' ? b.type !== undefined && b.type !== now.type : b[f] !== undefined && !sameValue(f, v[f], b[f]))))
+  return fields.some(f => views.some(([v, b]) => (f === 'type' ? b.type !== undefined && b.type !== now.type : seenIn(b, f) !== undefined && !sameValue(f, v[f], seenIn(b, f)))))
 }
-const SET_VALUES = ['weight', 'reps', 'seconds', 'minutes', 'speed', 'incline', 'rir', 'rpe', 'type']
+const SET_VALUES = ['weight', 'reps', 'seconds', 'metres', 'minutes', 'speed', 'incline', 'rir', 'rpe', 'type']
 
 // What the person hangs on a set besides its numbers, as it stands in the snapshot. It goes when the
 // set goes, so `base` may name it too: null for none, and one it does not name is not judged. A set per
@@ -145,7 +154,7 @@ function rowMoved(ctx, e, row, b, all) {
   if (!b) return true
   const done = readSet(ctx.S, e, row, ctx).L ? ['L', 'R'].map(sd => [row.sides[sd]?.done === true, isObj(b[sd]) ? b[sd].done : b.done]) : [[rowDone(row), b.done]]
   if (done.some(([is, was]) => was !== undefined && is !== (was === true))) return true
-  return (all || !rowDone(row)) && (marksMoved(row, b) || movedOn(ctx, e, row, b, [...SET_VALUES, 'meters']))
+  return (all || !rowDone(row)) && (marksMoved(row, b) || movedOn(ctx, e, row, b, SET_VALUES))
 }
 
 // Whether the person changed the sets of an exercise since `base.sets` was read ([{ sid, weight, reps,
@@ -207,7 +216,7 @@ function digest(v) {
 }
 const LEFT_ROW = [...VALUE_KEYS, ...OWN_KEYS]
 // Where the person is in the workout and how it is shown, its clock and its gym are no input into it.
-const SESSION_OWN = ['id', 'entries', 'cur', 'workoutView', 'collapseCompleted', 'applied', 'start', 'pausedAt', 'pausedMs', 'pauses', 'autoHoldsOff', 'gym', 'leftGymAt', 'reopenedAt', 'bw', 'timer', 'unit']
+const SESSION_OWN = ['id', 'entries', 'cur', 'workoutView', 'collapseCompleted', 'applied', 'start', 'pausedAt', 'pausedMs', 'pauses', 'autoHoldsOff', 'gym', 'leftGymAt', 'reopenedAt', 'bw', 'timer', 'unit', 'knows']
 const sessionLeft = A => digest([without(A, SESSION_OWN), list(A.entries).map(e => [without(e, ['eid', 'sets', 'topW']), list(e.sets).map(r => rowWithout(r, OWN_KEYS))])])
 // The digest of what `op` would take, as it is in `A`; null for an operation without one.
 function leftOf(A, op) {
@@ -603,9 +612,9 @@ export function applySessionBatch(S, batch, { focus = [], unit, speedUnit, now =
       if (!Array.isArray(op.session.entries) || !op.session.id) return refuse('invalid')
       if (op.session.unit && op.session.unit !== (S.unit === 'lb' ? 'lb' : 'kg')) return refuse('unit_changed', { problem: 'the profile changed between kg and lb since this workout was discarded' })
       if (list(S.workouts).some(w => w?.id === op.session.id)) return refuse('session_finished', { problem: 'this workout is saved already' })
-      // A rest that ran when the snapshot was taken is over, and is no part of the workout.
+      // A rest that ran when the snapshot was taken is over, and is no part of the workout; nor is what the app knew.
       // Where a set or an exercise had photos or a video the snapshot says only that: they are gone.
-      const { timer: _timer, ...rest } = op.session
+      const { timer: _timer, knows: _knows, ...rest } = op.session
       const bare = o => { if (o?.media !== true) return o; const { media: _media, ...x } = o; return x }
       const session = { ...rest, entries: rest.entries.map(e => (Array.isArray(e?.sets) ? { ...bare(e), sets: e.sets.map(bare) } : bare(e))) }
       effects.restore = session
@@ -614,6 +623,8 @@ export function applySessionBatch(S, batch, { focus = [], unit, speedUnit, now =
     const ids = [].concat(op.routineIds ?? []).filter(id => id != null)
     const gone = ids.filter(id => !list(S.routines).some(r => r?.id === id))
     if (gone.length) return refuse('not_found', { problem: `no routine with the id ${JSON.stringify(gone[0])}` })
+    const shelved = list(S.routines).find(r => ids.includes(r?.id) && isArchived(r))
+    if (shelved) return refuse('archived-routine', { problem: `"${shelved.name}" is in the archive, so it cannot be started`, hint: 'bring it back first: archive_routine with archived: false' })
     effects.start = { routineIds: ids }
     return { status: 'applied', parts: [{ i: 0, op: 'start', status: 'applied', changes: [{ op: 'start', what: 'workout', before: null, after: list(S.routines).filter(r => ids.includes(r.id)).map(r => r.name).join(' + ') || null }] }], inverse: [{ op: 'discard', base: { done: 0 } }], effects, sessionId: batch.id ?? null }
   }

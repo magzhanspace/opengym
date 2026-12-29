@@ -258,7 +258,7 @@ const daysBefore = (iso, n) => { const d = new Date(iso + 'T12:00:00'); d.setDat
 describe.each(CLOCKS)('a session in a running programme (session-start.js), %s', (_, clock) => {
   const routine = (s, id) => s.routines.find(r => r.id === id)
   const withHistory = () => {
-    const s = state({ workouts: [logged('2026-01-05', BENCH, 100, 5, 'A'), logged('2026-01-05', SQUAT, 120, 5, 'B')] })
+    const s = state({ workouts: [logged(daysBefore(now(), 5), BENCH, 100, 5, 'A'), logged(daysBefore(now(), 5), SQUAT, 120, 5, 'B')] })
     saveProgramme(s, block())
     return s
   }

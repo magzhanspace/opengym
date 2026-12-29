@@ -1,6 +1,10 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, afterAll, beforeAll, vi } from 'vitest'
 import { buildPlannedEntry, buildSessionEntries } from './session-start.js'
 import { isWarmupRow, syncSideAggregate } from './workout-model.js'
+
+// A break is counted from today (lib/layoff.js), so today is the week of the sessions below.
+beforeAll(() => { vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 8, 5, 12) }) })
+afterAll(() => { vi.useRealTimers() })
 
 const BENCH = '0025'
 const routineWith = cfg => ({ id: 'A', name: 'A', ex: [cfg] })

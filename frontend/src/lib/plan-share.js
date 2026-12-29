@@ -10,6 +10,7 @@
 
 import { cleanCircuit } from './circuit.js'
 import { normalizeTempo } from './tempo.js'
+import { activeRoutines, isArchived } from './routine-archive.js'
 import { warmupModeOf, ownRowsOf } from './warmup-ramp.js'
 import { EXIDX, canonicalExId, isBodyweightEq, isCustomEx } from './exercises.js'
 import { cleanBackups } from './routine-backups.js'
@@ -263,11 +264,11 @@ function cleanCustom(c) {
   return o
 }
 
-/** Build the shareable bundle: every routine, the week schedule, referenced customs. */
+/** Build the shareable bundle: every routine but the archived ones, the week schedule, referenced customs. */
 export function buildPlanBundle(S, name) {
   const unit = planUnit(S.unit == null ? 'kg' : S.unit)
   if (!unit) unitError()
-  const routines = (S.routines || []).map(r => ({
+  const routines = activeRoutines(S).map(r => ({
     id: r.id, name: r.name, emoji: r.emoji,
     ...(r.prog ? { prog: r.prog } : {}),
     ...(r.excludeFromProgression === true ? { excludeFromProgression: true } : {}),
@@ -281,7 +282,8 @@ export function buildPlanBundle(S, name) {
   // legacy scalar id to a one-element list, so a bundle written before this change and one
   // written after are read the same way at the other end.
   const week = {}
-  WEEK_DAYS.forEach(d => { if (S.week?.[d]?.length) week[d] = [].concat(S.week[d]) })
+  const shelved = new Set((S.routines || []).filter(isArchived).map(r => r.id))
+  WEEK_DAYS.forEach(d => { const ids = [].concat(S.week?.[d] || []).filter(id => !shelved.has(id)); if (ids.length) week[d] = ids })
   const programmes = programmesOf(S).map(bundleProgramme).filter(Boolean)
   // The plan's exercises that are shown in a weight unit of their own (#657), so a shared lb
   // machine arrives as one. The numbers stay in the file's `unit`; an older app skips the map.
@@ -555,7 +557,7 @@ function weekHTML(S, m) {
   // The printout is read by whoever exported it, so the week runs in their order.
   const rows = weekOrder(weekStartOf(S)).map(d => {
     const names = [].concat(S.week?.[d] || [])
-      .map(id => S.routines.find(x => x.id === id)?.name)
+      .map(id => activeRoutines(S).find(x => x.id === id)?.name)
       .filter(Boolean)
     const val = names.length ? esc(deriveSessionName(names)) : `<span class="rest">${esc(t('Rest'))}</span>`
     return `<tr><th scope="row">${esc(t(DAYN[d]))}</th><td>${val}</td></tr>`
@@ -695,7 +697,7 @@ export function planPrintHTML(S, owner, { routineId, probe = false, pictures = n
   const unit = S.unit || 'kg'
   const speedUnit = speedUnitOf(S)
   const single = routineId ? (S.routines || []).find(r => r.id === routineId) || null : null
-  const routines = routineId ? [single].filter(Boolean) : (S.routines || []).filter(r => r.ex && r.ex.length)
+  const routines = routineId ? [single].filter(Boolean) : activeRoutines(S).filter(r => r.ex && r.ex.length)
   const pics = {}
   if (pictures && typeof pictures === 'object') {
     for (const r of routines) for (const e of r.ex || []) if (isPrintPicture(pictures[e.id])) pics[e.id] = pictures[e.id]

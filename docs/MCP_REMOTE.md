@@ -26,8 +26,8 @@ Without the container `/mcp` answers a JSON 503 saying MCP is not running.
 
 1. **Settings → Integrations → API tokens → New token.** Tick what it may see, and Change
    directly only where you want it to write (Workouts to log sessions, Plans & routines to make
-   and change routines). Workout in progress, Exercise settings & gyms and Delete entries are Off until you
-   switch them on.
+   and change routines, Body weight and Body measurements to log those, Notes to keep notes on how you
+   feel). Workout in progress, Exercise settings & gyms and Delete entries are Off until you switch them on.
    Copy the token; it is shown once.
 2. In the assistant, add a custom MCP connector with the address from that page
    (`https://<your host>/mcp`) and the header `Authorization: Bearer ogt_…`.
@@ -157,12 +157,24 @@ preview writes with `dry_run`, save after the user agrees.
 | list_workouts, get_workout, get_exercise_history, estimate_1rm, muscle_balance | Workouts: See |
 | search_exercises, get_exercise | Workouts or Plans: See (the library, not your data) |
 | get_bodyweight | Body weight: See |
+| get_measurements | Body measurements: See |
 | log_workout, update_workout, replace_exercise, restore_workout | Workouts: Change directly |
 | delete_workout | Workouts: Change directly, and Delete entries |
 | create_routine, update_routine | Plans: Change directly |
+| duplicate_routine, archive_routine, reorder_routines | Plans: Change directly |
 | set_day_plan, pin_session, skip_session, move_day_plan, update_week_plan | Plans: Change directly |
 | delete_routine | Plans: Change directly, and Delete entries |
 | set_exercise_settings | Exercise settings & gyms (the names of an exercise you made also Workouts or Plans: Change directly) |
+| log_bodyweight | Body weight: Change directly |
+| delete_bodyweight | Body weight: Change directly, and Delete entries |
+| log_measurements | Body measurements: Change directly |
+| delete_measurements | Body measurements: Change directly, and Delete entries |
+| create_exercise, update_exercise | Plans or Workouts: Change directly |
+| list_gyms, find_substitutes | Workouts or Plans: See (what was done before at what weight: Workouts) |
+| create_gym, update_gym, set_active_gym | Exercise settings & gyms |
+| list_wellbeing_notes | Notes: See |
+| log_wellbeing_note, update_wellbeing_note | Notes: Change directly |
+| batch | What each tool in it needs |
 | get_active_session | Workout in progress: See |
 | update_active_session, start_session, finish_session, discard_session | Workout in progress: Change directly (`save_to_routine` also Plans) |
 | list_changes | See, in the categories whose changes it shows |
@@ -172,7 +184,9 @@ preview writes with `dry_run`, save after the user agrees.
 `confirm: true`) write over exactly the revision the user saw, or not at all: a profile that moved
 comes back as a conflict to read again, never a retry against data nobody looked at. Every write
 takes `dry_run`, `expected_revision`, `idempotency_key` and `verbose` and answers with what
-changed, before and after ([mcp/README.md](../mcp/README.md#how-the-writing-tools-answer)).
+changed, before and after ([mcp/README.md](../mcp/README.md#how-the-writing-tools-answer)). `batch`
+makes several of them one save, with one undo
+([mcp/README.md](../mcp/README.md#several-changes-at-once)).
 
 A refused call says which category it needs. Allow it as described in
 [Changing what it may do](#changing-what-it-may-do).

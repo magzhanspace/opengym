@@ -10,10 +10,10 @@
 // All or nothing. Every operation is tried on a copy and every problem is reported at once; the
 // session is only written when there is none.
 import { resolveExercise, LOG_LIMITS } from './log-workout.js'
-import { EXIDX, isCardio, isCustomEx } from './exercises.js'
+import { EXIDX, isCardio, isCustomEx, isDistanceEx } from './exercises.js'
 import {
   EFFORT, NOTE_MAX, modeOf, isPerSide, repStep, bestWeightForEntry, cleanupSg, supersetUnits, unitOf as superUnitOf,
-  copyRowAt, copySpanAt, setSpanAt, makeWarmupAt, makeWorkAt, canBeWarmup, insertWarmupRow, pickedExerciseConfig, freestyleConfig, defaultConfig, barFloor,
+  copyRowAt, copySpanAt, setSpanAt, makeWarmupAt, makeWorkAt, canBeWarmup, insertWarmupRow, pickedExerciseConfig, freestyleConfig, barFloor,
 } from './history.js'
 import {
   modeForSet, modeForEntry, isSideSet, isWarmupRow, makeSideSet, setSideField, clustersOf, markWarmupEdited, syncSideAggregate,
@@ -32,18 +32,19 @@ import { backupSlotConfig } from './routine-backups.js'
 import { joinSessionNoProg } from './session-noprog.js'
 import { defaultIncrement } from './progression.js'
 import { ensureIds, findEntry } from './session-ids.js'
+import { givenWeight } from './units.js'
 
 const LB_TO_KG = 0.45359237
 export const ENTRY_OPS = ['set_update', 'set_add', 'set_remove', 'set_move', 'exercise_replace', 'exercise_add', 'exercise_remove', 'exercise_move', 'exercise_update']
-const SET_FIELDS = ['weight', 'reps', 'seconds', 'minutes', 'speed', 'incline', 'done', 'type', 'rir', 'rpe']
+const SET_FIELDS = ['weight', 'reps', 'seconds', 'metres', 'minutes', 'speed', 'incline', 'done', 'type', 'rir', 'rpe']
 // What a set of each mode is made of, besides done and type.
 const MODE_FIELDS = {
   reps: ['weight', 'reps', 'rir', 'rpe'],
   time: ['weight', 'seconds'],
-  distance: ['weight'],
+  distance: ['weight', 'metres'],
   cardio: ['minutes', 'speed', 'incline', 'rpe'],
 }
-const MODE_SAYS = { reps: 'weight and reps', time: 'seconds and weight', distance: 'weight', cardio: 'minutes, speed and incline' }
+const MODE_SAYS = { reps: 'weight and reps', time: 'seconds and weight', distance: 'metres and weight', cardio: 'minutes, speed and incline' }
 
 const clone = v => JSON.parse(JSON.stringify(v))
 const list = v => (Array.isArray(v) ? v : [])
@@ -53,12 +54,13 @@ const exerciseOf = (S, id) => list(S?.customEx).find(c => c?.id === id) || EXIDX
 const nameOf = (S, id) => exerciseOf(S, id)?.n || String(id)
 const isCardioEx = (S, id) => isCardio(id) || exerciseOf(S, id)?.bp === 'cardio'
 
-/** Weights between the unit an edit is written in and the profile's, to the tenth log_workout keeps. */
+/** Weights between the unit an edit is written in and the profile's, to the tenth log_workout keeps;
+ *  `store` with the exercise keeps one pinned to the other unit exact (units.js givenWeight). */
 export function weightUnits(S, unit) {
   const own = profileUnit(S)
   const from = unit === 'lb' || unit === 'kg' ? unit : own
   const turn = (w, a, b) => (a === b ? w : Math.round((a === 'lb' ? w * LB_TO_KG : w / LB_TO_KG) * 10) / 10)
-  return { unit: from, store: w => turn(w, from, own), show: w => (w == null ? null : turn(Number(w) || 0, own, from)), kg: w => (from === 'lb' ? w * LB_TO_KG : w) }
+  return { unit: from, store: (w, exId) => givenWeight(S, exId, w, from), show: w => (w == null ? null : turn(Number(w) || 0, own, from)), kg: w => (from === 'lb' ? w * LB_TO_KG : w) }
 }
 
 /** The mode one row was logged in; the exercise's own for an entry without rows. */
@@ -86,7 +88,7 @@ export function readSet(S, entry, row, ctx = {}) {
   if (isSideSet(row)) Object.assign(out, { L: side(row.sides.L), R: side(row.sides.R) })
   else if (mode === 'cardio') Object.assign(out, { minutes: row.min ?? null, speed: toSpeed(row.speed || 0, su), ...(row.incline ? { incline: row.incline } : {}) })
   else if (mode === 'time') Object.assign(out, { seconds: row.sec ?? null, weight: U.show(row.w) })
-  else if (mode === 'distance') Object.assign(out, { meters: row.m ?? null, weight: U.show(row.w) })
+  else if (mode === 'distance') Object.assign(out, { metres: row.m ?? null, weight: U.show(row.w) })
   else Object.assign(out, { weight: U.show(row.w), reps: row.r ?? null })
   if (!isSideSet(row)) for (const k of ['rir', 'rpe']) if (row[k] != null) out[k] = row[k]
   out.type = isWarmupRow(row) ? 'warmup' : 'work'
@@ -181,14 +183,16 @@ function fieldsOf(env, op, mode, entry) {
   const given = SET_FIELDS.filter(k => op[k] !== undefined)
   for (const k of given) {
     if (k === 'done' || k === 'type' || MODE_FIELDS[mode].includes(k)) continue
-    bad('wrong-mode', k, `${nameOf(env.S, entry.id)} is not logged in ${k}`, `its sets take ${MODE_SAYS[mode]}`)
+    // One measured in metres that an older log_workout filed in reps or seconds: a set cannot change its kind.
+    const refile = k === 'metres' && isDistanceEx(exerciseOf(env.S, entry.id)) ? '; if it was done in metres, take the exercise out and add it again with metres' : ''
+    bad('wrong-mode', k, `${nameOf(env.S, entry.id)} is not logged in ${k}`, `its sets take ${MODE_SAYS[mode]}${refile}`)
   }
   const has = k => given.includes(k) && MODE_FIELDS[mode].includes(k)
   if (has('weight')) {
     const v = num(op.weight)
     if (v == null || v < 0) bad('invalid', 'weight', 'must be a number of 0 or more', 'leave it out to keep it; 0 is no added weight')
     else if (env.U.kg(v) > LOG_LIMITS.maxKg) bad('invalid', 'weight', `over ${LOG_LIMITS.maxKg} kg`, 'check the number and the unit')
-    else out.w = env.U.store(v)
+    else out.w = env.U.store(v, entry.id)
   }
   if (has('reps')) {
     const v = num(op.reps)
@@ -199,6 +203,11 @@ function fieldsOf(env, op, mode, entry) {
     const v = num(op.seconds)
     if (v == null || v < 1 || v > LOG_LIMITS.maxSec) bad('invalid', 'seconds', `must be 1 to ${LOG_LIMITS.maxSec}`)
     else out.sec = Math.round(v)
+  }
+  if (has('metres')) {
+    const v = num(op.metres)
+    if (v == null || v < 1 || v > LOG_LIMITS.maxMetres) bad('invalid', 'metres', `must be 1 to ${LOG_LIMITS.maxMetres}`)
+    else out.m = Math.round(v)
   }
   if (has('minutes')) {
     const v = num(op.minutes)
@@ -261,7 +270,7 @@ function rowProblem(env, row, f, side) {
 // The fields written onto one row, as the workout screen writes them. Returns the new row.
 function writeRow(env, row, f, side) {
   let out = row
-  const setup = Object.keys(f).some(k => ['w', 'r', 'sec', 'min', 'speed', 'incline'].includes(k))
+  const setup = Object.keys(f).some(k => ['w', 'r', 'sec', 'm', 'min', 'speed', 'incline'].includes(k))
   if (isSideSet(row)) {
     for (const sd of side ? [side] : ['L', 'R']) {
       for (const k of ['w', 'r', 'rir', 'rpe', 'done']) {
@@ -274,7 +283,7 @@ function writeRow(env, row, f, side) {
     }
   } else {
     out = { ...row }
-    for (const k of ['w', 'r', 'sec', 'min', 'speed', 'done']) if (f[k] !== undefined) out[k] = f[k]
+    for (const k of ['w', 'r', 'sec', 'm', 'min', 'speed', 'done']) if (f[k] !== undefined) out[k] = f[k]
     if (f.incline !== undefined) { if (f.incline) out.incline = f.incline; else delete out.incline }
     for (const k of ['rir', 'rpe']) {
       if (f[k] === undefined) continue
@@ -472,14 +481,15 @@ const RUN = {
     if (work.entries.length >= LOG_LIMITS.maxExercises) { env.bad('invalid', '', `a workout takes at most ${LOG_LIMITS.maxExercises} exercises`); return }
     const described = Array.isArray(op.sets) ? op.sets : null
     // A running session can plan the sets itself, as adding an exercise on the phone does.
-    if (!described?.length && (env.past || op.sets !== undefined)) { env.bad('invalid', 'sets', 'at least one set', 'a list of sets: { weight, reps }, { seconds } or { minutes, speed }'); return }
+    if (!described?.length && (env.past || op.sets !== undefined)) { env.bad('invalid', 'sets', 'at least one set', 'a list of sets: { weight, reps }, { seconds }, { metres, weight } or { minutes, speed }'); return }
     if (described?.length > LOG_LIMITS.maxSets) { env.bad('invalid', 'sets', `an exercise takes at most ${LOG_LIMITS.maxSets} sets`); return }
     if (!hit) return
     const cardio = isCardioEx(S, hit.id)
-    const mode = cardio ? 'cardio' : described?.some(s => s?.seconds != null) ? 'time' : 'reps'
+    const metred = isDistanceEx(exerciseOf(S, hit.id)) || described?.some(s => s?.metres != null)
+    const mode = cardio ? 'cardio' : metred ? 'distance' : described?.some(s => s?.seconds != null) ? 'time' : 'reps'
     let entry
     if (described) {
-      const target = cardio ? { id: hit.id, mode } : withMeaning(S, { id: hit.id, ...(mode === 'time' ? { mode } : {}) }, hit.id)
+      const target = cardio ? { id: hit.id, mode } : withMeaning(S, { id: hit.id, ...(mode !== 'reps' ? { mode } : {}) }, hit.id)
       entry = { id: hit.id, sets: [], target }
       const at = env.at
       let ok = true
@@ -596,13 +606,13 @@ function freshRows(env, entry, mode, f, warm) {
   let row
   if (mode === 'cardio') row = { min: f.min ?? null, speed: f.speed ?? 0 }
   else if (mode === 'time') row = { sec: f.sec ?? null, w: f.w ?? 0 }
-  else if (mode === 'distance') row = { m: Number(target.m) > 0 ? target.m : defaultConfig(entry.id, 'distance').m, w: f.w ?? 0 }
+  else if (mode === 'distance') row = { m: f.m ?? null, w: f.w ?? 0 }
   else row = { w: f.w ?? 0, r: f.r ?? null }
   row.done = false
   if (warm) {
     if (f.w === undefined && mode !== 'cardio' && list(entry.sets).some(s => !isWarmupRow(s))) {
       const made = insertWarmupRow(entry.sets, mode, target, defaultIncrement(entry.id, profileUnit(env.S)), barFloor(env.S, entry.id)).filter(isWarmupRow).at(-1)
-      row = { ...made, ...(f.r !== undefined && !isSideSet(made) ? { r: f.r } : {}), ...(f.sec !== undefined ? { sec: f.sec } : {}) }
+      row = { ...made, ...(f.r !== undefined && !isSideSet(made) ? { r: f.r } : {}), ...(f.sec !== undefined ? { sec: f.sec } : {}), ...(f.m !== undefined ? { m: f.m } : {}) }
     } else Object.assign(row, { phase: 'warmup', warmup: true })
     row.edited = true
   }
@@ -615,9 +625,9 @@ function freshRows(env, entry, mode, f, warm) {
   }
   return [row]
 }
-// A logged set without its reps, seconds or minutes is not a set.
+// A logged set without its reps, seconds, metres or minutes is not a set.
 function complete(env, entry, mode, rows) {
-  const [key, field] = mode === 'cardio' ? ['min', 'minutes'] : mode === 'time' ? ['sec', 'seconds'] : mode === 'reps' ? ['r', 'reps'] : ['m', '']
+  const [key, field] = mode === 'cardio' ? ['min', 'minutes'] : mode === 'time' ? ['sec', 'seconds'] : mode === 'reps' ? ['r', 'reps'] : ['m', 'metres']
   if (rows.every(row => row[key] != null)) return true
   env.bad('invalid', field, `${field} missing`, `a set of ${nameOf(env.S, entry.id)} takes ${MODE_SAYS[mode]}`)
   return false
@@ -627,6 +637,7 @@ function plannedFrom(mode, sets) {
   const work = sets.filter(s => !isWarmupRow(s)), one = work[0] || sets[0]
   if (mode === 'cardio') return { sets: work.length || 1, min: one.min, speed: one.speed }
   if (mode === 'time') return { sets: work.length || 1, sec: one.sec, weight: one.w || 0 }
+  if (mode === 'distance') return { sets: work.length || 1, m: one.m, weight: one.w || 0 }
   return { sets: work.length || 1, reps: one.r, weight: one.w || 0 }
 }
 

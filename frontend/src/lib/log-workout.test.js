@@ -87,6 +87,9 @@ describe('what the user said becomes the workout Finish would have saved', () =>
 describe('the numbers', () => {
   it('pounds into a kilo profile and kilos into a pound one, to the tenth the importer keeps', () => {
     expect(build(profile(), curls({ unit: 'lb', exercises: [{ exercise: '0294', sets: [{ reps: 10, weight: 25 }] }] })).workout.entries[0].sets[0].w).toBe(11.3)
+    // One pinned to pounds keeps them exactly, as the app stores it (ex-unit.js); its body weight does not.
+    const own = build(profile({ exUnit: { '0294': { unit: 'lb', _ts: 1 } } }), curls({ unit: 'lb', bodyweight: 176, exercises: [{ exercise: '0294', sets: [{ reps: 10, weight: 45 }] }, { exercise: '0025', sets: [{ reps: 5, weight: 45 }] }] })).workout
+    expect([own.entries[0].sets[0].w, own.entries[1].sets[0].w, own.bw]).toEqual([20.4117, 20.4, 79.8])
     expect(build(profile({ unit: 'lb' }), curls({ unit: 'kg', exercises: [{ exercise: '0294', sets: [{ reps: 10, weight: 20 }] }] })).workout.entries[0].sets[0].w).toBe(44.1)
     expect(build(profile({ unit: 'lb' }), curls({ exercises: [{ exercise: '0294', sets: [{ reps: 10, weight: 25 }] }] })).workout.entries[0].sets[0].w).toBe(25)
   })
@@ -394,6 +397,23 @@ describe('cardio (#942): minutes at a speed, as a cardio set finished on the pho
     const added = appendLoggedWorkout(S, r, { now: NOW })
     expect(added.workout.prs).toEqual([])
     expect(S.exWeights).toEqual({})
+  })
+  it('a carry or a sled is metres and a weight, and reps or seconds for one of your own are refused', () => {
+    const S = profile({ customEx: [{ id: 'cx', n: 'Own sled', bp: 'upper legs', custom: true, ds: 1 }] })
+    const log = (exercise, sets, more) => build(S, { date: TODAY, exercises: [{ exercise, sets, ...more }] })
+    const r = log('Own sled', [{ metres: 40, weight: 80 }, { metres: 24.6, weight: 80 }])
+    expect(r.workout.entries[0]).toMatchObject({ target: { id: 'cx', mode: 'distance' }, sets: [{ m: 40, w: 80, done: true }, { m: 25, w: 80, done: true }] })
+    expect(r.resolved[0].mode).toBe('distance')
+    expect(log('Own sled', [{ metres: 45, weight: 80 }]).workout.id).not.toBe(log('Own sled', [{ metres: 40, weight: 80 }]).workout.id)
+    const say = (...a) => log(...a).problems[0].problem
+    for (const bad of [{ reps: 10 }, { seconds: 30 }]) expect(say('Own sled', [bad])).toMatch(/measured in metres: give metres/)
+    for (const bad of [{ weight: 80 }, { metres: 0 }, { metres: 100001 }]) expect(say('Own sled', [bad])).toMatch(/^metres must be/)
+    expect(say('0025', [{ metres: 20 }, { reps: 5 }])).toMatch(/not a mix/)
+    expect(say('Own sled', [{ metres: 20, rir: 2 }])).toMatch(/effort/)
+    expect(say('treadmill', [{ metres: 20 }])).toMatch(/not metres/)
+    // Any exercise may be done by the metre, and one made here in metres is one that is.
+    expect(log('0025', [{ metres: 20 }]).workout.entries[0].target.mode).toBe('distance')
+    expect(log('Zorbl drag', [{ metres: 20 }], { createCustom: true, bodyPart: 'upper legs' }).customEx[0]).toMatchObject({ n: 'Zorbl drag', ds: 1 })
   })
   it('a distance stands in for the speed; km/h is the default for a kg profile; no speed reads as 0', () => {
     const r = build(profile(), { date: TODAY, exercises: [{ exercise: 'treadmill', sets: [{ minutes: 30, distance: 5 }, { minutes: 10 }] }] })

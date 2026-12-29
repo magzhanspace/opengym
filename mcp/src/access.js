@@ -16,7 +16,7 @@ export const LEVEL_LABEL = { view: 'See', apply: 'Change directly' }
 const all = (...needs) => needs
 const any = (...needs) => ({ any: needs })
 const W = ['workouts', 'view'], W2 = ['workouts', 'apply'], P = ['plans', 'view'], P2 = ['plans', 'apply']
-const L = ['session', 'view'], L2 = ['session', 'apply'], D = ['delete', 'apply'], E2 = ['setup', 'apply']
+const L = ['session', 'view'], L2 = ['session', 'apply'], D = ['delete', 'apply'], G = ['setup', 'apply']
 
 // A list is everything the tool needs; { any } is met by one of its own.
 export const TOOL_NEEDS = {
@@ -29,13 +29,24 @@ export const TOOL_NEEDS = {
   log_workout: all(W2), update_workout: all(W2), replace_exercise: all(W2), restore_workout: all(W2),
   delete_workout: all(W2, D),
   create_routine: all(P2), update_routine: all(P2), delete_routine: all(P2, D),
+  duplicate_routine: all(P2), archive_routine: all(P2), reorder_routines: all(P2),
   set_day_plan: all(P2), pin_session: all(P2), skip_session: all(P2), move_day_plan: all(P2), update_week_plan: all(P2),
-  set_exercise_settings: all(E2),
+  set_exercise_settings: all(G),
   // The server shows only the changes of the categories the token reads, and undoes only what it may write.
-  list_changes: all(any(W, P, ['bodyweight', 'view'], ['measurements', 'view'], L)),
-  undo_last_change: all(any(W2, P2, ['bodyweight', 'apply'], ['measurements', 'apply'], L2, E2)),
+  list_changes: all(any(W, P, ['bodyweight', 'view'], ['measurements', 'view'], ['notes', 'view'], L)),
+  undo_last_change: all(any(W2, P2, ['bodyweight', 'apply'], ['measurements', 'apply'], ['notes', 'apply'], G, L2)),
+  // Each operation in it is held against its own tool's needs as well (batch-tools.js).
+  batch: all(any(W2, P2, ['bodyweight', 'apply'], ['measurements', 'apply'], ['notes', 'apply'], G)),
   get_active_session: all(L),
   update_active_session: all(L2), start_session: all(L2), finish_session: all(L2), discard_session: all(L2),
+  log_bodyweight: all(['bodyweight', 'apply']), delete_bodyweight: all(['bodyweight', 'apply'], D),
+  get_measurements: all(['measurements', 'view']), log_measurements: all(['measurements', 'apply']), delete_measurements: all(['measurements', 'apply'], D),
+  // The user's own exercises belong to plans and to workouts alike (api/tokens.js customEx).
+  create_exercise: all(any(P2, W2)), update_exercise: all(any(P2, W2)),
+  // Every token reads the gyms (they are settings, api/tokens.js); changing them is a right of its own.
+  list_gyms: all(any(P, W)), find_substitutes: all(any(P, W)),
+  create_gym: all(G), update_gym: all(G), set_active_gym: all(G),
+  list_wellbeing_notes: all(['notes', 'view']), log_wellbeing_note: all(['notes', 'apply']), update_wellbeing_note: all(['notes', 'apply']),
 }
 
 const RANK = { off: 0, view: 1, apply: 2 }
@@ -106,14 +117,26 @@ const GROUPS = [
   ['see the workout in progress: get_active_session', 'get_active_session'],
   ['change one day or the week without touching the templates: set_day_plan, pin_session, skip_session, move_day_plan, update_week_plan', 'set_day_plan'],
   ['change the templates: create_routine, update_routine, with every setting of an exercise in one call (warm-ups with exact weights, a target per set, per side, supersets and circuits, target RIR or RPE, tempo, how it progresses)', 'update_routine'],
+  ['copy a routine, put it in the archive or change the order of the list: duplicate_routine, archive_routine, reorder_routines', 'archive_routine'],
   ['delete a routine: delete_routine', 'delete_routine'],
   ['say how the weight of an exercise is counted, its other names and favourites: set_exercise_settings', 'set_exercise_settings'],
   ['see what was changed: list_changes', 'list_changes'],
   ['take a change back: undo_last_change', 'undo_last_change'],
+  ['save several of these changes as one, all or none: batch', 'batch'],
   ['read training: list_workouts, get_workout, get_exercise_history, estimate_1rm, muscle_balance', 'list_workouts'],
   ['look up exercises: search_exercises, get_exercise', 'search_exercises'],
   ['read the plan: list_routines, get_routine, preview_session, get_week_plan, get_programme', 'list_routines'],
   ['read body weight: get_bodyweight', 'get_bodyweight'],
+  ['log or correct body weight: log_bodyweight', 'log_bodyweight'],
+  ['delete a weigh-in: delete_bodyweight', 'delete_bodyweight'],
+  ['read body measurements: get_measurements', 'get_measurements'],
+  ['log or change body measurements: log_measurements', 'log_measurements'],
+  ['delete a check-in of measurements: delete_measurements', 'delete_measurements'],
+  ['add or change the user\'s own exercises: create_exercise, update_exercise', 'create_exercise'],
+  ['see the user\'s gyms with their limits and find what to do instead of an exercise there: list_gyms, find_substitutes', 'list_gyms'],
+  ['say where they train and what is there: set_active_gym, create_gym, update_gym', 'set_active_gym'],
+  ['see notes on pain and how the user feels: list_wellbeing_notes', 'list_wellbeing_notes'],
+  ['write such a note down, change or close it: log_wellbeing_note, update_wellbeing_note', 'log_wellbeing_note'],
 ]
 
 export function instructionsFor(scopes = null) {

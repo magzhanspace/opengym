@@ -14,6 +14,8 @@ const DOC = () => ({
   unit: 'kg', restSec: 120, customEx: [], bodyweight: [{ d: '2026-10-13', w: 80, t: 1000 }], week: { 1: ['r1'] }, dayPlan: {}, deleted: {}, edited: {}, exWeights: {}, _rev: 5, _wid: 'w-seed', _ts: 1000,
   routines: [{ id: 'r1', name: 'Push', ex: [{ id: '0025', sets: 3, reps: 5, mode: 'reps' }] }, { id: 'r2', name: 'Pull', ex: [{ id: '0025', sets: 3, reps: 5, mode: 'reps' }] }],
   queue: { ids: ['r1', 'r2'], since: Date.now() - 1000 },
+  bodyNotes: { n1: { d: '2026-10-19', text: 'Shoulder', _ts: 1000 } },
+  equipProfiles: [{ id: 'g1', name: 'Gym', equipment: ['barbell'], accV: 3 }],
   workouts: [{ id: 'w1', d: '2026-10-20', start: at, end: at + 36e5, name: 'Push', prs: [], vol: 500, entries: [{ id: '0025', topW: 100, target: { id: '0025' }, sets: [{ w: 100, r: 5, done: true }] }] }],
 })
 const ARGS = rev => ({
@@ -21,9 +23,16 @@ const ARGS = rev => ({
   log_workout: { date: '2026-10-21', exercises: [{ exercise: '0025', sets: [{ reps: 5, weight: 50 }] }] },
   update_workout: { workout_id: 'w1', name: 'X' }, replace_exercise: { workout_id: 'w1', from: '0025', exercise: '0289' }, delete_workout: { workout_id: 'w1', confirm: true }, restore_workout: { workout_id: 'w1' },
   create_routine: { name: 'New', exercises: [{ exercise: '0025', sets: 3, reps: 5 }] }, update_routine: { routine_id: 'r1', name: 'X' }, delete_routine: { routine_id: 'r2', confirm: true, expected_revision: rev },
+  duplicate_routine: { routine_id: 'r1' }, archive_routine: { routine_id: 'r1', archived: false }, reorder_routines: { routine_ids: ['r2'] },
   set_day_plan: { date: '2099-01-01', rest: true }, pin_session: { routine_id: 'r1', date: '2099-01-02' }, skip_session: { routine_id: 'r1' }, move_day_plan: { from: '2099-01-01', to: '2099-01-03' }, update_week_plan: { days: { friday: ['r1'] } },
+  batch: { operations: [{ tool: 'update_workout', params: { workout_id: 'w1', name: 'Y' } }] },
   undo_last_change: { confirm: true }, start_session: { routine_ids: ['r1'] }, finish_session: { confirm: true }, discard_session: { confirm: true },
+  log_wellbeing_note: { text: 'Left knee' }, update_wellbeing_note: { note_id: 'n1', level: 2 },
+  create_gym: { name: 'Home', dumbbells: { max: 15 } }, update_gym: { gym_id: 'g1', patch: { name: 'Big' } }, set_active_gym: { gym_id: 'g1' }, find_substitutes: { exercise_id: '0025' },
   update_active_session: { operations: [{ op: 'exercise_remove', eid: 'e1' }] },
+  log_bodyweight: { date: '2026-10-14', weight: 80.4 }, delete_bodyweight: { date: '2026-10-13', confirm: true },
+  log_measurements: { date: '2026-10-14', values: { waist: 84 } }, delete_measurements: { date: '2026-10-14', confirm: true },
+  create_exercise: { name: 'Rights sled', body_part: 'upper legs', equipment: 'barbell' }, update_exercise: { exercise: 'Rights sled', description: 'x' },
   set_exercise_settings: { exercise_id: '0025', favourite: true },
 })
 const BELOW = { apply: 'view', view: 'off' }
@@ -74,10 +83,11 @@ describe.skipIf(!HAVE_API)('the right of every tool', () => {
       // Any one of several is enough: then all of them have to be short.
       const must = needs.map(n => (n.any ? n.any : [n]))
       const grant = Object.fromEntries(must.map(([[cat, lv]]) => [cat, lv]))
-      for (const some of must) {
+      // Any category a token can see is enough for the list of changes, so none is without it.
+      for (const some of tool === 'list_changes' ? [] : must) {
         const short = { ...grant, ...Object.fromEntries(some.map(([cat, lv]) => [cat, cat === 'delete' ? 'off' : BELOW[lv]])) }
-        // A token has to see something; notes open no tool.
-        await allow({ notes: 'view', ...short })
+        // A token has to see something, and what it sees must not open the tool.
+        await allow({ ...(tool === 'list_wellbeing_notes' ? { bodyweight: 'view' } : { notes: 'view' }), ...short })
         const { error } = await ai(tool, args)
         expect(error, tool).toMatchObject({ code: 'ESCOPE', needs: expect.arrayContaining([{ category: some[0][0], level: some[0][1] }]) })
         expect(error.hint).toContain(CATEGORY_LABEL[some[0][0]])
