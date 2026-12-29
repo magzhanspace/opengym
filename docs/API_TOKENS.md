@@ -20,11 +20,17 @@ Each category is **Off**, **See** or **Change directly**:
 | Body measurements | check-ins and your own fields | Change directly |
 | Notes | day notes, standing exercise notes, notes per gym | See |
 | Workout in progress | the workout on the phone right now, not the document (see below) | Change directly |
+| Exercise settings & gyms | how a weight is counted, the empty bar or machine, other names, the shown name and favourites of an exercise; your gyms, plates, dumbbells, bars and stacks | Allowed (or Off) |
 | Delete entries | taking a workout, routine, own exercise, weigh-in or check-in out of the profile | Allowed (or Off) |
 
 **Delete entries** adds to Change directly, it grants nothing alone. Without it a write that leaves
 such an entry out is `403` and nothing is saved. Removing a set, an exercise of a routine or a day
 from the plan is a change, not a deletion.
+
+**Exercise settings & gyms** (`setup`) is only about changing them: a token that sees anything reads
+them already, because the weights mean nothing without them. It grants nothing to see alone, and
+Plans & routines at Change directly does not include it. The names of an exercise you made yourself
+are part of that exercise, so they also need Workouts or Plans & routines at Change directly.
 
 **Notes on a workout go with the workout.** What you typed about a workout, an exercise in it or a
 set, also one pinned for next time, is part of it: a token that sees Workouts reads it in a finished
@@ -32,7 +38,7 @@ workout, and one that sees Workout in progress in the current one, without Notes
 of an exercise, the notes kept per gym and day notes are apart and need Notes. The same holds for the
 journal, for removed workouts it lists and for an undo.
 
-Settings such as units, the week start and progression defaults ride along with any token that
+Other settings, such as units, the week start and progression defaults ride along with any token that
 sees anything (they are needed to read the rest the way the app does) and are never writable. The
 time zone of your device (`tz`) goes to every token but one that only sees Notes.
 Never in any token's read: progress photos, the profile picture, the Coach's conversation,
@@ -53,6 +59,10 @@ Gemini) is changed in the same place, but may remember its old rights:
 they had: they delete as before, shown as "As before", and get no access to the workout in
 progress. Once you pick a value for Delete entries, that value holds. A new token has both Off until
 you tick them.
+
+**Tokens from before Exercise settings & gyms** have it Off, whatever else they may change: a write
+of those settings is `403` with `category: "setup"` until you allow it. The consent screen of an
+assistant also starts with it Off, even when the assistant asked for it.
 
 ## The routes
 

@@ -1,7 +1,7 @@
 /* What the profile says of an exercise itself (P1.2, P1.5): how its weight is counted, the empty bar
    or machine, its other names, the one it is shown by, and the star. One tool, because they are one
    card in the app. It writes S.loadType or S.dbLoad (frontend/src/lib/load-type.js), S.barWeights,
-   S.exAliases, S.exShownName and S.favEx, all with Plans at "Change directly" (api/tokens.js). */
+   S.exAliases, S.exShownName and S.favEx, all with the right to exercise settings and gyms (`setup`, api/tokens.js). */
 import { z } from 'zod'
 import { withCustomsIndexed } from './tools.js'
 import { writeProfile, writeFields, problemsAnswer } from './write-core.js'

@@ -251,7 +251,9 @@ export function describeRequest(pending, id, now = Date.now()) {
   if (!r || now - r.at > REQUEST_TTL_MS) return null;
   let host = '', loopback = false;
   try { const u = new URL(r.redirect); host = u.host; loopback = LOOPBACK.includes(u.hostname); } catch { /* checked at authorize */ }
-  return { id, client: r.clientName, assistant: r.assistant, redirectHost: host, loopback, scopes: r.scopes, categories: TOKEN_CATEGORIES, days: TOKEN_DAYS };
+  // Exercise settings and gyms are off until the person ticks them, also for a client that asks for
+  // every scope the metadata lists.
+  return { id, client: r.clientName, assistant: r.assistant, redirectHost: host, loopback, scopes: { ...r.scopes, setup: 'off' }, categories: TOKEN_CATEGORIES, days: TOKEN_DAYS };
 }
 
 /**

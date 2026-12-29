@@ -84,8 +84,8 @@ describe.skipIf(!HAVE_API)('the right of every tool', () => {
         if (some[0][0] === 'delete') expect(error.hint).toContain('Delete entries at "Allowed"')
         expect(disk(), tool).toEqual(before)
       }
-      // An undo takes the right to what the change touched: the last one here was to the plan.
-      await allow({ notes: 'view', ...grant, ...(tool === 'undo_last_change' ? { plans: 'apply' } : {}) })
+      // An undo takes the right to what the change touched: the last one here was to an exercise's settings.
+      await allow({ notes: 'view', ...grant, ...(tool === 'undo_last_change' ? { setup: 'apply' } : {}) })
       const r = await ai(tool, args)
       expect(JSON.stringify(r), tool).not.toMatch(/ESCOPE|"scope"/)
     })

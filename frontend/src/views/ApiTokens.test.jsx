@@ -66,7 +66,7 @@ describe('API tokens page', () => {
     await click(byText(host, 'New token'))
     const sheet = await openSheet()
     await click(byText(sheet, 'Make token'))
-    expect(mocks.calls.at(-1)).toEqual(['/api/tokens', { name: 'API token', scopes: { workouts: 'view', plans: 'view', bodyweight: 'off', measurements: 'off', notes: 'off', session: 'off', delete: 'off' }, days: 90 }])
+    expect(mocks.calls.at(-1)).toEqual(['/api/tokens', { name: 'API token', scopes: { workouts: 'view', plans: 'view', bodyweight: 'off', measurements: 'off', notes: 'off', session: 'off', setup: 'off', delete: 'off' }, days: 90 }])
     expect(sheet.querySelector('.intg-secret').textContent).toBe('ogt_' + 'x'.repeat(43))
     expect(sheet.textContent).toContain('only time openGym shows it')
     expect(host.textContent).toContain('Claude')
@@ -90,7 +90,7 @@ describe('API tokens page', () => {
 })
 
 // The server's own list, by which the page knows what it can offer.
-const NEW = ['workouts', 'plans', 'bodyweight', 'measurements', 'notes', 'session', 'delete'].map(id => ({ id }))
+const NEW = ['workouts', 'plans', 'bodyweight', 'measurements', 'notes', 'session', 'setup', 'delete'].map(id => ({ id }))
 const rowOf = (h, txt) => [...h.querySelectorAll('.lrow')].find(b => b.textContent.includes(txt))
 const pick = async (h, row, label) => {
   await click(rowOf(h, row))
@@ -102,7 +102,7 @@ describe('changing what a token may do', () => {
   const list = (tok, categories = NEW) => { mocks.answers['/api/tokens'] = { tokens: [tok], categories, mcp: false } }
 
   it('saves only what was picked, and says when it counts', async () => {
-    list({ ...TOK, scopes: { ...TOK.scopes, session: 'off', delete: 'off' } })
+    list({ ...TOK, scopes: { ...TOK.scopes, session: 'off', setup: 'off', delete: 'off' } })
     mocks.answers['/api/tokens/scopes'] = b => ({ tokens: [{ ...TOK, scopes: b.scopes }] })
     await render(<ApiTokensPage />)
     await click(byText(host, 'Claude'))
@@ -111,8 +111,21 @@ describe('changing what a token may do', () => {
     expect(byText(sheet, 'Save')).toBeUndefined()
     await pick(sheet, 'Workout in progress', 'Change directly')
     await click(byText(sheet, 'Save'))
-    expect(mocks.calls.at(-1)).toEqual(['/api/tokens/scopes', { id: 't_1', scopes: { workouts: 'view', plans: 'apply', bodyweight: 'off', measurements: 'off', notes: 'off', session: 'apply', delete: 'off' } }])
+    expect(mocks.calls.at(-1)).toEqual(['/api/tokens/scopes', { id: 't_1', scopes: { workouts: 'view', plans: 'apply', bodyweight: 'off', measurements: 'off', notes: 'off', session: 'apply', setup: 'off', delete: 'off' } }])
     expect(host.textContent).toContain('May change: Plans & routines, Workout in progress')
+  })
+
+  it('exercise settings and gyms are off for a token from before them, and allowed only when picked', async () => {
+    list(TOK)
+    mocks.answers['/api/tokens/scopes'] = b => ({ tokens: [{ ...TOK, scopes: b.scopes }] })
+    await render(<ApiTokensPage />)
+    await click(byText(host, 'Claude'))
+    const sheet = await openSheet()
+    expect(rowOf(sheet, 'Exercise settings & gyms').textContent).toContain('Off')
+    await pick(sheet, 'Exercise settings & gyms', 'Allowed')
+    await click(byText(sheet, 'Save'))
+    expect(mocks.calls.at(-1)[1].scopes.setup).toBe('apply')
+    expect(host.textContent).toContain('May change: Plans & routines, Exercise settings & gyms')
   })
 
   it('leaves the deleting of an older token as it was until somebody picks', async () => {
@@ -160,7 +173,8 @@ describe('helpers', () => {
     expect(tokenLine({ workouts: 'off' })).toBe('Sees nothing right now')
     expect(tokenLine({ workouts: 'view', delete: 'apply' })).toBe('Sees: Workouts')
     expect(tokenLine({ workouts: 'apply', delete: 'off' })).toBe('Sees: Workouts. May change: Workouts')
-    expect(grantsNothing({ delete: 'apply' })).toBe(true)
+    expect(tokenLine({ plans: 'view', setup: 'apply', delete: 'off' })).toBe('Sees: Plans & routines. May change: Exercise settings & gyms')
+    expect(grantsNothing({ delete: 'apply', setup: 'apply' })).toBe(true)
     expect(mcpAddress({ base: 'https://gym.example.com/' })).toBe('https://gym.example.com/mcp')
     expect(mcpAddress(null, { origin: 'https://g.example', pathname: '/' })).toBe('https://g.example/mcp')
   })

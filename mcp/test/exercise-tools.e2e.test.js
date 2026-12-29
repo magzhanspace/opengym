@@ -98,10 +98,16 @@ describe.skipIf(!HAVE_API)('set_exercise_settings', () => {
     expect(doc().favEx).toEqual([SQUAT, PRESS])
   })
 
-  test('it needs plans, not workouts', async () => {
-    const no = await srv.assistant((await srv.token(UID, { workouts: 'apply', plans: 'view' })).token)
-    expect((await no('set_exercise_settings', { exercise_id: PRESS, favourite: true })).error).toMatchObject({ code: 'ESCOPE', needs: [{ category: 'plans', level: 'apply' }] })
-    const yes = await srv.assistant((await srv.token(UID, { plans: 'apply' })).token)
+  test('it needs its own right: a token that may change everything else is refused, and still changes plans', async () => {
+    const { setup, ...older } = ALL
+    const no = await srv.assistant((await srv.token(UID, older)).token), rev = doc()._rev
+    const { error } = await no('set_exercise_settings', { exercise_id: PRESS, favourite: true })
+    expect(error).toMatchObject({ code: 'ESCOPE', needs: [{ category: 'setup', level: 'apply' }] })
+    expect(error.hint).toContain('Exercise settings & gyms at "Allowed"')
+    expect(doc()._rev).toBe(rev)
+    expect((await no('update_routine', { routine_id: 'r1', name: 'Push day' })).error).toBeUndefined()
+    expect(doc().routines[0].name).toBe('Push day')
+    const yes = await srv.assistant((await srv.token(UID, { plans: 'view', setup: 'apply' })).token)
     expect((await yes('set_exercise_settings', { exercise_id: PRESS, load_type: 'total' })).saved).toBe(true)
   })
 })

@@ -26,7 +26,8 @@ Without the container `/mcp` answers a JSON 503 saying MCP is not running.
 
 1. **Settings → Integrations → API tokens → New token.** Tick what it may see, and Change
    directly only where you want it to write (Workouts to log sessions, Plans & routines to make
-   and change routines). Workout in progress and Delete entries are Off until you switch them on.
+   and change routines). Workout in progress, Exercise settings & gyms and Delete entries are Off until you
+   switch them on.
    Copy the token; it is shown once.
 2. In the assistant, add a custom MCP connector with the address from that page
    (`https://<your host>/mcp`) and the header `Authorization: Bearer ogt_…`.
@@ -91,9 +92,10 @@ What the sign-in is, for the curious (api/oauth.js), checked against
   rotates both on the same token row, and a refresh token used again after a grace minute ends
   the connection (OAuth 2.1 for public clients). The connection itself ends when you chose on
   the consent screen, or when you revoke it. Errors are RFC 6749 codes (`invalid_grant`).
-- **Scopes.** `<category>:view` and `<category>:apply`, plus `session:view`, `session:apply` and
-  `delete:apply`. A client that names none is offered the same as before these were added, and the
+- **Scopes.** `<category>:view` and `<category>:apply`, plus `session:view`, `session:apply`,
+  `setup:apply` and `delete:apply`. A client that names none is offered the same as before these were added, and the
   consent screen shows the workout in progress and deleting as Off unless it asked for them.
+  Exercise settings & gyms (`setup`) starts Off even then: you tick it yourself.
 - **Revocation.** RFC 7009 at `/api/oauth/revoke`, for an assistant that disconnects.
 - **Limits.** At most ten tokens per profile; at the limit an older connector (the one used
   longest ago) makes room, so reconnecting Claude a few times never ends at a consent screen
@@ -120,7 +122,8 @@ allowed, or does not offer a tool:
 Taking a right away needs none of this: openGym refuses from the next request on, whatever the
 assistant remembers. A connection made before Workout in progress and Delete entries existed keeps
 deleting as it could and has no access to the workout in progress until you allow it. Connecting
-it again makes a new connection, where both are Off until you tick them.
+it again makes a new connection, where both are Off until you tick them. Exercise settings & gyms is
+Off on every connection until you allow it.
 
 **Under `BASE_PATH`.** The address is `https://<host><BASE_PATH>/mcp`, the issuer
 `https://<host><BASE_PATH>`. The 401 points at the document below the prefix, and the metadata
@@ -159,6 +162,7 @@ preview writes with `dry_run`, save after the user agrees.
 | create_routine, update_routine | Plans: Change directly |
 | set_day_plan, pin_session, skip_session, move_day_plan, update_week_plan | Plans: Change directly |
 | delete_routine | Plans: Change directly, and Delete entries |
+| set_exercise_settings | Exercise settings & gyms (the names of an exercise you made also Workouts or Plans: Change directly) |
 | get_active_session | Workout in progress: See |
 | update_active_session, start_session, finish_session, discard_session | Workout in progress: Change directly (`save_to_routine` also Plans) |
 | list_changes | See, in the categories whose changes it shows |
