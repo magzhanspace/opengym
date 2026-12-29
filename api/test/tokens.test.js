@@ -25,6 +25,14 @@ test('a token is shown once and stored only as its SHA-256', () => {
   assert.equal(listed[0].h, undefined, 'the list carries no hash');
 });
 
+test('the time zone: whoever reads or writes something dated, not one that only reads notes', () => {
+  const S = { tz: 'Asia/Almaty', unit: 'kg', bodyNotes: {} };
+  assert.equal(scopedState(S, { notes: 'view' }).tz, undefined);
+  assert.equal(scopedState(S, { notes: 'apply' }).tz, 'Asia/Almaty');
+  assert.equal(scopedState(S, { notes: 'view', plans: 'view' }).tz, 'Asia/Almaty');
+  assert.throws(() => mergeScoped(S, { tz: 'UTC' }, { notes: 'apply' }), ScopeError);
+});
+
 test('scopes are capped and a token that sees nothing is refused', () => {
   assert.deepEqual(cleanTokenScopes({ notes: 'apply', workouts: 'suggest', plans: 'apply', admin: 'apply' }),
     { workouts: 'off', plans: 'apply', bodyweight: 'off', measurements: 'off', notes: 'apply', session: 'off', setup: 'off', delete: 'off' });

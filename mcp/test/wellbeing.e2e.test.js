@@ -35,6 +35,19 @@ describe.skipIf(!HAVE_API)('wellbeing notes', () => {
     expect(doc.dayNotes).toEqual({})
   })
 
+  test('a connection with nothing but the right to write notes knows the day it is for the user', async () => {
+    // Somewhere it is another day than here at any hour: 14 hours ahead, or 11 behind.
+    const day = tz => new Intl.DateTimeFormat('en-CA', { timeZone: tz }).format(new Date()), here = day('UTC')
+    const tz = day('Pacific/Kiritimati') !== here ? 'Pacific/Kiritimati' : 'Pacific/Pago_Pago'
+    const own = await startServer({ [UID]: { ...DOC(), reminder: undefined, tz } })
+    try {
+      const only = await own.assistant((await own.token(UID, { notes: 'apply' })).token)
+      const r = await only('log_wellbeing_note', { text: 'Slept badly' })
+      expect(r).toMatchObject({ saved: true, note: { date: day(tz) } })
+      expect(r).not.toHaveProperty('date_warning')
+    } finally { await own.stop() }
+  })
+
   test('mistakes are answered: a day to come, an unknown note, nothing named, an old revision, no right to write', async () => {
     expect((await ai('log_wellbeing_note', { text: 'x', date: '2099-01-01' })).problems[0].code).toBe('future_date')
     expect((await ai('update_wellbeing_note', { note_id: 'nope', level: 1 })).problems[0].candidates[0].note_id).toBe(id)
