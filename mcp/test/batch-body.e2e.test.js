@@ -62,6 +62,56 @@ describe.skipIf(!HAVE_API)('a batch with body weight, measurements and own exerc
     expect(flat(stored())).toEqual(flat(start))
   })
 
+  // The mode is in the exercise the same batch made, not in the library the server starts with.
+  test('an own exercise goes into a routine the way it is logged: seconds, metres, minutes', async () => {
+    const make = (name, more) => ({ tool: 'create_exercise', params: { name, equipment: 'body weight', ...more } })
+    const r = await ai('batch', { operations: [
+      make('Zorbl hold', { body_part: 'waist', primary_muscles: ['abs'], mode: 'time' }),
+      make('Zorbl carry', { body_part: 'upper legs', primary_muscles: ['quads'], equipment: 'dumbbell', mode: 'distance' }),
+      make('Zorbl bike', { body_part: 'cardio' }),
+      { tool: 'create_routine', params: { name: 'Zorbl', exercises: [{ exercise: 'Zorbl hold' }, { exercise: 'Zorbl carry', sets: 2 }, { exercise: 'Zorbl bike', minutes: 25 }] } },
+      { tool: 'update_routine', params: { routine_id: 'r1', add_exercises: [{ exercise: 'Zorbl hold', sets: 2 }, { exercise: 'Zorbl bike', minutes: 10 }] } },
+    ] })
+    expect(r, JSON.stringify(r)).toMatchObject({ saved: true })
+    const [hold, carry, bike] = r.operations.slice(0, 3).map(o => o.exercise_id), { routines } = stored()
+    expect(routines.at(-1).ex).toEqual([
+      { id: hold, sets: 3, sec: 45, weight: 0, mode: 'time', bodyweight: true },
+      { id: carry, sets: 2, m: 20, weight: 0, mode: 'distance' },
+      expect.objectContaining({ id: bike, sets: 1, min: 25, speed: expect.any(Number) }),
+    ])
+    expect(routines[0].ex.slice(1)).toEqual([expect.objectContaining({ id: hold, sets: 2, sec: 45, mode: 'time' }), expect.objectContaining({ id: bike, min: 10 })])
+    // By itself and by id, later on; and reps are refused where they mean nothing.
+    expect(await ai('create_routine', { name: 'Zorbl 2', exercises: [{ exercise: hold, seconds: 30 }, { exercise: carry }] })).toMatchObject({ saved: true })
+    expect(stored().routines.at(-1).ex.map(e => [e.mode, e.sec ?? e.m])).toEqual([['time', 30], ['distance', 20]])
+    expect((await ai('create_routine', { name: 'Zorbl 3', exercises: [{ exercise: bike, reps: 8 }] })).problems[0].problem).toMatch(/minutes/)
+    expect((await ai('get_routine', { routine_id: stored().routines.at(-1).id })).exercises.map(x => x.mode)).toEqual(['time', 'distance'])
+    // Yoga of their own stays as planned, and reads so.
+    const yoga = await ai('create_exercise', { name: 'Zorbl flow', body_part: 'waist', equipment: 'body weight', primary_muscles: ['abs'], category: 'yoga' })
+    const made = await ai('create_routine', { name: 'Zorbl 4', exercises: [{ exercise: yoga.exercise_id, reps: 8 }], verbose: true })
+    expect(made.routine.exercises[0].policy).toBe('off')
+    expect((await ai('get_routine', { routine_id: made.routine.id })).exercises[0]).toMatchObject({ policy: 'off', policy_override: null })
+  })
+
+  test('a day deleted and logged again in one batch, and a field without its definition', async () => {
+    await srv.appSave('u_batch', s => { s.measurements.push({ d: '2026-10-01', t: 1, other: [{ id: 'old', name: 'Grip', value: 11, unit: 'kg' }] }) })
+    const r = await ai('batch', { operations: [
+      { tool: 'delete_bodyweight', params: { date: D, all: true, confirm: true } }, { tool: 'log_bodyweight', params: { date: D, time: '08:00', weight: 77 } },
+      { tool: 'log_measurements', params: { date: F, values: { waist: 87, 'other:old': 12 } } },
+    ] })
+    expect(r, JSON.stringify(r)).toMatchObject({ saved: true })
+    expect(stored().bodyweight.find(b => b.d === D)).toMatchObject({ w: 77, ins: [{ at: '08:00' }], gone: { 0: expect.any(Number) } })
+    expect(stored().measurements.find(m => m.d === F)).toMatchObject({ waist: 87, other: expect.arrayContaining([{ id: 'old', name: 'Grip', value: 12, unit: 'kg' }]) })
+    expect(await ai('undo_last_change', { confirm: true })).toMatchObject({ saved: true })
+    expect(stored().bodyweight.find(b => b.d === D)).toMatchObject({ w: 82, ins: [{ id: '0', at: '07:05', w: 82 }] })
+  })
+
+  // A token never reads the record of removals, so the server puts the old readings out of the new day.
+  test('a day deleted and logged again later keeps the old weigh-ins out', async () => {
+    expect(await ai('delete_bodyweight', { date: D, confirm: true })).toMatchObject({ saved: true })
+    expect(await ai('log_bodyweight', { date: D, time: '08:00', weight: 77 })).toMatchObject({ saved: true })
+    expect(stored().bodyweight.find(b => b.d === D)).toMatchObject({ w: 77, ins: [{ at: '08:00' }], gone: { 0: expect.any(Number) } })
+  })
+
   test('one that cannot be, or lacks its yes or its right, and nothing is saved', async () => {
     const start = stored(), some0 = stored('u_some')
     const bad = await ai('batch', { operations: [OPS[0], { tool: 'delete_bodyweight', params: { date: E } }, { tool: 'log_measurements', params: { date: D, values: { waist: 1 }, unit: 'in' } }] })

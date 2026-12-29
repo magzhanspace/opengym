@@ -68,9 +68,12 @@ const exerciseOf = (id, S) => customOf(id, S) || exOr(id)
 // registers its customs) takes the larger one. It registers the profile's customs for the length
 // of one synchronous build and takes them back out in the same call: nothing else, and no other
 // profile's read, can run in between.
+// One inside another puts back what it found.
+let indexed = []
 export function withCustomsIndexed(S, build) {
-  registerCustom(Array.isArray(S.customEx) ? S.customEx : [])
-  try { return build() } finally { registerCustom([]) }
+  const was = indexed
+  registerCustom(indexed = Array.isArray(S.customEx) ? S.customEx : [])
+  try { return build() } finally { registerCustom(indexed = was) }
 }
 
 export function entryView(e, S, speedUnit = speedUnitOf(S)) {
@@ -189,7 +192,8 @@ export const getRoutine = {
     if (!S) return noState()
     const r = (S.routines || []).find(x => x.id === routine_id)
     if (!r) { const e = new Error(`no routine with id ${JSON.stringify(routine_id)}`); e.code = 'ENOENT'; throw e }
-    return {
+    // An exercise of their own is read as the app reads it: what it is decides the rule in force.
+    return withCustomsIndexed(S, () => ({
       id: r.id,
       name: r.name,
       ...(isArchived(r) ? { archived: true } : {}),
@@ -237,7 +241,7 @@ export const getRoutine = {
           ...(mode === 'reps' ? loadTypeFields(loadTypeOf(S, cfg)) : {}),
         }
       })
-    }
+    }))
   }
 }
 

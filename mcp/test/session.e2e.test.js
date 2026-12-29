@@ -192,6 +192,16 @@ describe.skipIf(!HAVE_API)('the workout in progress, assistant to phone', () => 
     expect(srv.stored(UID).routines[0].ex[0].restSec).toBe(150)
   })
 
+  test('save_to_routine adds an exercise of their own the way it is logged', async () => {
+    const own = { id: 'c1', n: 'Zorbl hold', bp: 'waist', eq: 'body weight', custom: true, hd: true, tg: 'abs', sm: [], primaries: ['abs'], secondaries: [], aliases: [] }
+    await srv.appSave(UID, s => { s.customEx = [own] })
+    tel.S.customEx = [own]
+    await tel.report()
+    const r = await ai('update_active_session', { save_to_routine: true, operations: [{ op: 'exercise_add', exercise: 'c1' }] })
+    expect(r, JSON.stringify(r)).toMatchObject({ status: 'applied', routine: { saved: true } })
+    expect(srv.stored(UID).routines[0].ex.at(-1)).toMatchObject({ id: 'c1', mode: 'time', sec: 45 })
+  })
+
   test('save_to_routine waits for the phone\'s word', async () => {
     tel.stop()
     const rev = srv.stored(UID)._rev

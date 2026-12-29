@@ -9,7 +9,7 @@
    without expected_revision, is built again on the current document after a conflict, like a
    logged workout. */
 import { z } from 'zod'
-import { getRoutine } from './tools.js'
+import { getRoutine, withCustomsIndexed } from './tools.js'
 import { localUid, withProfile, currentProfile } from './state.js'
 import { writeProfile, writeFields, problemsAnswer, needConfirm } from './write-core.js'
 import { createRoutine, updateRoutine, removeRoutine, routineWeekdays, slotFields, GROUP_TYPES, ROUTINE_LIMITS, WEEKDAYS } from '../../frontend/src/lib/routine-write.js'
@@ -17,15 +17,16 @@ import { POLICIES_FOR } from '../../frontend/src/lib/progression.js'
 import { fmtNum } from '../../frontend/src/lib/format.js'
 
 // The routine as get_routine reads it, from the document just built, every setting an exercise can
-// be given beside it under the name it is given by (routine-write.js slotFields).
-export const routineView = (S, id) => {
+// be given beside it under the name it is given by (routine-write.js slotFields). How an exercise of
+// their own is logged is read from this document, also one the same batch has just made.
+export const routineView = (S, id) => withCustomsIndexed(S, () => {
   const p = currentProfile()
   const v = withProfile({ ...(p || {}), state: S, user: p?.user || { id: localUid() || 'profile', name: '' } }, () => getRoutine.handler({ routine_id: id }))
   delete v.revision
   const slots = (S.routines || []).find(r => r?.id === id)?.ex || []
   if (Array.isArray(v.exercises)) v.exercises = v.exercises.map((x, i) => (slots[i] ? { ...x, ...slotFields(S, slots[i], slots) } : x))
   return { routine: { ...v, weekdays: routineWeekdays(S, id) } }
-}
+})
 
 // One line per exercise, as the routine editor would read it out: what a change is told in. Every
 // setting an edit can touch is in it, or an edit of that setting alone would read as no change.
@@ -144,7 +145,7 @@ export const createRoutineTool = {
     tool: 'create_routine', params: p, env, fetchImpl,
     current: S => ({ routines: (S.routines || []).map(r => ({ id: r.id, name: r.name })) }),
     change: S => {
-      const r = createRoutine(S, p)
+      const r = withCustomsIndexed(S, () => createRoutine(S, p))
       if (r.problems) return r
       const shown = routineView(S, r.routine.id)
       return { summary: `Created the routine "${r.routine.name}"`, changed: routineChanges(null, shown.routine), shown, trail: `(new routine ${r.routine.id})` }
@@ -179,7 +180,7 @@ export const updateRoutineTool = {
       current: S => currentRoutine(S, p.routine_id),
       change: S => {
         const before = currentRoutine(S, p.routine_id)
-        const r = updateRoutine(S, p.routine_id, p)
+        const r = withCustomsIndexed(S, () => updateRoutine(S, p.routine_id, p))
         if (r.problems) return r
         const shown = routineView(S, p.routine_id)
         return { summary: `Changed the routine "${r.routine.name}"`, changed: routineChanges(before?.routine, shown.routine), shown, trail: `(routine ${p.routine_id})` }

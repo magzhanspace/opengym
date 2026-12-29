@@ -322,7 +322,7 @@ async function saveToRoutine(p, session, ops, { env, fetchImpl }) {
       params: { operations: p.operations, dry_run: p.dry_run, expected_revision: p.routine_revision, ...(p.idempotency_key ? { idempotency_key: p.idempotency_key + ':routine' } : {}) },
       change: S => {
         const before = structuredClone(S)
-        const r = sessionOpsToRoutines(S, session, ops)
+        const r = withCustomsIndexed(S, () => sessionOpsToRoutines(S, session, ops))
         if (r.problems) return r
         const changed = r.routines.flatMap(x => routineChanges(routineView(before, x.id).routine, routineView(S, x.id).routine).map(c => ({ routine: x.name, ...c })))
         return { summary: `Changed ${r.routines.map(x => `"${x.name}"`).join(', ') || 'no routine'} like the workout in progress`, changed, shown: r.skipped.length ? { left_alone: r.skipped } : {} }
