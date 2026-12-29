@@ -70,9 +70,9 @@ where to allow it, so the assistant can tell you instead of saying openGym canno
 
 | Tool | What it answers |
 |---|---|
-| `list_routines` | What routines are saved in my profile? (names + exercise counts) |
+| `list_routines` | What routines are saved in my profile? (names + exercise counts). What is in the archive is only counted, and listed with `include_archived`. |
 | `get_routine` | What does the Push Day routine prescribe? Everything set on each exercise, under the names `update_routine` takes: sets, reps, weight, rest, warm-ups, a target per set, per side, superset or circuit, tempo, target RIR or RPE, the progression rule, and `load_type`: what its weight counts. |
-| `preview_session` | What will the app actually put on screen when I start this routine — after the progression policy and my history have overridden the plan? A day with several routines comes back as one session, each exercise with its `routine_id`. |
+| `preview_session` | What will the app actually put on screen when I start this routine — after the progression policy and my history have overridden the plan? A day with several routines comes back as one session, each exercise with its `routine_id`. After two weeks or more without an exercise it opens lighter, and `after_break` says how long it was, the weight before and the one suggested. |
 | `get_week_plan` | What's planned when: the next seven days with their routines and how each was decided (coach week, a pinned or skipped session, an override, the weekday plan), the current coach week when one is running, and the weekday table. |
 | `list_workouts` | Recent sessions — newest first, with dates, sets done/planned, volume, duration, PRs. |
 | `get_workout` | Full set-by-set breakdown of one session, by `workout_id` or by date, with an `eid` per exercise and a `sid` per set: what a correction names them by. On a day with two sessions the date alone returns both ids to pick from rather than guessing at one. `form_videos` says how many sets were filmed; the videos themselves never leave the app. A set with a note of its own (set menu → Note) carries it as `sets[].note`. |
@@ -88,6 +88,9 @@ where to allow it, so the assistant can tell you instead of saying openGym canno
 | `create_routine` | *Writes.* "Squat 5 × 5 at 100 kg, plank 3 × 60 s, Tuesdays and Fridays" → a routine in your plan. Everything the app's exercise settings hold goes in with it: [What a routine can hold](#what-a-routine-can-hold). |
 | `update_routine` | *Writes.* Change one setting of one exercise (`edit_exercises`), rename, replace or append exercises, move to other weekdays; every slot keeps the settings you did not mention. `expected_revision` makes it all-or-nothing against what you saw. |
 | `delete_routine` | *Writes.* Only with `confirm: true` and the `expected_revision` from `get_routine`. |
+| `duplicate_routine` | *Writes.* "Copy Push and make it a light one": the copy sits below the original, on no weekday. |
+| `archive_routine` | *Writes.* "Hide the old Push, but keep it": out of the list and off every weekday and date from today on, with its workouts and records kept. `archived: false` brings it back. |
+| `reorder_routines` | *Writes.* The order of the list of routines. |
 | `update_workout` | *Writes.* Corrects a logged workout: date, start, length, name, note, body weight, gym, and any set or exercise. Records, volume and the next weights follow. |
 | `replace_exercise` | *Writes.* "That was the incline press, not the flat one": swaps the exercise in one workout, its sets stay as logged. |
 | `delete_workout` | *Writes.* Only with `confirm: true`. Comes back with `restore_workout` for 90 days. Refused, with nothing deleted, where the server keeps no copy. |
@@ -107,7 +110,7 @@ where to allow it, so the assistant can tell you instead of saying openGym canno
 | `create_exercise` | *Writes.* An exercise of your own, for one the library does not have. A name that is taken comes back with candidates. |
 | `update_exercise` | *Writes.* Name, muscles, equipment, mode, description and links of an exercise of your own. The library's cannot be changed. |
 | `list_gyms` | Where do I train and what is there: equipment, the heaviest dumbbell, bars, plates and stacks of each gym, and which one is active. |
-| `find_substitutes` | The bench is taken, or I am at home: what instead, and is my usual weight there? |
+| `find_substitutes` | The bench is taken, or I am at home: what instead, and is my usual weight there? Beside the weight of last time it says a break of two weeks or more (`after_break`). |
 | `create_gym`, `update_gym` | *Writes.* "At home I have dumbbells up to 15 kg and a bench". Each list you name replaces the old one, the rest stays. |
 | `set_active_gym` | *Writes.* "I train at home today": the app suggests and rounds weights by that gym. |
 | `list_wellbeing_notes` | What hurts, and how did I say I feel? The open notes also come with `preview_session`, `start_session` and `get_active_session`. |
@@ -334,9 +337,11 @@ tools see consistent values regardless of when the suite runs. The pure lib func
 their own 92 tests in `frontend/src/lib/*.test.js`.
 
 What every write tool shares is `write-core.test.js`. `history.e2e`, `session.e2e`, `plan.e2e`,
-`body.e2e`, `gym-tools.e2e`, `wellbeing.e2e`, `batch.e2e`, `batch-body.e2e` and `batch-gyms.e2e` run the tools through an official MCP client, the HTTP
-handler and the real `api/server.js` with scoped tokens; in `session.e2e` a phone applies what it is sent with the app's own code. They need `npm ci`
-in `api/` too.
+`body.e2e`, `gym-tools.e2e`, `wellbeing.e2e`, `batch.e2e`, `batch-body.e2e`, `batch-gyms.e2e`,
+`templates.e2e` and `batch-templates.e2e` run the tools through an official MCP client, the HTTP
+handler and the real `api/server.js` with scoped tokens; in `session.e2e` a phone applies what it is
+sent with the app's own code. They need `npm ci` in `api/` too. A lighter start after a break is in
+`comeback.test.js`: a test with logged workouts pins today, or the break shows in its numbers.
 
 `log_workout` has two more files: `write-tools.test.js` against a stand-in api (conflicts,
 retries, a rejected token, dry runs, duplicates), and `log-workout.e2e.test.js` against the real
@@ -353,8 +358,8 @@ a laptop and fails under `CI`). The workout it builds is tested in
   `PUT /api/data` with the revision they read, as a paired device does, rather than into
   `state-<uid>.json` directly: the api is the one writer of that file, and its sync stamps are
   what keep a write from being undone by the next phone that merges.
-  - **Done:** `log_workout` and corrections of the history, routines, the plan of a day and the
-    week, the workout in progress, the journal with undo, body weight and measurements, your own
+  - **Done:** `log_workout` and corrections of the history, routines with their copies, archive and order, the plan of a day and
+    the week, the workout in progress, the journal with undo, body weight and measurements, your own
     exercises, gyms and substitutes, notes on how you feel, several changes as one.
 - **Phase 3:** Streamable HTTP transport, opt-in 4th container in `docker-compose.yml`. Same
   tool implementations, second transport — the MCP SDK supports both behind one tool registration.

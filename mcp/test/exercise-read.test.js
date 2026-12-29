@@ -111,6 +111,9 @@ describe('get_exercise', () => {
       steps_language: 'ru', last_done: { date: '2026-10-12', workout_id: 'w2' },
       routines: [{ routine_id: 'r1', position: 1, policy: 'double', policy_override: 'double' }],
     })
+    expect(r.routines[0]).not.toHaveProperty('archived')
+    const old = S(); old.routines[0].archivedAt = 1000
+    expect((await get(old)).routines[0]).toMatchObject({ routine_id: 'r1', archived: true })
     expect(r.name_ru).toBeTruthy()
     expect(r.description).toBeTruthy()
     expect(r.steps.length).toBeGreaterThan(1)

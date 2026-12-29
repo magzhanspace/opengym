@@ -17,6 +17,7 @@ import { policyFor, profileRule } from '../../frontend/src/lib/progression.js'
 import { entryDbLoad } from '../../frontend/src/lib/dumbbells.js'
 import { loadTypeOf, entryLoadType, loadTypeFields } from '../../frontend/src/lib/load-type.js'
 import { withIds } from '../../frontend/src/lib/session-ids.js'
+import { isArchived } from '../../frontend/src/lib/routine-archive.js'
 
 const may = (category, level = 'view') => !missingOf([[category, level]], currentProfile()?.scopes).length
 const idSchema = z.string().min(1).max(80).describe('An exercise id from search_exercises, get_routine or get_workout.')
@@ -45,7 +46,7 @@ export const getExercise = {
   name: 'get_exercise',
   description: [
     'Everything about one exercise. Call it when the user asks what an exercise is, how it is done or which muscles it works, or to tell two similar search results apart.',
-    'Returns the names (`name` in English, `name_ru`, `shown_name` when the user named it, `aliases`), description and steps (in Russian for a Russian profile where there is a translation, else in English; `…_language` says which), muscles, equipment, category, how it is logged (`mode`), the last time the user did it with its sets, their standing note, which routines hold it and which progression rule is in force there.',
+    'Returns the names (`name` in English, `name_ru`, `shown_name` when the user named it, `aliases`), description and steps (in Russian for a Russian profile where there is a translation, else in English; `…_language` says which), muscles, equipment, category, how it is logged (`mode`), the last time the user did it with its sets, their standing note, which routines hold it (`archived: true` for one in the archive) and which progression rule is in force there.',
     '`load_type` is what its weight counts: total, per_side (plates on one side, `base_weight` is the empty bar or machine), per_hand, bodyweight_plus, assisted, or unknown: then ask before adding weights up.',
     '`image_url` and `clip_url` are links to a still and a short clip on the user\'s own server, null when its public address is not known. Show the links; do not download, copy or analyse the pictures, their licence does not allow it.',
     'Weights are in the profile\'s unit (`unit`). Example: { "exercise_id": "0025" }. Reads only.',
@@ -74,7 +75,7 @@ export const getExercise = {
         ...(may('plans') ? {
           // The rule of a slot; without a routine, what adding it to one would start with.
           progression: slots.length ? undefined : rule({ id: ex.id, ...(mode === 'time' ? { mode } : {}) }, null),
-          routines: slots.map(({ r, cfg, i }) => ({ routine_id: r.id, routine_name: r.name, position: i + 1, ...rule(cfg, r), policy_override: cfg.prog || null })),
+          routines: slots.map(({ r, cfg, i }) => ({ routine_id: r.id, routine_name: r.name, ...(isArchived(r) ? { archived: true } : {}), position: i + 1, ...rule(cfg, r), policy_override: cfg.prog || null })),
         } : {}),
         image_url: own || ex.missing ? null : mediaUrl(imgSrc(ex, figure), at),
         clip_url: own || ex.missing ? null : mediaUrl(gifSrc(ex, figure), at),

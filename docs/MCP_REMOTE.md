@@ -161,6 +161,7 @@ preview writes with `dry_run`, save after the user agrees.
 | log_workout, update_workout, replace_exercise, restore_workout | Workouts: Change directly |
 | delete_workout | Workouts: Change directly, and Delete entries |
 | create_routine, update_routine | Plans: Change directly |
+| duplicate_routine, archive_routine, reorder_routines | Plans: Change directly |
 | set_day_plan, pin_session, skip_session, move_day_plan, update_week_plan | Plans: Change directly |
 | delete_routine | Plans: Change directly, and Delete entries |
 | set_exercise_settings | Exercise settings & gyms (the names of an exercise you made also Workouts or Plans: Change directly) |
