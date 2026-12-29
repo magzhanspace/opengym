@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { convertWeight, convertStateUnit } from './units.js'
+import { exactWarmupWeight } from './warmup-ramp.js'
 import { workoutVolume } from './history.js'
 import { inventoryFor, withPlatePairs } from './plates.js'
 
@@ -47,6 +48,18 @@ describe('convertStateUnit', () => {
     expect(out.workoutView).toBe('list')
     expect(S.unit).toBe('kg')                       // the input is not mutated
     expect(S.workouts[0].entries[0].sets[0].w).toBe(80)
+  })
+  it('an exact warm-up row keeps its own weight and unit, there and back', () => {
+    const rows = [{ wp: 50, r: 8, w: 40, u: 'kg' }, { wp: 55, r: 5, w: 100, u: 'lb' }, { wp: 60, r: 5 }]
+    const slot = { id: '0025', sets: 3, reps: 5, weight: 80, warmup: 'own', warmupRows: [...rows, { wp: 75, r: 3, w: 60 }] }
+    const state = { unit: 'kg', routines: [{ id: 'r', ex: [slot] }], workouts: [], active: { id: 'a', entries: [{ id: '0025', target: slot, sets: [] }] } }
+    // Kept from a session the last one had no unit: it was in the profile's, and says so from now on.
+    const kept = [...rows, { wp: 75, r: 3, w: 60, u: 'kg' }]
+    const lb = convertStateUnit(state, 'lb'), back = convertStateUnit(lb, 'kg')
+    for (const S of [lb, back]) for (const c of [S.routines[0].ex[0], S.active.entries[0].target]) expect(c.warmupRows).toEqual(kept)
+    expect([lb.routines[0].ex[0].weight, back.routines[0].ex[0].weight]).toEqual([176.5, 80])
+    expect(kept.filter(r => r.w).map(r => exactWarmupWeight(r, 'lb'))).toEqual([88.18, 100, 132.28])
+    expect(exactWarmupWeight(back.routines[0].ex[0].warmupRows[0], 'kg')).toBe(40)
   })
   it('is a no-op for the unit already in use', () => {
     expect(convertStateUnit(S, 'kg')).toBe(S)

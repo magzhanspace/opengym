@@ -136,8 +136,15 @@ export function convertStateUnit(S, to) {
   // A step is not a load on the bar: its usual counterpart, else exact to the hundredth. The plate
   // grid made a 0.1 kg step 0 lb (and so the default again) and a 2.5 kg one 5.5 lb.
   const incOf = id => (exUnitPin(S, id) ? v => convertStep(v, from, to) : v => convertStep(v, from, to, 2))
-  const convEntry = e => mapEntryWeights(e, convOf(e?.id), null, incOf(e?.id))
-  const convTarget = cfg => mapTargetWeights(cfg, convOf(cfg?.id), null, incOf(cfg?.id))
+  // An exact warm-up row (lib/warmup-ramp.js) is not converted: it carries the unit it was given in
+  // and is read from it. One kept from a session has none and is in the profile's, so it is named now.
+  const named = cfg => (Array.isArray(cfg?.warmupRows)
+    ? { ...cfg, warmupRows: cfg.warmupRows.map(r => (r && r.w != null && r.u == null ? { ...r, u: from } : r)) } : cfg)
+  const convEntry = e => {
+    const out = mapEntryWeights(e, convOf(e?.id), null, incOf(e?.id))
+    return !out || typeof out !== 'object' ? out : { ...out, ...(out.target ? { target: named(out.target) } : {}), ...(out.planned ? { planned: named(out.planned) } : {}) }
+  }
+  const convTarget = cfg => named(mapTargetWeights(cfg, convOf(cfg?.id), null, incOf(cfg?.id)))
   const bw = v => convertBodyWeight(v, from, to)
   // A session carries its body weight of the day and a cached total volume; History rows, the
   // detail header, the month calendar and the heatmap tooltips read those rather than summing
