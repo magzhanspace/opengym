@@ -107,5 +107,12 @@ describe.skipIf(!HAVE_API)('the exercise fields of a routine', () => {
       expect(renamed.saved, JSON.stringify(renamed)).toBe(true)
       expect(mine().ex).toEqual(was.ex)
     }
+    // Settings taken off, a hold made of a squat with automatic warm-ups: read and sent back, no new revision.
+    for (const change of [{ warmup_sets: null, target_rpe: null }, { warmup_sets: 'auto', target_rir: 2, tempo: '3110' }, { seconds: 30 }]) {
+      expect((await ai('update_routine', { routine_id: was.id, edit_exercises: [{ position: 3, ...change }] })).saved).toBe(true)
+      const rev = srv.stored(UID)._rev, now = (await ai('get_routine', { routine_id: was.id })).exercises
+      for (const list of [{ exercises: now }, { edit_exercises: now }]) expect(await ai('update_routine', { routine_id: was.id, ...list })).toMatchObject({ saved: false, unchanged: true })
+      expect(srv.stored(UID)._rev).toBe(rev)
+    }
   })
 })
