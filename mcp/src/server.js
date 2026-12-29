@@ -10,15 +10,16 @@ import { SESSION_TOOLS } from './session-tools.js'
 import { PLAN_TOOLS } from './plan-tools.js'
 import { CHANGE_TOOLS } from './change-tools.js'
 import { GYM_TOOLS } from './gym-tools.js'
+import { WELLBEING_TOOLS } from './wellbeing-tools.js'
 import { TOOL_NEEDS, toolAllowed, missingOf, scopeError, scopeAnswer, instructionsFor } from './access.js'
 
 export { TOOL_NEEDS, toolAllowed }
 export const VERSION = '0.3.0'
-export const ALL_TOOLS = [...TOOLS, ...WRITE_TOOLS, ...WORKOUT_TOOLS, ...SESSION_TOOLS, ...PLAN_TOOLS, ...ROUTINE_TOOLS, ...CHANGE_TOOLS, ...GYM_TOOLS]
+export const ALL_TOOLS = [...TOOLS, ...WRITE_TOOLS, ...WORKOUT_TOOLS, ...SESSION_TOOLS, ...PLAN_TOOLS, ...ROUTINE_TOOLS, ...CHANGE_TOOLS, ...GYM_TOOLS, ...WELLBEING_TOOLS]
 
-const READ_ONLY = new Set([...TOOLS.map(t => t.name), 'list_changes', 'get_active_session', 'list_gyms', 'find_substitutes'])
+const READ_ONLY = new Set([...TOOLS.map(t => t.name), 'list_changes', 'get_active_session', 'list_gyms', 'find_substitutes', 'list_wellbeing_notes'])
 const DESTRUCTIVE = new Set(['delete_routine', 'delete_workout', 'finish_session', 'discard_session', 'undo_last_change'])
-const IDEMPOTENT = new Set(['log_workout', 'set_day_plan', 'pin_session', 'skip_session', 'update_week_plan', 'update_gym', 'set_active_gym'])
+const IDEMPOTENT = new Set(['log_workout', 'set_day_plan', 'pin_session', 'skip_session', 'update_week_plan', 'update_gym', 'set_active_gym', 'update_wellbeing_note'])
 const annotationsOf = name => READ_ONLY.has(name)
   ? { readOnlyHint: true, openWorldHint: false }
   : { readOnlyHint: false, destructiveHint: DESTRUCTIVE.has(name), idempotentHint: IDEMPOTENT.has(name), openWorldHint: false }

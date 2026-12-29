@@ -31,12 +31,13 @@ export const TOOL_NEEDS = {
   set_day_plan: all(P2), pin_session: all(P2), skip_session: all(P2), move_day_plan: all(P2), update_week_plan: all(P2),
   // The server shows only the changes of the categories the token reads, and undoes only what it may write.
   list_changes: all(any(W, P, ['bodyweight', 'view'], ['measurements', 'view'], L)),
-  undo_last_change: all(any(W2, P2, ['bodyweight', 'apply'], ['measurements', 'apply'], L2)),
+  undo_last_change: all(any(W2, P2, ['bodyweight', 'apply'], ['measurements', 'apply'], ['notes', 'apply'], L2)),
   get_active_session: all(L),
   update_active_session: all(L2), start_session: all(L2), finish_session: all(L2), discard_session: all(L2),
   // Every token reads the gyms (they are settings, api/tokens.js); they are changed with the plan.
   list_gyms: all(any(P, W)), find_substitutes: all(any(P, W)),
   create_gym: all(P2), update_gym: all(P2), set_active_gym: all(P2),
+  list_wellbeing_notes: all(['notes', 'view']), log_wellbeing_note: all(['notes', 'apply']), update_wellbeing_note: all(['notes', 'apply']),
 }
 
 const RANK = { off: 0, view: 1, apply: 2 }
@@ -114,6 +115,8 @@ const GROUPS = [
   ['read body weight: get_bodyweight', 'get_bodyweight'],
   ['see the user\'s gyms with their limits and find what to do instead of an exercise there: list_gyms, find_substitutes', 'list_gyms'],
   ['say where they train and what is there: set_active_gym, create_gym, update_gym', 'set_active_gym'],
+  ['see notes on pain and how the user feels: list_wellbeing_notes', 'list_wellbeing_notes'],
+  ['write such a note down, change or close it: log_wellbeing_note, update_wellbeing_note', 'log_wellbeing_note'],
 ]
 
 export function instructionsFor(scopes = null) {

@@ -15,6 +15,7 @@ import { missingOf, scopeError, scopeAnswer } from './access.js'
 import { sessionOps, OPS_TEXT } from './op-schema.js'
 import { routineChanges, routineView } from './routine-tools.js'
 import { friendlyDuration } from './labels.js'
+import { openNotes } from './wellbeing.js'
 import { applySessionBatch, workSetCount } from '../../frontend/src/lib/session-ops.js'
 import { readSet } from '../../frontend/src/lib/entry-ops.js'
 import { findEntry, findSet } from '../../frontend/src/lib/session-ids.js'
@@ -81,13 +82,14 @@ export const getActiveSession = {
     'See the workout the user is doing right now, as it is on their phone: every exercise with its eid, every set with its sid and whether it is done, the current exercise, and `session_revision`.',
     'Call it before update_active_session, and again when the user has gone on training since.',
     '`state`: "active" (this is on the phone now), "none" (the phone says no workout is going on), "stale" (the phone is not connected; the last it said, from `as_of`), "unknown" (no phone ever reported). With "stale" and "unknown" do not say there is no workout: say it cannot be seen, and ask.',
+    '`wellbeing_notes` are the user\'s open notes on pain and how they feel; null means this connection may not see them.',
     'With operation_id it tells what became of a change sent earlier. Weights are in the profile\'s unit.',
   ].join(' '),
   schema: { operation_id: z.string().min(1).max(80).optional().describe('From update_active_session, start_session, finish_session or discard_session.') },
   handler: async (p, { env = process.env, fetchImpl } = {}) => {
     const l = await live(env, fetchImpl)
     if (p.operation_id) return resultView(p.operation_id, (await result(l, p.operation_id, 0)) || {})
-    return viewOfLive(await l.now())
+    return { ...viewOfLive(await l.now()), ...openNotes(getState()) }
   },
 }
 
@@ -319,7 +321,7 @@ export const startSession = {
     'Start a workout on the user\'s phone, as if they pressed Start: today\'s plan, or the routines you name. Only when they ask to start now.',
     'openGym has to be open on the phone; an unanswered start expires after 30 minutes. A workout already going on is never replaced.',
     'If the state is "stale" or "unknown" a workout may be going on that cannot be seen from here: tell the user, the phone refuses the start if so.',
-    'Say it started only when applied_on_phone is true.',
+    'Say it started only when applied_on_phone is true. `wellbeing_notes` in the answer are the user\'s open notes on pain and how they feel: ask about them; null means this connection may not see them.',
   ].join(' '),
   schema: {
     routine_ids: z.array(z.string().min(1).max(80)).min(1).max(10).optional().describe('From list_routines, in order. Today\'s plan without it.'),
@@ -338,9 +340,9 @@ export const startSession = {
     if (lost.length) return problemsAnswer(lost.map(id => ({ code: 'unknown-routine', field: 'routine_ids', problem: `no routine with id ${JSON.stringify(id)}`, candidates: known.map(r => ({ id: r.id, name: r.name })) })))
     const names = ids.map(id => known?.find(r => r.id === id)?.name || id)
     const warn = seen.state === 'stale' || seen.state === 'unknown' ? { warning: ONSCREEN[seen.state], ...day?.note } : { ...day?.note }
-    if (p.dry_run) return { saved: false, dry_run: true, would_start: { routine_ids: ids, routine_names: names }, state: seen.state || null, ...warn }
+    if (p.dry_run) return { saved: false, dry_run: true, would_start: { routine_ids: ids, routine_names: names }, state: seen.state || null, ...warn, ...openNotes(S) }
     const sent = await send(l, { tool: 'start_session', params: { ...p, routine_ids: ids }, ops: [{ op: 'start', routineIds: ids }], seen, needsSession: false, summary: `Start ${names.join(' + ')}` })
-    return sent.answer || { ...sent.view, routine_ids: ids, routine_names: names, ...warn }
+    return sent.answer || { ...sent.view, routine_ids: ids, routine_names: names, ...warn, ...openNotes(S) }
   },
 }
 
