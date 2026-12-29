@@ -76,6 +76,9 @@ function hashOf(key, v) {
   return crypto.createHash('sha256').update(JSON.stringify(canon(bare))).digest('base64url').slice(0, 22);
 }
 
+// A working weight without the day it is from, see undoState.
+const loadHash = v => hashOf('exWeights', { w: v.w });
+
 // A list by record key; a key that comes twice (two old workouts without an id) gets a number.
 function byKey(key, xs) {
   const m = new Map();
@@ -237,7 +240,7 @@ export function createJournal({ fileOf, write, now = Date.now }) {
     while (held > TRASH_BYTES) held -= b.trash.shift().s.length;
   }
   // Rows are never changed in place, only replaced: what a step back needs is the rows as they were.
-  const lose = ({ inverse, discarded, result, ...v }) => ({ ...v, lost: true, items: v.items.map(({ before, after, at, h, ...i }) => i) });
+  const lose = ({ inverse, discarded, result, ...v }) => ({ ...v, lost: true, items: v.items.map(({ before, after, at, h, hw, ...i }) => i) });
   const joined = rows => '[' + rows.map(r => r.s).join(',') + ']';
   const delta = ({ fresh, lost }) => '{"fresh":' + JSON.stringify(fresh) + ',"lost":[' + lost.map(([i, r]) => '[' + i + ',' + r.s + ']').join(',') + ']}';
   const text = (b, prev = '') => '{"v":1,"reset":' + b.reset + ',"changes":' + joined(b.changes) + ',"trash":' + joined(b.trash) + prev + '}';
@@ -323,7 +326,7 @@ export function createJournal({ fileOf, write, now = Date.now }) {
       items = [];
       v.lost = true;
     }
-    v.items = items.map(({ value, ...i }) => ({ ...i, h: hashOf(i.key, value) }));
+    v.items = items.map(({ value, ...i }) => ({ ...i, h: hashOf(i.key, value), ...(i.key === 'exWeights' && isMap(value) ? { hw: loadHash(value) } : {}) }));
     v.summary = change?.summary || (reset ? 'profile reset' : !cur ? 'first sync' : summaryOf(v.items, v.counts));
     // A switch of the unit is the app's to take back: every load in the profile goes with it.
     if (reset || (cur && unitOf(cur) !== unitOf(next))) v = lose(v);
@@ -464,7 +467,17 @@ export function undoState(cur, entry, at) {
   if (otherUnit(cur, entry)) return { unit: entry.unit };
   // An order still stands while the routines both know follow each other the way it left them.
   const ids = xs => list(xs).map(id => ({ id }));
-  const conflicts = entry.items.filter(i => (i.key === ORDER ? orderMoved(ids(i.after), ids(valueOf(cur, ORDER))) : hashOf(i.key, valueOf(cur, i.key, i.id)) !== i.h));
+  // A device that merges a changed workout reads its working weights from the history again (older
+  // apps in every merge, sync-merge.js correctedExWeight): the same weight, with the day of the
+  // very workout this entry changed. That is no change of anybody's.
+  const days = new Set(entry.items.filter(i => i.key === 'workouts').map(i => valueOf(cur, 'workouts', i.id)?.d).filter(Boolean));
+  const readAgain = (i, v) => i.key === 'exWeights' && !!i.hw && isMap(v) && days.has(v.d) && loadHash(v) === i.hw;
+  const moved = i => {
+    if (i.key === ORDER) return orderMoved(ids(i.after), ids(valueOf(cur, ORDER)));
+    const v = valueOf(cur, i.key, i.id);
+    return hashOf(i.key, v) !== i.h && !readAgain(i, v);
+  };
+  const conflicts = entry.items.filter(moved);
   if (conflicts.length) return { conflicts: conflicts.map(({ key, id, what, label: l }) => ({ key, id, what, label: l })) };
   const next = clone(cur);
   let order = null;

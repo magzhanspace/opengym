@@ -163,6 +163,20 @@ test('a deleted workout is kept 90 days, and not once it is back', t => {
   assert.deepEqual(kept(), []);
 });
 
+// An app that merges a changed workout reads its working weights from the history again and may
+// give the same weight that workout's day (sync-merge.js correctedExWeight, before it kept the day).
+test('a working weight read again from the changed workout is no later change; any other one is', t => {
+  const change = S => { S.workouts[0].d = '2026-12-02'; S.workouts[0].entries[0].sets[0].w = 55; S.exWeights[1] = { w: 55, d: '2026-12-01' }; };
+  const after = kept => { const h = setup(t); const was = says(h.S); h.write(MCP, change); h.write(APP, S => { S.exWeights[1] = kept; }); return [h, was]; };
+  const [h, was] = after({ w: 55, d: '2026-12-02' });
+  assert.equal(h.undo().conflicts, undefined);
+  assert.deepEqual(says(h.S), was);
+  for (const kept of [{ w: 57.5, d: '2026-12-02' }, { w: 55, d: '2026-12-03' }, null]) {
+    const [x] = after(kept);
+    assert.deepEqual(x.undo().conflicts?.map(c => [c.key, c.id]), [['exWeights', '1']], JSON.stringify(kept));
+  }
+});
+
 test('a deleted workout keeps the working weights its deletion changed', t => {
   const h = setup(t);
   const day = (id, d, ...ex) => ({ id, d, name: id, entries: ex.map(x => ({ id: x, sets: [] })) });
