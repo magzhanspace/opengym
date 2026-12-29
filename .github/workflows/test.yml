@@ -60,7 +60,12 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: mcp/package-lock.json
+          cache-dependency-path: |
+            mcp/package-lock.json
+            api/package-lock.json
+      # The e2e tests start the real api/server.js, so they need its dependencies too.
+      - run: npm ci --no-audit --no-fund
+        working-directory: api
       - run: npm ci --no-audit --no-fund
         working-directory: mcp
       - run: npm test
