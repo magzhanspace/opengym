@@ -117,7 +117,7 @@ export function diffState(cur, next) {
   return out;
 }
 
-const WORDS = { workouts: 'workout', routines: 'routine', customEx: 'exercise', bodyweight: 'weigh-in', measurements: 'check-in', gymCards: 'gym card', equipProfiles: 'gym', dayPlan: 'day plan', week: 'week plan', exWeights: 'working weight', session: 'workout in progress' };
+const WORDS = { workouts: 'workout', routines: 'routine', customEx: 'exercise', bodyweight: 'weigh-in', measurements: 'check-in', gymCards: 'gym card', equipProfiles: 'gym', dayPlan: 'day plan', week: 'week plan', exWeights: 'working weight', session: 'workout in progress', bodyNotes: 'wellbeing note' };
 /** A line for a write nobody described: "workout changed: Push, 2026-12-29 (+2)". */
 export function summaryOf(items, counts = null) {
   if (counts) return Object.entries(counts).map(([k, n]) => (WORDS[k] || k) + ': ' + n).join(', ').slice(0, 300);

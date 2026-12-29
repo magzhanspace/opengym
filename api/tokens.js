@@ -31,7 +31,7 @@ export const TOKEN_CATEGORIES = [
   { id: 'plans', max: 'apply' },
   { id: 'bodyweight', max: 'apply' },
   { id: 'measurements', max: 'apply' },
-  { id: 'notes', max: 'view' },
+  { id: 'notes', max: 'apply' },
   // The workout in progress (active-session.js): nothing of the document.
   { id: 'session', max: 'apply' },
   // Taking an entry out of the profile for good (DELETE_GUARDED), on top of the right to change
@@ -57,8 +57,12 @@ export const KEY_CATEGORY = {
   scheduleMode: ['plans'], programmes: ['plans'], programme: ['plans'],
   bodyweight: ['bodyweight'], targetW: ['bodyweight'], rateGoal: ['bodyweight'],
   measurements: ['measurements'], customMeasurements: ['measurements'], measurementEnabled: ['measurements'],
-  dayNotes: ['notes'], exNotes: ['notes'], gymNotes: ['notes'], journalFolders: ['notes'],
+  dayNotes: ['notes'], exNotes: ['notes'], gymNotes: ['notes'], journalFolders: ['notes'], bodyNotes: ['notes'],
   recoverySessions: ['workouts'], activities: ['workouts'],
+  // The gyms, what each has, and the active one with its working copy (frontend lib/gym-inventory.js):
+  // changed with the plan, read by every token as before (SEEN_BY).
+  equipProfiles: ['plans'], activeEquipId: ['plans'], invGym: ['plans'],
+  plates: ['plans'], dumbbells: ['plans'], barDefaults: ['plans'], stackWeights: ['plans'],
   // Body facts the Tools page and the strength levels read (v1.4.5): personal, so not a setting
   // that rides along with a plans-only token.
   heightCm: ['bodyweight', 'measurements'], birthYear: ['bodyweight', 'measurements'], sex: ['bodyweight', 'measurements'],
@@ -68,9 +72,11 @@ export const KEY_CATEGORY = {
 // Your own sounds (`sounds`, v1.4.5) are recordings of yours like the photos.
 const NEVER = new Set(['dayPhotos', 'exMedia', 'dayForm', 'avatar', 'sounds', 'active', 'coach', 'integrations', '_unstamped', '_prior', 'deleted', 'edited', 'undone']);
 const NEVER_RE = /photo|avatar|video|secret|token|password|integration/i;
-// Settings only some tokens read, and none writes: the device's time zone, by which a reader of
-// anything dated knows which day is today. A notes-only token has no day to work out.
-const SEEN_BY = { tz: ['plans', 'session', 'workouts', 'bodyweight', 'measurements'] };
+// Keys read by other tokens than their category says. The device's time zone, by which a reader of
+// anything dated knows which day is today, and none writes: a notes-only token has no day to work
+// out. The gyms read as the settings they were before a token could change them.
+const GYM_KEYS = ['equipProfiles', 'activeEquipId', 'invGym', 'plates', 'dumbbells', 'barDefaults', 'stackWeights'];
+const SEEN_BY = { tz: ['plans', 'session', 'workouts', 'bodyweight', 'measurements'], ...Object.fromEntries(GYM_KEYS.map(k => [k, SEEING_IDS])) };
 // What the server keeps itself and the token reads along with the document, never writes.
 const BOOK = new Set(['_rev', '_wid', '_wids', '_ts']);
 
