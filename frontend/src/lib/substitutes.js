@@ -7,14 +7,14 @@ import { relatedSubstitutes, substituteTiers, suggestedSubstitutes } from './exe
 import { sameMuscleFirst } from './similar-exercises.js'
 import { ACC_V, ALL_EQUIPMENT, accessoriesOf, activeProfile, cleanKit, exAvailable, kitOf, profileEquipment } from './equipment.js'
 import { KIND_BY_ID, NO_MACHINE, machineKindOf, profileMachines } from './machine-kinds.js'
-import { dbLoadFor, entryAs, ownsNoDumbbells, withDumbbells } from './dumbbells.js'
+import { dbLoadFor, entryAs, loadBaseOf, ownsNoDumbbells, withDumbbells } from './dumbbells.js'
 import { INV_KEYS, gymView } from './gym-inventory.js'
-import { dropGrid } from './plates.js'
-import { maxLoadFor } from './max-load.js'
+import { listedLoadFor, maxLoadFor } from './max-load.js'
 import { favIds } from './favourites.js'
 import { phaseForSet } from './workout-model.js'
 
-const tidy = w => Math.round(w * 1000) / 1000
+// Two weights are one when they differ by less than a weight is stored to.
+const EXACT = 1e-3
 
 /** The closest few of `list` to swap `exercise` for: the first kind of match that has any. */
 export function closestSubstitutes(list, exercise, max = 3) {
@@ -53,7 +53,7 @@ export function missingFor(P, ex) {
 
 const doneSets = e => (Array.isArray(e?.sets) ? e.sets : []).filter(s => s && (s.done || s.sides?.L?.done || s.sides?.R?.done) && phaseForSet(s) !== 'warmup')
 const topOf = (S, e) => {
-  const ws = doneSets(entryAs(e, dbLoadFor(S, { id: e.id }))).flatMap(s => [s.w, s.sides?.L?.w, s.sides?.R?.w]).map(Number).filter(w => w > 0)
+  const ws = doneSets(entryAs(e, dbLoadFor(S, { id: e.id }), loadBaseOf(S, e.id))).flatMap(s => [s.w, s.sides?.L?.w, s.sides?.R?.w]).map(Number).filter(w => w > 0)
   return ws.length ? (isAssisted(e.id) ? Math.min(...ws) : Math.max(...ws)) : null
 }
 
@@ -70,7 +70,9 @@ export function doneBefore(S) {
   return out
 }
 
-// The weight an exercise would be done at and whether the place can make it.
+// The weight an exercise would be done at and whether the place can make exactly that: `fits` is true
+// only for a load that is there, false with the `nearest` that is, null when nobody listed it. Help
+// from an assistance machine is no load, and no list of weights says what it can be set to.
 function loadAt(P, ex, own, from) {
   const cfg = { id: ex.id }
   if (isCardio(ex.id) || isAssisted(ex.id)) return { max_load: null, working_weight: null, fits: null }
@@ -78,12 +80,11 @@ function loadAt(P, ex, own, from) {
   const max = maxLoadFor(P, cfg)
   const out = { max_load: max, working_weight: w ?? null, ...(w == null ? {} : { weight_from: own != null ? 'last_time' : 'replaced_exercise' }), fits: null }
   if (w == null || max == null) return out
-  out.fits = w <= max + 1e-6
-  if (!P.looseBells || !out.fits) {
-    const grid = dropGrid(P, cfg)
-    const near = typeof grid === 'function' ? tidy(Number(grid(w))) : null
-    if (near > 0 && Math.abs(near - w) > 1e-6) out.nearest = near
-  }
+  // Of the dumbbells only the heaviest is known: what there is under it is not.
+  if (P.looseBells && w < max - EXACT) return out
+  const near = listedLoadFor(P, cfg, w)
+  out.fits = Math.abs(near - w) < EXACT
+  if (!out.fits && near > 0) out.nearest = near
   return out
 }
 
@@ -108,6 +109,8 @@ export function findSubstitutes(S, exId, { place = {}, limit = 5 } = {}) {
   if (!ex) return null
   const P = placeOf(S, place), done = doneBefore(S), favs = new Set(favIds(S))
   const self = about(P, ex, done, null)
+  // Its weight says something for another exercise on the same kit only when both count it alike.
+  const carried = c => (c.eq && c.eq === ex.eq && dbLoadFor(S, c.id) === dbLoadFor(S, ex.id) ? self.working_weight : null)
   const list = allExercises(S)
   let tiers = substituteTiers(list, ex)
   // One of your own exercises has no type of training to go by, only its muscle.
@@ -125,7 +128,7 @@ export function findSubstitutes(S, exId, { place = {}, limit = 5 } = {}) {
     found += here.length
     if (out.length >= limit) continue
     const rank = v => (v.done_before ? 0 : 4) + (v.fits === false ? 2 : 0) + (favs.has(v.id) ? 0 : 1)
-    out.push(...here.map(c => ({ match, ...about(P, c, done, c.eq && c.eq === ex.eq ? self.working_weight : null) }))
+    out.push(...here.map(c => ({ match, ...about(P, c, done, carried(c)) }))
       .sort((a, b) => rank(a) - rank(b)).slice(0, limit - out.length))
   }
   return { exercise: self, substitutes: out, unavailable: not, found }
