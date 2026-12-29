@@ -12,6 +12,7 @@ import { isoDate, entryView, withCustomsIndexed } from './tools.js'
 import { userToday, hhmm } from './clock.js'
 import { writeProfile, writeFields } from './write-core.js'
 import { buildLoggedWorkout, appendLoggedWorkout, findDuplicate, BODY_PARTS, LOG_LIMITS } from '../../frontend/src/lib/log-workout.js'
+import { stampOf } from '../../frontend/src/lib/dumbbells.js'
 import { friendlyDuration } from './labels.js'
 import { toSpeed, speedUnitOf, KMH_PER_MPH } from '../../frontend/src/lib/speed.js'
 
@@ -155,7 +156,7 @@ export const logWorkout = {
         // dumbbell press counts one bell, a custom assisted machine folds towards less help.
         const built = withCustomsIndexed(S, () => buildLoggedWorkout(S, input, { now, unit, meanings, tz: zone }))
         if (built.problems) return { ...built, notes: note }
-        meanings = meanings || Object.fromEntries(built.workout.entries.map(e => [e.id, e.target?.dbLoad || 'as']))
+        meanings = meanings || Object.fromEntries(built.workout.entries.map(e => [e.id, stampOf(e.target)]))
         const su = params.speed_unit || speedUnitOf(S)
         const before = dryRun ? structuredClone(S) : S
         const added = withCustomsIndexed({ customEx: [...(S.customEx || []), ...built.customEx] }, () =>

@@ -79,6 +79,8 @@ export const mapTargetWeights = (cfg, c, prev, cInc = c) => {
   if (out.weight != null) out.weight = c(out.weight, p.weight)
   // A per-exercise increment is a load too — 2.5 kg is 5 lb, not 2.5 lb.
   if (out.inc > 0 && (out.mode == null || out.mode === 'reps')) out.inc = cInc(out.inc, p.inc)
+  // The empty bar or machine a per-side entry was logged on (lib/load-type.js).
+  if (out.loadBase > 0) out.loadBase = c(out.loadBase, p.loadBase)
   // The step a session's back-off sets were built with is that same increment.
   if (out.backoffStep > 0) out.backoffStep = cInc(out.backoffStep, p.backoffStep)
   if (Array.isArray(out.warmup)) out.warmup = out.warmup.map((w, i) => (w && w.weight != null ? { ...w, weight: c(w.weight, p.warmup?.[i]?.weight) } : w))
@@ -164,7 +166,7 @@ export function convertStateUnit(S, to) {
   // rows load from the new unit's own list, or the standard set until you count yours, and
   // switching back finds the old list as you left it. The dumbbell list (S.dumbbells) and your
   // bars (S.barDefaults) are kept per unit the same way. The load kinds (S.loadKind) and what a
-  // dumbbell weight means (S.dbLoad) hold no weight.
+  // dumbbell weight means (S.dbLoad), or any other (S.loadType), hold no weight.
   if (Array.isArray(S.routines)) out.routines = S.routines.map(r => ({ ...r, ex: (r.ex || []).map(convTarget) }))
   if (Array.isArray(S.workouts)) out.workouts = S.workouts.map(convSession)
   if (S.active) out.active = convSession(S.active)

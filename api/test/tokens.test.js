@@ -181,3 +181,25 @@ test('a connector access token past aexp is not found; rotateToken changes the v
   assert.equal(findToken(db, token, () => user, 6000), null);
   assert.equal(findToken(db, next, () => user, 6000), row);
 });
+
+// P1.2, P1.5: what the profile says of an exercise is written with plans, and was never less readable.
+test('exercise settings: written with plans apply only, the older ones read as before', () => {
+  const ts = { _ts: 5 };
+  const S = { ...doc(), loadType: { a: { mode: 'per_side', ...ts } }, dbLoad: { b: { mode: 'each', ...ts } }, barWeights: { a: 45 }, exAliases: { a: ['Sled'] }, exShownName: { a: 'Sled' }, favEx: ['a'], loadKind: { a: { kind: 'single', ...ts } } };
+  const older = ['dbLoad', 'barWeights', 'exAliases', 'exShownName', 'favEx'];
+  for (const cat of ['workouts', 'plans', 'bodyweight', 'measurements', 'notes', 'session']) {
+    const seen = scopedState(S, { [cat]: 'view' });
+    for (const k of older) assert.ok(k in seen, cat + ' reads ' + k);
+    assert.equal('loadType' in seen, ['workouts', 'plans', 'session'].includes(cat), cat + ' and loadType');
+  }
+  const next = { loadType: { a: { mode: 'total', _ts: 9 } }, dbLoad: {}, barWeights: { a: 50 }, exAliases: { a: [] }, exShownName: { a: '' }, favEx: ['a', 'b'] };
+  for (const [k, v] of Object.entries(next)) {
+    const r = mergeScoped(S, { [k]: v }, { plans: 'apply' });
+    assert.deepEqual([r.next[k], r.touched], [v, ['plans']], k);
+    for (const scopes of [{ plans: 'view' }, { workouts: 'apply', bodyweight: 'apply', measurements: 'apply', session: 'apply' }]) {
+      assert.throws(() => mergeScoped(S, { [k]: v }, scopes), e => e.code === 'scope' && e.need.category === 'plans', k);
+      assert.deepEqual(mergeScoped(S, { [k]: S[k] }, scopes).touched, [], k + ' sent back as read');
+    }
+  }
+  assert.throws(() => mergeScoped(S, { loadKind: {} }, { plans: 'apply' }), e => e.code === 'scope', 'how plates are drawn stays the app\'s');
+});

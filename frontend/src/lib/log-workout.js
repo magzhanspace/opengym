@@ -15,7 +15,7 @@ import { EXIDX, canonicalExId, betterWeight, beatsWeight, isCardio } from './exe
 import { exerciseCandidates, importId, bpFromName } from './import-csv.js'
 import { bestWeightFor, bestWeightForEntry, workoutVolume, EFFORT } from './history.js'
 import { buildCompletedWorkout } from './finish-workout.js'
-import { withMeaning, entryDbLoad } from './dumbbells.js'
+import { withMeaning, entryDbLoad, stampOf } from './dumbbells.js'
 import { isWarmupRow } from './workout-model.js'
 import { insertChronological } from './backfill.js'
 import { zoneOf, wallOf, momentOf } from './wall-clock.js'
@@ -173,7 +173,8 @@ function cardioRows(sets, at, ex, speedUnit, problems) {
  * description at once, so one round trip to the user settles them all.
  *
  * `unit` is what a description without its own unit is read in, and `meanings` what each
- * dumbbell weight means (exercise id → 'as' | 'each' | 'total'). The caller fixes both once per
+ * dumbbell weight means (exercise id → 'as' | 'each' | 'total', or a target's stamp as
+ * dumbbells.js stampOf reads it). The caller fixes both once per
  * request, from the profile as it first read it: another device switching kg ↔ lb, or a
  * dumbbell default from each to total, between two attempts must not change what the same 20 is.
  *
@@ -278,7 +279,7 @@ export function buildLoggedWorkout(S, input, { now = Date.now(), unit: fallbackU
     // swapActiveWorkoutExercise): the exercise's own default, so "20 each" stays 20 each.
     const cfg = mode === 'time' ? { id: hit.id, mode: 'time' } : { id: hit.id }
     const fixed = meanings && Object.hasOwn(meanings, hit.id) ? meanings[hit.id] : null
-    const target = fixed === 'each' || fixed === 'total' ? { ...cfg, dbLoad: fixed } : fixed === 'as' ? cfg : withMeaning(S, cfg, hit.id)
+    const target = fixed && typeof fixed === 'object' ? { ...cfg, ...stampOf(fixed) } : fixed === 'each' || fixed === 'total' ? { ...cfg, dbLoad: fixed } : fixed === 'as' ? cfg : withMeaning(S, cfg, hit.id)
     const note = String(ex.note ?? '').trim().slice(0, 280)
     entries.push({ id: hit.id, sets: rows, target, ...(note ? { note } : {}) })
     resolved.push({ input: ex.exercise, id: hit.id, name: hit.name, mode, ...(target.dbLoad ? { weightMeans: target.dbLoad } : {}), ...(hit.created ? { created: true } : {}) })

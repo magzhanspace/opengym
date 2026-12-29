@@ -202,6 +202,10 @@ export const DEF = {
   // null, _ts } (lib/dumbbells.js). Absent or null = as entered, counted once, which is how every
   // set was read before the choice existed. A routine slot can say its own (cfg.dbLoad).
   dbLoad: {},
+  // The same for every other exercise, keyed by exercise id: { mode: 'total' | 'per_side' |
+  // 'per_hand' | 'bodyweight_plus' | null, _ts } (lib/load-type.js). Absent or null = nobody has
+  // said, and the number is counted as it is typed.
+  loadType: {},
   // The dumbbells you own, per unit: { kg: { weights: [3, 6, 8, …], _ts }, lb: { … } }
   // (lib/dumbbells.js). Single bells, lightest first. Kept per unit and stamped like the plates;
   // absent or empty = no list, and dumbbell lifts step by their increment as before.

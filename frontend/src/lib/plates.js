@@ -13,7 +13,7 @@ import { exerciseOf as exOf } from './exercises.js'
 import { usesBar, barTypeWeight } from './bar.js'
 import { isBw } from './history.js'
 import { weightIncrement } from './progression.js'
-import { ownedWeightsFor, ownedFloor } from './dumbbells.js'
+import { ownedWeightsFor, ownedFloor, dbLoadFor } from './dumbbells.js'
 
 /** The plate sizes the inventory editor lists, heaviest first, per unit. The kg list has the
  *  2, 1.5 and 1 kg change plates of gyms that stock whole and half kilos (#510, Discord "1 kg /
@@ -229,6 +229,8 @@ export function loadKindFor(S, cfgOrId) {
   const cfg = typeof cfgOrId === 'string' ? { id: cfgOrId } : (cfgOrId || {})
   const ex = exOf(cfg.id)
   const own = loadKindOf(S?.loadKind?.[cfg.id])
+  // A weight that is logged per side is one: only "off" says more.
+  if (own !== 'none' && dbLoadFor(S, cfg) === 'per_side') return 'pairs'
   if (own) return own
   if (usesBar(ex)) return 'pairs'
   if (ex?.eq === 'band' || ex?.eq === 'resistance band') return 'none'
@@ -271,6 +273,17 @@ export function rowLoad(kind, weight, base, inv) {
   return { kind, barOnly: false, perSide, plates, missing }
 }
 
+/**
+ * The load line of an exercise's rows: { kind, base, of(weight) }, where `of` is rowLoad for a
+ * weight as this exercise logs it. Logged per side (lib/load-type.js), the number is already what
+ * goes on one side, so nothing is taken off for the bar or the frame.
+ */
+export function plateLoadFor(S, cfg) {
+  const kind = loadKindFor(S, cfg), base = baseWeightFor(S, cfg?.id), inv = inventoryFor(S)
+  const perSide = dbLoadFor(S, cfg) === 'per_side'
+  return { kind, base, perSide, of: w => rowLoad(kind, perSide && num(w) > 0 ? num(w) * 2 + base : w, base, inv) }
+}
+
 /** Two rows load the same when their stacks match, both are (or are not) bar-only, and the same amount is missing. */
 export const sameLoad = (a, b) =>
   !!a && !!b && a.barOnly === b.barOnly && !!a.underBar === !!b.underBar && a.missing === b.missing
@@ -290,7 +303,8 @@ export function dropGrid(S, cfg) {
   if (owned) return w => ownedFloor(owned, w)
   const kind = loadKindFor(S, cfg)
   if (ownsPlates(S) && (kind === 'pairs' || kind === 'single')) {
-    const base = baseWeightFor(S, cfg?.id)
+    const { base, perSide: typedPerSide, of } = plateLoadFor(S, cfg)
+    if (typedPerSide) return w => { const l = of(w); return l ? Math.max(0, l.perSide - l.missing) : w }
     const inv = inventoryFor(S)
     const per = kind === 'pairs' ? 2 : 1
     return w => {
