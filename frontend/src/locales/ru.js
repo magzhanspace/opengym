@@ -5477,4 +5477,10 @@ export default {
   "Assistant: {0}, set {1} is now {2}.": "Ассистент: {0}, подход {1} теперь {2}.",
   "Assistant changed {0}.": "Ассистент изменил: {0}.",
   "Assistant changed the workout while you were away.": "Пока тебя не было, ассистент изменил тренировку.",
+  // fork: the notes on how you feel (components/BodyNotes.jsx)
+  "How you feel": "Самочувствие",
+  "These notes stay with every workout until you put them away. They change nothing in your plan.": "Эти заметки видны на каждой тренировке, пока ты их не уберёшь. План от них не меняется.",
+  "It’s over": "Прошло",
+  "Note put away": "Заметка убрана",
+  "No open notes.": "Открытых заметок нет.",
 }

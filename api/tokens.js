@@ -31,15 +31,18 @@ export const TOKEN_CATEGORIES = [
   { id: 'plans', max: 'apply' },
   { id: 'bodyweight', max: 'apply' },
   { id: 'measurements', max: 'apply' },
-  { id: 'notes', max: 'view' },
+  { id: 'notes', max: 'apply' },
   // The workout in progress (active-session.js): nothing of the document.
   { id: 'session', max: 'apply' },
+  // The gyms and what each has. On or off, and a right of its own: a token made before it existed
+  // holds no word about it, so it stays off until the person turns it on. Everyone reads them.
+  { id: 'setup', max: 'apply', levels: ['off', 'apply'] },
   // Taking an entry out of the profile for good (DELETE_GUARDED), on top of the right to change
   // its category. On or off: there is nothing to see.
   { id: 'delete', max: 'apply', levels: ['off', 'apply'] },
 ];
 export const TOKEN_CATEGORY_IDS = TOKEN_CATEGORIES.map(c => c.id);
-const SEEING_IDS = TOKEN_CATEGORY_IDS.filter(id => id !== 'delete');
+const SEEING_IDS = TOKEN_CATEGORY_IDS.filter(id => id !== 'delete' && id !== 'setup');
 /** The lists whose entries only a token with `delete` may take out. */
 export const DELETE_GUARDED = new Set(['workouts', 'routines', 'customEx', 'bodyweight', 'measurements']);
 export const TOKENS_MAX = 10;
@@ -57,8 +60,12 @@ export const KEY_CATEGORY = {
   scheduleMode: ['plans'], programmes: ['plans'], programme: ['plans'],
   bodyweight: ['bodyweight'], targetW: ['bodyweight'], rateGoal: ['bodyweight'],
   measurements: ['measurements'], customMeasurements: ['measurements'], measurementEnabled: ['measurements'],
-  dayNotes: ['notes'], exNotes: ['notes'], gymNotes: ['notes'], journalFolders: ['notes'],
+  dayNotes: ['notes'], exNotes: ['notes'], gymNotes: ['notes'], journalFolders: ['notes'], bodyNotes: ['notes'],
   recoverySessions: ['workouts'], activities: ['workouts'],
+  // The gyms, what each has, and the active one with its working copy (frontend lib/gym-inventory.js):
+  // changed with `setup`, read by every token as before (SEEN_BY).
+  equipProfiles: ['setup'], activeEquipId: ['setup'], invGym: ['setup'],
+  plates: ['setup'], dumbbells: ['setup'], barDefaults: ['setup'], stackWeights: ['setup'],
   // Body facts the Tools page and the strength levels read (v1.4.5): personal, so not a setting
   // that rides along with a plans-only token.
   heightCm: ['bodyweight', 'measurements'], birthYear: ['bodyweight', 'measurements'], sex: ['bodyweight', 'measurements'],
@@ -68,9 +75,11 @@ export const KEY_CATEGORY = {
 // Your own sounds (`sounds`, v1.4.5) are recordings of yours like the photos.
 const NEVER = new Set(['dayPhotos', 'exMedia', 'dayForm', 'avatar', 'sounds', 'active', 'coach', 'integrations', '_unstamped', '_prior', 'deleted', 'edited', 'undone']);
 const NEVER_RE = /photo|avatar|video|secret|token|password|integration/i;
-// Settings only some tokens read, and none writes: the device's time zone, by which a reader of
-// anything dated knows which day is today. A notes-only token has no day to work out.
-const SEEN_BY = { tz: ['plans', 'session', 'workouts', 'bodyweight', 'measurements'] };
+// Keys read by other tokens than their category says. The device's time zone, by which a reader of
+// anything dated knows which day is today, and none writes: a notes-only token has no day to work
+// out. The gyms read as the settings they were before a token could change them.
+const GYM_KEYS = ['equipProfiles', 'activeEquipId', 'invGym', 'plates', 'dumbbells', 'barDefaults', 'stackWeights'];
+const SEEN_BY = { tz: ['plans', 'session', 'workouts', 'bodyweight', 'measurements'], ...Object.fromEntries(GYM_KEYS.map(k => [k, SEEING_IDS])) };
 // What the server keeps itself and the token reads along with the document, never writes.
 const BOOK = new Set(['_rev', '_wid', '_wids', '_ts']);
 

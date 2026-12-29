@@ -9,14 +9,14 @@
 // Named as Settings names them (frontend/src/lib/scope-labels.js), so the person finds the row.
 export const CATEGORY_LABEL = {
   workouts: 'Workouts', plans: 'Plans & routines', bodyweight: 'Body weight', measurements: 'Body measurements',
-  notes: 'Notes', session: 'Workout in progress', delete: 'Delete entries',
+  notes: 'Notes', session: 'Workout in progress', setup: 'Exercise settings & gyms', delete: 'Delete entries',
 }
 export const LEVEL_LABEL = { view: 'See', apply: 'Change directly' }
 
 const all = (...needs) => needs
 const any = (...needs) => ({ any: needs })
 const W = ['workouts', 'view'], W2 = ['workouts', 'apply'], P = ['plans', 'view'], P2 = ['plans', 'apply']
-const L = ['session', 'view'], L2 = ['session', 'apply'], D = ['delete', 'apply']
+const L = ['session', 'view'], L2 = ['session', 'apply'], D = ['delete', 'apply'], G = ['setup', 'apply']
 
 // A list is everything the tool needs; { any } is met by one of its own.
 export const TOOL_NEEDS = {
@@ -30,16 +30,20 @@ export const TOOL_NEEDS = {
   create_routine: all(P2), update_routine: all(P2), delete_routine: all(P2, D),
   set_day_plan: all(P2), pin_session: all(P2), skip_session: all(P2), move_day_plan: all(P2), update_week_plan: all(P2),
   // The server shows only the changes of the categories the token reads, and undoes only what it may write.
-  list_changes: all(any(W, P, ['bodyweight', 'view'], ['measurements', 'view'], L)),
-  undo_last_change: all(any(W2, P2, ['bodyweight', 'apply'], ['measurements', 'apply'], L2)),
+  list_changes: all(any(W, P, ['bodyweight', 'view'], ['measurements', 'view'], ['notes', 'view'], L)),
+  undo_last_change: all(any(W2, P2, ['bodyweight', 'apply'], ['measurements', 'apply'], ['notes', 'apply'], G, L2)),
   // Each operation in it is held against its own tool's needs as well (batch-tools.js).
-  batch: all(any(W2, P2, ['bodyweight', 'apply'], ['measurements', 'apply'], ['notes', 'apply'])),
+  batch: all(any(W2, P2, ['bodyweight', 'apply'], ['measurements', 'apply'], ['notes', 'apply'], G)),
   get_active_session: all(L),
   update_active_session: all(L2), start_session: all(L2), finish_session: all(L2), discard_session: all(L2),
   log_bodyweight: all(['bodyweight', 'apply']), delete_bodyweight: all(['bodyweight', 'apply'], D),
   get_measurements: all(['measurements', 'view']), log_measurements: all(['measurements', 'apply']), delete_measurements: all(['measurements', 'apply'], D),
   // The user's own exercises belong to plans and to workouts alike (api/tokens.js customEx).
   create_exercise: all(any(P2, W2)), update_exercise: all(any(P2, W2)),
+  // Every token reads the gyms (they are settings, api/tokens.js); changing them is a right of its own.
+  list_gyms: all(any(P, W)), find_substitutes: all(any(P, W)),
+  create_gym: all(G), update_gym: all(G), set_active_gym: all(G),
+  list_wellbeing_notes: all(['notes', 'view']), log_wellbeing_note: all(['notes', 'apply']), update_wellbeing_note: all(['notes', 'apply']),
 }
 
 const RANK = { off: 0, view: 1, apply: 2 }
@@ -68,8 +72,8 @@ export function toolAllowed(name, scopes) {
   return !!TOOL_NEEDS[name] && !missingOf(TOOL_NEEDS[name], scopes).length
 }
 
-// Deleting is on or off there: Settings shows "Allowed", not a level.
-const say = ([cat, lv]) => `${CATEGORY_LABEL[cat] || cat} at "${cat === 'delete' ? 'Allowed' : LEVEL_LABEL[lv] || lv}"`
+// Deleting and the gyms are on or off there: Settings shows "Allowed", not a level.
+const say = ([cat, lv]) => `${CATEGORY_LABEL[cat] || cat} at "${cat === 'delete' || cat === 'setup' ? 'Allowed' : LEVEL_LABEL[lv] || lv}"`
 const WHERE = 'openGym → Settings → Integrations → API tokens, on the token or connection this assistant uses'
 
 /** The error of a call a token does not cover. `needs`: [[category, level]]. */
@@ -123,6 +127,10 @@ const GROUPS = [
   ['log or change body measurements: log_measurements', 'log_measurements'],
   ['delete a check-in of measurements: delete_measurements', 'delete_measurements'],
   ['add or change the user\'s own exercises: create_exercise, update_exercise', 'create_exercise'],
+  ['see the user\'s gyms with their limits and find what to do instead of an exercise there: list_gyms, find_substitutes', 'list_gyms'],
+  ['say where they train and what is there: set_active_gym, create_gym, update_gym', 'set_active_gym'],
+  ['see notes on pain and how the user feels: list_wellbeing_notes', 'list_wellbeing_notes'],
+  ['write such a note down, change or close it: log_wellbeing_note, update_wellbeing_note', 'log_wellbeing_note'],
 ]
 
 export function instructionsFor(scopes = null) {

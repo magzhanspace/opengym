@@ -103,6 +103,9 @@ export const DEF = {
   // (lib/daily-form.js), merged per day like dayNotes. `dailyForm` is its switch: undefined until
   // asked once, then true or false.
   dayForm: {},
+  // How you feel and what hurts: { [id]: { d, text, areas?, level?, resolvedAt?, _ts } } (lib/body-notes.js).
+  // Open notes show on Home and in the workout until they are put away. Never excuses a day.
+  bodyNotes: {},
   // Body measurements (#82, #699): one check-in per day; canonical cm, kg or % according to
   // the field's unit (lib/measurements.js); merged like weigh-ins (lib/sync-merge.js).
   measurements: [], measurementEnabled: null, customMeasurements: [],

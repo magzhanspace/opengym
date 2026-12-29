@@ -67,14 +67,14 @@ const capStamps = m => {
 const OWN_MERGE = new Set([
   '_ts', '_rev', '_wid', '_wids', '_unstamped', '_prior', 'active', 'unit', 'unitSet', 'resetAt', 'resetIds', 'deleted', 'edited', 'undone', 'routineOrder',
   'workouts', 'routines', 'customEx', 'equipProfiles', 'gymCards', 'bodyweight', 'measurements', 'favEx',
-  'exWeights', 'balanceOverrides', 'loadKind', 'plates', 'dbLoad', 'dumbbells', 'stackWeights', 'exUnit', 'dayNotes', 'dayPhotos', 'exMerged', 'exGym', 'sessionTargets', 'exMedia', 'recoverySessions', 'gymNotes', 'journalFolders', 'dayForm', 'activities',
+  'exWeights', 'balanceOverrides', 'loadKind', 'plates', 'dbLoad', 'dumbbells', 'stackWeights', 'exUnit', 'dayNotes', 'dayPhotos', 'exMerged', 'exGym', 'sessionTargets', 'exMedia', 'recoverySessions', 'gymNotes', 'journalFolders', 'dayForm', 'activities', 'bodyNotes',
 ]);
 // `modules` (frontend lib/modules.js) per module, as the app stamps it.
 export const PER_KEY = new Set(['week', 'dayPlan', 'exNotes', 'barWeights', 'exAliases', 'exShownName', 'programmes', 'modules']);
 // The maps whose every entry carries its own edit time (sync-merge.js STAMPED_MAPS): merged per
 // key by the app, so never stamped here as a whole setting. dayNotes is a note per day off,
 // dayPhotos a progress photo filed under a day (#557), one entry per photo.
-export const STAMPED_MAPS = ['balanceOverrides', 'loadKind', 'plates', 'dbLoad', 'dumbbells', 'stackWeights', 'exUnit', 'dayNotes', 'dayPhotos', 'exMerged', 'exGym', 'sessionTargets', 'exMedia', 'recoverySessions', 'gymNotes', 'journalFolders', 'dayForm', 'activities'];
+export const STAMPED_MAPS = ['balanceOverrides', 'loadKind', 'plates', 'dbLoad', 'dumbbells', 'stackWeights', 'exUnit', 'dayNotes', 'dayPhotos', 'exMerged', 'exGym', 'sessionTargets', 'exMedia', 'recoverySessions', 'gymNotes', 'journalFolders', 'dayForm', 'activities', 'bodyNotes'];
 const ENTRY_META = new Set(['id', '_ts', '_f', '_u']);
 const ENTRY_LISTS = ['routines', 'customEx', 'equipProfiles', 'gymCards', 'workouts'];
 
@@ -572,6 +572,19 @@ function keepHeld(next, now) {
   }
 }
 
+// A note on how you feel (frontend lib/body-notes.js), for every writer: an app from before these
+// notes stamps its changes and knows nothing of this map, so its merge keeps its own older copy
+// whole and pushed it over a note written or resolved elsewhere. Per note the later one stays. A
+// note taken back is an entry with only its time, so one that is missing was never removed.
+const KEEP_LATER = ['bodyNotes'];
+function keepLater(cur, next) {
+  for (const f of KEEP_LATER) {
+    if (!isMap(cur[f])) continue;
+    const m = isMap(next[f]) ? next[f] : (next[f] = {});
+    for (const [k, v] of Object.entries(cur[f])) if (!Object.hasOwn(m, k) || (Number(v?._ts) || 0) > (Number(m[k]?._ts) || 0)) m[k] = clone(v);
+  }
+}
+
 /**
  * PUT /api/data's stamping (see the top of this file). With `report`, `report.changed` says whether
  * the document stored differs from what a writer that does not stamp sent, beyond stamps: a field
@@ -620,6 +633,7 @@ export function stampPut(cur, next, { overRead = false, stamped = false, knows =
       const rec = ownRecord(next, NaN, prevOwn, prevOwn.fp);
       if (rec) next._unstamped = rec;
     }
+    keepLater(cur, next);
     if (!stamped && isMap(next.coach) && isMap(cur.coach)) next.coach = mergeCoach(next.coach, cur.coach);
     if (isMap(next.challenges) && isMap(cur.challenges)) next.challenges = mergeChallenges(next.challenges, cur.challenges);
     if (before != null && content(next) !== before) report.changed = true;

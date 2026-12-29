@@ -39,5 +39,11 @@ export function dropBrokenRows(state) {
   clean('bodyweight', list => rows(list, b => isObj(b) && typeof b.d === 'string' && typeof b.w === 'number' && Number.isFinite(b.w)))
   clean('measurements', list => rows(list, m => isObj(m) && typeof m.d === 'string'))
   clean('customEx', list => rows(list, c => isObj(c) && c.id != null))
+  // The notes on how you feel are a map, one object per note (lib/body-notes.js).
+  if ('bodyNotes' in state) {
+    const ok = isObj(state.bodyNotes) ? Object.entries(state.bodyNotes).filter(([, v]) => isObj(v)) : []
+    const bad = isObj(state.bodyNotes) ? Object.keys(state.bodyNotes).length - ok.length : 1
+    if (bad) { out.bodyNotes = Object.fromEntries(ok); dropped += bad }
+  }
   return dropped ? { state: out, dropped } : { state, dropped: 0 }
 }
