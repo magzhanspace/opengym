@@ -14,8 +14,10 @@ import { budget, checkOwner, writeProfile, idemOf, problemsAnswer, needConfirm, 
 import { missingOf, scopeError, scopeAnswer } from './access.js'
 import { sessionOps, OPS_TEXT } from './op-schema.js'
 import { routineChanges, routineView } from './routine-tools.js'
-import { friendlyDuration } from './labels.js'
+import { friendlyDuration, setLabel } from './labels.js'
 import { applySessionBatch, rowsOfSet, rowsOverCount, seenSet, seenSets, workSetCount } from '../../frontend/src/lib/session-ops.js'
+import { readSet } from '../../frontend/src/lib/entry-ops.js'
+import { isSideSet } from '../../frontend/src/lib/workout-model.js'
 import { findEntry, findSet } from '../../frontend/src/lib/session-ids.js'
 import { ownExerciseRest } from '../../frontend/src/lib/supersetFlow.js'
 import { effectiveRoutineIds, doneUnits, setsDoneActive, setUnitsTotal } from '../../frontend/src/lib/history.js'
@@ -198,6 +200,14 @@ const staleNote = l => (l.state === 'stale' ? { phone_offline: true, note: ONSCR
 
 /* ---------- what changed, said by comparing two snapshots ---------- */
 
+// One set in words. A set per side says both sides: its label is about what is done, and shows a side
+// that still waits as a dash when the other one is ticked.
+function toldSet(e, row, v) {
+  const kind = v.type ? ' (warm-up)' : '', ticked = x => (x.done ? ', done' : '')
+  if (!isSideSet(row)) return v.label + kind + (v.rir != null ? ` RIR ${v.rir}` : '') + (v.rpe != null ? ` RPE ${v.rpe}` : '') + ticked(v)
+  const side = sd => { const { done: _done, ...x } = row.sides[sd]; return `${sd} ${setLabel(e.id, x, { ...(e.target || {}), id: e.id })}${ticked(row.sides[sd])}` }
+  return `${side('L')} · ${side('R')}${kind}`
+}
 export function sessionChanges(before, after, S) {
   const a = sessionView(before, S), b = sessionView(after, S), out = []
   const old = new Map(a.exercises.map(e => [e.eid, e]))
@@ -212,8 +222,10 @@ export function sessionChanges(before, after, S) {
     e.sets.forEach((s, i) => {
       const w = sets.get(s.sid)
       sets.delete(s.sid)
-      const told = x => x && x.label + (x.type ? ' (warm-up)' : '') + (x.rir != null ? ` RIR ${x.rir}` : '') + (x.rpe != null ? ` RPE ${x.rpe}` : '') + (x.done ? ', done' : '')
-      if (told(w) !== told(s)) out.push({ what: `${e.name}: set ${i + 1}`, eid: e.eid, sid: s.sid, before: told(w) ?? null, after: told(s) })
+      // Compared by the values themselves: the words leave things out.
+      const at = (session, x) => { const entry = findEntry(session, e.eid), r = x && findSet(entry, x.sid); return r ? { told: toldSet(entry, r, x), values: JSON.stringify(readSet(S, entry, r)) } : null }
+      const x = at(before, w), y = at(after, s)
+      if (x?.values !== y.values || x?.told !== y.told) out.push({ what: `${e.name}: set ${i + 1}`, eid: e.eid, sid: s.sid, before: x?.told ?? null, after: y.told })
     })
     const both = (v, other) => v.sets.filter(s => other.sets.some(x => x.sid === s.sid))
     const from = both(was, e), to = both(e, was)
