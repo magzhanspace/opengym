@@ -27,7 +27,7 @@ export const listWellbeingNotes = {
   description: [
     'Read the notes on how the user feels and what hurts: "how is my shoulder", "what did I complain about last month". Call it before you plan or change training around pain, and before update_wellbeing_note for the note_id. The open ones also come with preview_session, start_session and get_active_session.',
     'Returns `notes`, newest first: note_id, date, the text in the user\'s words, `areas` ("left shoulder"), `level` from 0 (nothing) to 10 (the worst), `open`, and `open_count`.',
-    'Only open ones unless status says otherwise. Notes on days off, on exercises and on sets are not here. It changes nothing.',
+    'Only open ones unless status says otherwise. Example, last month\'s too: {status: "all"}. Notes on days off, on exercises and on sets are not here. It changes nothing.',
   ].join(' '),
   schema: {
     status: z.enum(['open', 'resolved', 'all']).optional().describe('open without it.'),
@@ -54,7 +54,7 @@ const noteTool = (name, description, schema, run) => ({
 })
 
 export const logWellbeingNote = noteTool('log_wellbeing_note', [
-  'Write down how the user feels or what hurts when they tell you and want it kept: "my left shoulder aches on overhead work, about 4 of 10", "slept badly all week". {text: "Aches on overhead work", areas: ["left shoulder"], level: 4}.',
+  'Write down how the user feels or what hurts when they tell you and want it kept: "my left shoulder aches on overhead work, about 4 of 10", "slept badly all week". Example: {text: "Aches on overhead work", areas: ["left shoulder"], level: 4}.',
   'The note stays open: the app shows it on Home and in every workout, and so do preview_session, start_session and get_active_session, until it is resolved.',
   'text is what they said, in their words and language. Give level (0 to 10) only when they named a number, never one of your own. If a note on the same thing is open, change that one with update_wellbeing_note instead.',
   'It does not excuse a missed day and does not belong to an exercise or a set (update_routine, update_workout have notes for those).',
@@ -76,7 +76,7 @@ export const logWellbeingNote = noteTool('log_wellbeing_note', [
 })
 
 export const updateWellbeingNote = noteTool('update_wellbeing_note', [
-  'Change or close a note on how the user feels: "the shoulder is fine again" is {note_id, resolved: true}, "it is down to a 2" is {note_id, level: 2}. resolved: false opens it again.',
+  'Change or close a note on how the user feels. Example, "the shoulder is fine again": {note_id: "bn_1", resolved: true}. "It is down to a 2" is level: 2. resolved: false opens it again.',
   'Close one only when the user says it is over, not because time has passed. A closed note stays in list_wellbeing_notes and no longer shows with the workouts.',
   'Only what you name changes; areas is the whole list, null clears areas or level.',
   'For something new use log_wellbeing_note rather than writing over an old note.',

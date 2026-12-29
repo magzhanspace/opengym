@@ -45,11 +45,14 @@ const DOC = () => ({
     workout('w1', day(-7), [[ROW, [done(55, 5), done(55, 8), done(55, 4)]]], [ROW]),
   ],
 })
-const ALL = { workouts: 'apply', plans: 'apply', bodyweight: 'apply', measurements: 'apply', session: 'apply', delete: 'apply' }
-// A check-in and an exercise of one's own, for the tools of the body and of own exercises.
+const ALL = { workouts: 'apply', plans: 'apply', bodyweight: 'apply', measurements: 'apply', notes: 'apply', session: 'apply', setup: 'apply', delete: 'apply' }
+// A check-in, an exercise of one's own, a note on how it feels and two gyms, for the tools of those.
 const withBody = s => {
   s.measurements = [{ d: day(-20), t: at(day(-20), '08:00'), waist: 85, chest: 102 }]
   s.customEx = [{ id: 'c1', n: 'Garage press', bp: 'chest', eq: 'barbell', custom: true, desc: '', tg: 'chest', sm: [], muscleGroups: ['chest'], primaries: ['chest'], secondaries: [], mv: 2, aliases: [] }]
+  s.bodyNotes = { n1: { d: day(-3), text: 'Aches on overhead work', areas: ['left shoulder'], level: 4, _ts: 1000 } }
+  s.equipProfiles = [{ id: 'big', name: 'Big gym', equipment: ['barbell', 'dumbbell', 'bench'], accV: 3 }, { id: 'home', name: 'Home', equipment: ['dumbbell'], accV: 3, dumbbells: { kg: { weights: [5, 10], _ts: 1000 } }, plates: {}, barDefaults: {}, stackWeights: {} }]
+  Object.assign(s, { activeEquipId: 'big', invGym: 'big', dumbbells: { kg: { weights: [10, 20], _ts: 1000 } } })
 }
 const HISTORY = ['log_workout', 'update_workout', 'replace_exercise', 'delete_workout', 'restore_workout']
 
@@ -256,6 +259,9 @@ describe.skipIf(!HAVE_SERVERS)('the acceptance criteria, app and assistant toget
       log_bodyweight: { weight: 81 }, delete_bodyweight: { date: day(-20), confirm: true },
       log_measurements: { values: { waist: 84 } }, delete_measurements: { date: day(-20), confirm: true },
       create_exercise: { name: 'Belt squat of our gym', body_part: 'upper legs', equipment: 'leverage machine' }, update_exercise: { exercise: 'c1', name: 'Attic press' },
+      set_exercise_settings: { exercise_id: BENCH, favourite: true, aliases: ['Flat bench'] },
+      create_gym: { name: 'Hotel', dumbbells: { weights: [5] } }, update_gym: { gym_id: 'big', patch: { dumbbells: { weights: [10, 20, 30] } } }, set_active_gym: { gym_id: 'home' },
+      log_wellbeing_note: { text: 'Slept badly' }, update_wellbeing_note: { note_id: 'n1', resolved: true },
       batch: { operations: [{ tool: 'log_bodyweight', params: { weight: 81 } }, { tool: 'update_routine', params: { routine_id: 'legs', name: 'X' } }] },
       undo_last_change: { confirm: true }, finish_session: { confirm: true }, discard_session: { confirm: true },
     }
@@ -279,9 +285,12 @@ describe.skipIf(!HAVE_SERVERS)('the acceptance criteria, app and assistant toget
   }, 60000)
 
   // The profile without what only the sync and the journal count: revisions and stamps (`t` is a day's own).
-  // A day's weigh-ins count as they are read, with their times, whichever way the day holds them.
+  // A day's weigh-ins count as they are read, with their times, whichever way the day holds them; an
+  // entry with only its time is one taken back.
+  const kept = m => Object.fromEntries(Object.entries(m).filter(([, x]) => Object.keys(x).some(k => k !== '_ts')))
   const plain = v => JSON.parse(JSON.stringify(v, (k, x) => (/^_/.test(k) || k === 't' || k === 'edited' || k === 'deleted' ? undefined
-    : k === 'bodyweight' && Array.isArray(x) ? x.map(e => ({ d: e.d, w: e.w, readings: readingsOf(e) })) : x)))
+    : k === 'bodyweight' && Array.isArray(x) ? x.map(e => ({ d: e.d, w: e.w, readings: readingsOf(e) }))
+      : ['bodyNotes', 'loadType'].includes(k) && x ? kept(x) : x)))
   it('criterion 8: undo_last_change brings back what was there before the change', async () => {
     await srv.appSave('me', withBody)
     await open()
@@ -299,6 +308,9 @@ describe.skipIf(!HAVE_SERVERS)('the acceptance criteria, app and assistant toget
       log_bodyweight: { date: day(-20), weight: 81 }, delete_bodyweight: { date: day(-20), confirm: true },
       log_measurements: { date: day(-20), values: { waist: 84, chest: null } }, delete_measurements: { date: day(-20), confirm: true },
       create_exercise: { name: 'Belt squat of our gym', body_part: 'upper legs', equipment: 'leverage machine' }, update_exercise: { exercise: 'c1', name: 'Attic press', mode: 'time' },
+      set_exercise_settings: { exercise_id: BENCH, load_type: 'total', favourite: true, aliases: ['Flat bench'] },
+      create_gym: { name: 'Hotel', dumbbells: { weights: [5] } }, update_gym: { gym_id: 'big', patch: { name: 'Bigger', dumbbells: { weights: [10, 20, 30] } } }, set_active_gym: { gym_id: 'home' },
+      log_wellbeing_note: { text: 'Slept badly' }, update_wellbeing_note: { note_id: 'n1', level: 1, resolved: true },
       batch: { operations: [{ tool: 'delete_measurements', params: { date: day(-20), confirm: true } }, { tool: 'update_routine', params: { routine_id: 'push', name: 'Push heavy' } }] },
     }
     const was = stored()

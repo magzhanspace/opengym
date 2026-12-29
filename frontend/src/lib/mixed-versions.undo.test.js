@@ -13,13 +13,16 @@ import { stampPut } from '../../../api/sync-stamps.js'
 import { diffState, undoState, createJournal } from '../../../api/changes.js'
 import * as merge from './sync-merge.js'
 import { readingsOf } from './weigh-ins.js'
+import { syncGymInventory } from './gym-inventory.js'
+import { activateGym, createGym, updateGym } from './gym-write.js'
+import { bodyNotesOf, withBodyNote } from './body-notes.js'
 import { logBodyweight, deleteBodyweight, logMeasurements, deleteMeasurements } from './body-log.js'
 
 const OLD = '933fb38f9b8a1b20cef65d7aa3107ac5d772e3b9'
 const FRONTEND = path.resolve(import.meta.dirname, '../..')
 const REPO = path.dirname(FRONTEND)
 const has = (() => { try { execFileSync('git', ['cat-file', '-e', OLD + '^{commit}'], { cwd: REPO, stdio: 'ignore' }); return true } catch { return false } })()
-let dir, old
+let dir, old, oldGyms
 beforeAll(async () => {
   if (!has) return
   mkdirSync(path.join(REPO, 'dist'), { recursive: true })
@@ -29,6 +32,7 @@ beforeAll(async () => {
   execFileSync('tar', ['-xf', tar, '-C', dir])
   symlinkSync(path.join(FRONTEND, 'node_modules'), path.join(dir, 'frontend/node_modules'), 'dir')
   old = await import(/* @vite-ignore */ path.join(dir, 'frontend/src/lib/sync-merge.js'))
+  oldGyms = await import(/* @vite-ignore */ path.join(dir, 'frontend/src/lib/gym-inventory.js'))
 }, 60000)
 afterAll(() => { if (dir) rmSync(dir, { recursive: true, force: true }) })
 
@@ -39,13 +43,16 @@ const TZ = Intl.DateTimeFormat().resolvedOptions().timeZone
 const wall = (d, hm) => new Date(d + 'T' + hm + ':00').getTime()
 // D1 as the app before several weigh-ins a day saved it, typed at 07:05; D2 with two of them.
 const D1 = '2026-12-15', D2 = '2026-12-16'
-const base = () => ({
+const base = () => syncGymInventory({
   _ts: T0, _rev: 1, unit: 'kg', tz: TZ, restSec: 90, week: { 1: 'r1' }, dayPlan: { '2026-12-30': 'r1' }, queue: null,
   workouts: [{ id: 'w1', d: '2026-12-20', name: 'Push', note: 'mine', start: 1, end: 2, _ts: T0, entries: [{ id: '0025', sets: [set(60, 8)] }] }],
   routines: [{ id: 'r1', name: 'A', ex: [], _ts: T0 }, { id: 'r2', name: 'B', ex: [], _ts: T0 }],
   exWeights: { '0025': { w: 60, d: '2026-12-20' } }, bodyweight: [{ d: D1, w: 80.5, t: wall(D1, '07:05') },
     { d: D2, w: 80.2, t: wall(D2, '21:00'), ins: [{ id: 'a', at: '07:00', w: 80.2, t: wall(D2, '07:00') }, { id: 'b', at: '21:00', w: 81, t: wall(D2, '21:00') }] }, { d: '2026-12-20', w: 80, t: T0 }], measurements: [{ d: '2026-12-20', waist: 90, hips: 100, t: T0 }], customEx: [],
-})
+  equipProfiles: [{ id: 'big', name: 'Big', equipment: ['dumbbell', 'barbell'], accV: 3, _ts: T0 }, { id: 'home', name: 'Home', equipment: ['dumbbell'], accV: 3, _ts: T0, dumbbells: { kg: { weights: [5], _ts: T0 } }, plates: {}, barDefaults: {}, stackWeights: {} }],
+  activeEquipId: 'big', plates: {}, stackWeights: {}, dumbbells: { kg: { weights: [10, 20], _ts: T0 } },
+  bodyNotes: withBodyNote({}, 'n1', { d: '2026-12-20', text: 'Shoulder', level: 4 }, T0),
+}, null, T0)
 // The server's side: a write by an assistant, then its undo, each as commitState stamps them.
 const write = (cur, fn) => { const next = clone(cur); fn(next); stampPut(cur, next, { overRead: true, stamped: false, knows: true }); next._rev = cur._rev + 1; return next }
 const undo = (before, after) => {
@@ -68,6 +75,12 @@ const CASES = {
   'a planned week': s => { s.queue = { ids: ['r1', 'r2'], since: Date.now(), startsOn: '2026-12-28' } },
   'a weigh-in added and one corrected': s => { s.bodyweight[2].w = 81; s.bodyweight.push({ d: '2026-12-28', w: 79 }) },
   'a check-in corrected': s => { s.measurements[0].waist = 85 },
+  'create_gym': s => ok(createGym(s, { name: 'Hotel', equipment: ['bench'], dumbbells: { weights: [2] } })),
+  'update_gym, the active one': s => ok(updateGym(s, 'big', { dumbbells: { weights: [10, 20, 30] }, name: 'Bigger' })),
+  'update_gym, another one': s => ok(updateGym(s, 'home', { dumbbells: { weights: [5, 15] } })),
+  'set_active_gym': s => { activateGym(s, 'home') },
+  'log_wellbeing_note': s => { s.bodyNotes = withBodyNote(s.bodyNotes, 'n2', { d: '2026-12-21', text: 'Knee' }) },
+  'update_wellbeing_note, closed': s => { s.bodyNotes = withBodyNote(s.bodyNotes, 'n1', { resolved: true, level: 1 }) },
   'log_bodyweight, a second one on an old day': s => ok(logBodyweight(s, { date: D1, time: '21:40', weight: 82 }, { tz: TZ })),
   'log_bodyweight, a third one on a day of two': s => ok(logBodyweight(s, { date: D2, time: '12:00', weight: 82 }, { tz: TZ })),
   'log_bodyweight, an old day corrected': s => ok(logBodyweight(s, { date: D1, weight: 82 }, { tz: TZ })),
@@ -82,12 +95,12 @@ const CASES = {
 // What counts of a document: everything but the stamps.
 const META = new Set(['_ts', '_f', '_rev', '_wid', '_wids', 't', 'edited', 'deleted', '_unstamped', '_prior', 'undone'])
 const bare = v => (Array.isArray(v) ? v.map(bare) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).filter(([k, x]) => !META.has(k) && x != null).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, x]) => [k, bare(x)])) : v)
-const KEYS = ['workouts', 'routines', 'week', 'dayPlan', 'queue', 'exWeights', 'bodyweight', 'measurements']
+const KEYS = ['workouts', 'routines', 'week', 'dayPlan', 'queue', 'exWeights', 'bodyweight', 'measurements', 'equipProfiles', 'activeEquipId', 'invGym', 'dumbbells', 'plates']
 // A day's weigh-ins as they are read, each with its time, however the day holds them.
 const weighIns = days => (days || []).map(e => [e.d, e.w, readingsOf(e).map(r => [r.id, r.at, r.w, r.src ?? null])]).sort()
-const facts = s => ({ ...Object.fromEntries(KEYS.map(k => [k, bare(s[k] ?? null)])), bodyweight: weighIns(s.bodyweight) })
+const facts = s => ({ ...Object.fromEntries(KEYS.map(k => [k, bare(s[k] ?? null)])), bodyweight: weighIns(s.bodyweight), bodyNotes: bodyNotesOf(s) })
 
-for (const [name, lib] of [['this app', () => merge], ['the app of 933fb38f9', () => old]]) {
+for (const [name, lib, gyms] of [['this app', () => merge, () => syncGymInventory], ['the app of 933fb38f9', () => old, () => oldGyms.syncGymInventory]]) {
   describe.skipIf(name !== 'this app' && !has)('an undo on the server, and ' + name, () => {
     for (const [what, fn] of Object.entries(CASES)) {
       it(what + ' stays undone when a device that took it saves something else', () => {
@@ -100,6 +113,9 @@ for (const [name, lib] of [['this app', () => merge], ['the app of 933fb38f9', (
           const mine = clone(changed); mine.restSec = 45
           mine._ts = lib().stampChange(changed, mine, wall)
           const merged = lib().mergeStates(mine, clone(undone))
+          gyms()(merged, mine, wall)
+          // What it then sends, as the server keeps it: the notes an older app does not know are held there.
+          stampPut(undone, merged, { overRead: true, stamped: true })
           expect(facts(merged)).toEqual(facts(before))
           expect(merged.restSec).toBe(45)
         }

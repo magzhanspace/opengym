@@ -104,6 +104,12 @@ where to allow it, so the assistant can tell you instead of saying openGym canno
 | `delete_measurements` | *Writes.* The whole check-in of a day. Only with `confirm: true`. |
 | `create_exercise` | *Writes.* An exercise of your own, for one the library does not have. A name that is taken comes back with candidates. |
 | `update_exercise` | *Writes.* Name, muscles, equipment, mode, description and links of an exercise of your own. The library's cannot be changed. |
+| `list_gyms` | Where do I train and what is there: equipment, the heaviest dumbbell, bars, plates and stacks of each gym, and which one is active. |
+| `find_substitutes` | The bench is taken, or I am at home: what instead, and is my usual weight there? |
+| `create_gym`, `update_gym` | *Writes.* "At home I have dumbbells up to 15 kg and a bench". Each list you name replaces the old one, the rest stays. |
+| `set_active_gym` | *Writes.* "I train at home today": the app suggests and rounds weights by that gym. |
+| `list_wellbeing_notes` | What hurts, and how did I say I feel? The open notes also come with `preview_session`, `start_session` and `get_active_session`. |
+| `log_wellbeing_note`, `update_wellbeing_note` | *Writes.* "My left shoulder aches, 4 of 10", later "it is fine again". Your words, no advice; nothing in the plan changes by it. |
 | `batch` | *Writes.* Up to 25 changes by the tools above as one: [Several changes at once](#several-changes-at-once). |
 | `list_changes` | What was changed, when and by whom (the app or an assistant), and what was deleted and can come back. |
 | `undo_last_change` | *Writes.* Takes back the assistant's last change, or the one named. Only with `confirm: true`. |
@@ -134,8 +140,9 @@ revision, one entry in the journal, one undo, one of the hour's saves.
   the batch.
 - A problem in one of them saves nothing, and `problems` says which `operation` it is, counted from 1.
 - A deletion in it still needs its own `confirm: true`, and the token needs the rights of every tool in it.
-- An id one operation makes is not known to the next. An exercise of your own can be named by its name:
-  `create_exercise`, then a routine with it, works in one batch.
+- An id one operation makes is not known to the next. An exercise of your own and a gym can be named by
+  their name: `create_exercise`, then a routine with it, or `create_gym`, then `set_active_gym`, works in
+  one batch.
 - Not in a batch: the tools that only read, the workout in progress, `restore_workout`,
   `undo_last_change` and another batch.
 
@@ -297,7 +304,7 @@ tools see consistent values regardless of when the suite runs. The pure lib func
 their own 92 tests in `frontend/src/lib/*.test.js`.
 
 What every write tool shares is `write-core.test.js`. `history.e2e`, `session.e2e`, `plan.e2e`,
-`body.e2e`, `batch.e2e` and `batch-body.e2e` run the tools through an official MCP client, the HTTP
+`body.e2e`, `gym-tools.e2e`, `wellbeing.e2e`, `batch.e2e`, `batch-body.e2e` and `batch-gyms.e2e` run the tools through an official MCP client, the HTTP
 handler and the real `api/server.js` with scoped tokens; in `session.e2e` a phone applies what it is sent with the app's own code. They need `npm ci`
 in `api/` too.
 
@@ -318,7 +325,7 @@ a laptop and fails under `CI`). The workout it builds is tested in
   what keep a write from being undone by the next phone that merges.
   - **Done:** `log_workout` and corrections of the history, routines, the plan of a day and the
     week, the workout in progress, the journal with undo, body weight and measurements, your own
-    exercises, several changes as one.
+    exercises, gyms and substitutes, notes on how you feel, several changes as one.
 - **Phase 3:** Streamable HTTP transport, opt-in 4th container in `docker-compose.yml`. Same
   tool implementations, second transport — the MCP SDK supports both behind one tool registration.
 

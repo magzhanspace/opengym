@@ -31,8 +31,8 @@ export const listGyms = {
   description: [
     'List the places the user trains at (gyms, home) with what each has: call it before you say what can be done somewhere, before update_gym or set_active_gym, and to get a gym_id.',
     'Returns `active_gym_id` and, per gym: `equipment`, `machines` (only when listed one by one), `own_kit`, `bench`, `dumbbells` {weights, max} (the weight of one dumbbell; null means none there, weights: null means nobody listed them, so any weight is assumed), `bars` with the bar\'s own weight and max_loaded (the bar with every plate), `plates` as pairs per size (null: the usual set, not counted), `stacks` per exercise.',
-    'Example: "home" with dumbbells {weights: [5, 10, 15], max: 15} cannot do a 20 kg dumbbell press.',
-    'Weights are in `unit`, the profile\'s. It changes nothing.',
+    'So a home with dumbbells {weights: [5, 10, 15], max: 15} cannot do a 20 kg dumbbell press.',
+    'Weights are in `unit`, the profile\'s. It changes nothing. Example: {}.',
   ].join(' '),
   schema: {},
   handler: () => { const S = getState(); return S ? gymsView(S) : { error: NO_STATE } },
@@ -74,8 +74,8 @@ const gymOf = (S, ref) => {
 }
 
 export const createGymTool = gymTool('create_gym', [
-  'Add a place the user trains at. One place is one gym, whatever its limits: "home, adjustable dumbbells up to 15 kg and a flat bench" is',
-  '{name: "Home", equipment: ["dumbbell", "bench"], dumbbells: {min: 2.5, max: 15, step: 2.5}}. Ask which weights there are when the user gave only the maximum: with max alone the steps are assumed and the answer warns.',
+  'Add a place the user trains at. One place is one gym, whatever its limits.',
+  'Example, "home, adjustable dumbbells up to 15 kg and a flat bench": {name: "Home", equipment: ["dumbbell", "bench"], dumbbells: {min: 2.5, max: 15, step: 2.5}}. Ask which weights there are when the user gave only the maximum: with max alone the steps are assumed and the answer warns.',
   'Lists you leave out (dumbbells, plates, bars, stacks) start as the active gym has them, and the answer says so.',
   'It does not switch to the new gym: call set_active_gym for that (only the very first gym becomes active at once).',
   'Weights are in the profile\'s unit. Returns the gym as list_gyms does. Look first with dry_run when you had to guess anything.',
@@ -86,7 +86,7 @@ export const createGymTool = gymTool('create_gym', [
 })
 
 export const updateGymTool = gymTool('update_gym', [
-  'Change what a place has or is called: {gym_id, patch: {dumbbells: {weights: [5, 10, 15, 20]}}} after the user bought a pair, {patch: {name: "Garage"}}, {patch: {add_equipment: ["cable"]}}.',
+  'Change what a place has or is called. Example, after the user bought a pair: {gym_id: "g_1", patch: {dumbbells: {weights: [5, 10, 15, 20]}}}. A new name is patch: {name: "Garage"}, one thing more is patch: {add_equipment: ["cable"]}.',
   'Only what patch names changes, but each list in it (equipment, machines, own_kit, plates, dumbbells) replaces the whole old one: read list_gyms first. For one thing more or less use add_equipment and remove_equipment.',
   'A heaviest weight is the end of the list: "up to 20 kg now" is dumbbells: {min, max: 20, step}.',
   'What is changed on the active gym counts for the next weights the app suggests, so confirm lists you put together yourself with dry_run.',
@@ -105,7 +105,7 @@ export const updateGymTool = gymTool('update_gym', [
 })
 
 export const setActiveGymTool = gymTool('set_active_gym', [
-  'Say where the user trains now ("I am at home today"): that gym\'s dumbbells, plates, bars and stacks are then what the app rounds and suggests weights by. Only when they say where they train; it stays until it is changed again.',
+  'Say where the user trains now ("I am at home today"): that gym\'s dumbbells, plates, bars and stacks are then what the app rounds and suggests weights by. Only when they say where they train; it stays until it is changed again. Example: {gym_id: "g_1"}.',
   'Returns the gym and the one before. `hides_what_the_gym_lacks: false` means the app still lists every exercise: that switch is the user\'s own, in Settings, Equipment.',
   'It changes no routine and no logged workout. A workout already going on keeps the sets it has: offer to change them with update_active_session. For exercises that cannot be done there use find_substitutes.',
 ].join(' '), { gym_id: z.string().min(1).max(80).describe('From list_gyms (its name works when only one gym has it).') }, (S, p, now) => {
@@ -125,7 +125,7 @@ export const findSubstitutesTool = {
   name: 'find_substitutes',
   description: [
     'Find what to do instead of an exercise at a given place: "the bench is taken", "I am at home, what instead of the leg press". Call it before you suggest a swap yourself.',
-    'Pass gym_id, or equipment for a place that is no gym of theirs, or neither for the active gym. {exercise_id: "0025", equipment: ["dumbbell", "bench"], dumbbell_max: 15}.',
+    'Pass gym_id, or equipment for a place that is no gym of theirs, or neither for the active gym. Example: {exercise_id: "0025", equipment: ["dumbbell", "bench"], dumbbell_max: 15}.',
     'Returns `substitutes`, closest first, each with `match` (same_movement; same_muscle in the same type of training; related_muscle; other_type: same muscle, check that it suits), `available`, `working_weight` with `weight_from` ("last_time", or "replaced_exercise" when it was never done: only a hint), `max_load` there, `fits` (false: that weight cannot be made there, null: not known), `nearest` weight that can, `done_before`, `last_done`.',
     '`unavailable` names close ones that lack something, with what in `missing`. When fits is false, more reps or slower ones at `nearest` may do; say so instead of the old weight.',
     'Weights are in the profile\'s unit. It changes nothing: swap with update_active_session, update_routine or replace_exercise once the user picked. It knows nothing about injuries.',
