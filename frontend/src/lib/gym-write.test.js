@@ -47,6 +47,41 @@ describe('a home with adjustable dumbbells up to 15 kg is one gym', () => {
   })
 })
 
+describe('the machine stacks a new gym starts with', () => {
+  const PULLDOWN = '0198'
+  const withStacks = () => { const S = big(); updateGym(S, 'big', { stacks: [{ exercise_id: PULLDOWN, weights: [10, 30, 50] }] }, { now: T - 1 }); return S }
+  it('are none where there is no such machine', () => {
+    const S = withStacks()
+    const { gym, warnings } = createGym(S, { name: 'Home', equipment: ['dumbbell', 'bench'], dumbbells: { min: 2.5, max: 15, step: 2.5 } }, { now: T })
+    expect(gym.stacks).toEqual([])
+    expect(warnings).toEqual([])
+    // Written down as empty, so the app does not fill them in from the active gym.
+    expect(S.equipProfiles[1].stackWeights).toEqual({})
+    syncGymInventory(S, clone(S), T + 1)
+    expect(S.equipProfiles[1].stackWeights).toEqual({})
+    expect(S.stackWeights[PULLDOWN].weights).toEqual([10, 30, 50])
+  })
+  it('are the active gym\'s where the machine is there, and the answer says which', () => {
+    const { gym, warnings } = createGym(withStacks(), { name: 'Hotel', equipment: ['cable'] }, { now: T })
+    expect(gym.stacks.map(s => s.exercise_id)).toEqual([PULLDOWN])
+    expect(warnings).toEqual([expect.objectContaining({ code: 'copied', field: 'stacks', exercise_ids: [PULLDOWN] })])
+    const own = createGym(withStacks(), { name: 'Hotel', equipment: ['cable'], stacks: [{ exercise_id: PULLDOWN, weights: [5] }] }, { now: T })
+    expect(own.gym.stacks[0].weights).toEqual([5])
+    expect(own.warnings).toEqual([])
+  })
+  it('of a profile without gyms stay with its first one: no other gym holds them', () => {
+    const S = base({ stackWeights: { [PULLDOWN]: { unit: 'kg', weights: [10, 50], _ts: T - 5 } } })
+    const { warnings } = createGym(S, { name: 'Home', equipment: ['dumbbell'] }, { now: T })
+    expect(S.stackWeights[PULLDOWN].weights).toEqual([10, 50])
+    expect(warnings.map(w => w.field)).toEqual(['stacks'])
+  })
+  it('copied bar weights are said too', () => {
+    const { gym, warnings } = createGym(big(), { name: 'Garage', equipment: ['barbell'], plates: null }, { now: T })
+    expect(gym.bars[0]).toMatchObject({ weight: 15, own: true })
+    expect(warnings.map(w => [w.code, w.field])).toEqual([['copied', 'bars']])
+  })
+})
+
 describe('changing a gym', () => {
   it('changes what is named and nothing else, the working copy with it', () => {
     const S = big(), was = clone(S)

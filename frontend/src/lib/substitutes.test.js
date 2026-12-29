@@ -84,11 +84,47 @@ describe('substitutes at a place', () => {
     expect(fits(40).nearest).toBeUndefined()
     expect(fits(24).fits).toBe(true)
   })
-  it('a weight counted another way is not carried over from the replaced exercise', () => {
-    const st = S({ dbLoad: { [DB_BENCH]: { mode: 'total', _ts: 1 } } })
-    for (const w of st.workouts) for (const e of w.entries) if (e.id === DB_BENCH) e.target.dbLoad = 'total'
-    const other = findSubstitutes(st, DB_BENCH, { place: { gymId: 'home' }, limit: 15 }).substitutes.find(x => x.equipment === 'dumbbell')
-    expect(other).toMatchObject({ working_weight: null, fits: null })
+  describe('the weight of the replaced exercise is told the way the substitute counts it', () => {
+    // `id` done last at `w`, `means` what each exercise's weight means; the answer for `other`.
+    const carried = (id, w, other, means, { side = false, gym = {} } = {}) => {
+      const bells = EXIDX[id].eq === 'dumbbell', key = bells ? 'dbLoad' : 'loadType'
+      const target = { id, ...(means[id] ? { [key]: means[id] } : {}), ...(side ? { side: true } : {}), ...(means[id] === 'per_side' ? { loadBase: 20 } : {}) }
+      const st = S({ [key]: Object.fromEntries(Object.entries(means).map(([k, mode]) => [k, { mode, _ts: 1 }])), workouts: [{ id: 'w1', d: '2026-12-01', entries: [{ ...entry(id, w), target }] }] })
+      st.equipProfiles = [{ id: 'g', name: 'G', equipment: ['dumbbell', 'barbell', 'bench', 'adjustable bench'], accV: 3, dumbbells: { kg: { weights: [5, 10, 15], _ts: 1 } }, plates: {}, barDefaults: {}, stackWeights: {}, ...gym }]
+      const r = findSubstitutes(st, id, { place: { gymId: 'g' }, limit: 5000 }).substitutes.find(x => x.id === other)
+      return [r.working_weight, r.fits, r.nearest ?? null]
+    }
+    const TWO = CATALOGUE.find(e => e.eq === 'dumbbell' && e.tg === 'pectorals' && e.cat === EXIDX[DB_BENCH].cat && e.id !== DB_BENCH && !/one arm|single/i.test(e.n)).id
+    const ONE = CATALOGUE.find(e => e.eq === 'dumbbell' && e.tg === 'pectorals' && e.cat === EXIDX[DB_BENCH].cat && /one arm|single arm/i.test(e.n)).id
+    const BAR = CATALOGUE.find(e => e.eq === 'barbell' && e.tg === 'pectorals' && e.cat === EXIDX[BENCH].cat && e.id !== BENCH).id
+    it('30 for a pair is 15 in each hand', () => {
+      expect(carried(DB_BENCH, 30, TWO, { [DB_BENCH]: 'total' })).toEqual([15, true, null])
+      expect(carried(DB_BENCH, 30, TWO, { [DB_BENCH]: 'total', [TWO]: 'each' })).toEqual([15, true, null])
+      expect(carried(DB_BENCH, 30, ONE, { [DB_BENCH]: 'total' })).toEqual([15, true, null])
+      expect(carried(DB_BENCH, 24, TWO, { [DB_BENCH]: 'total' })).toEqual([12, false, 10])
+      expect(carried(DB_BENCH, 30, TWO, { [DB_BENCH]: 'total', [TWO]: 'total' })).toEqual([30, true, null])
+    })
+    it('15 in each hand is 30 for a pair, and one bell stays one bell', () => {
+      expect(carried(DB_BENCH, 15, TWO, { [DB_BENCH]: 'each', [TWO]: 'total' })).toEqual([30, true, null])
+      expect(carried(DB_BENCH, 15, TWO, { [DB_BENCH]: 'each' })).toEqual([15, true, null])
+      expect(carried(ONE, 15, TWO, { [ONE]: 'total' })).toEqual([15, true, null])
+      expect(carried(DB_BENCH, 15, TWO, { [DB_BENCH]: 'total' }, { side: true })).toEqual([15, true, null])
+    })
+    it('nobody said what the old weight meant: not guessed for one that says', () => {
+      expect(carried(DB_BENCH, 15, TWO, {})).toEqual([15, true, null])
+      expect(carried(DB_BENCH, 30, TWO, { [TWO]: 'total' })).toEqual([null, null, null])
+      expect(carried(DB_BENCH, 30, TWO, { [TWO]: 'each' })).toEqual([null, null, null])
+    })
+    it('a bar told per side and as a whole', () => {
+      const gym = { plates: { kg: { 20: 1, 5: 1, _ts: 1 } } }
+      expect(carried(BENCH, 25, BAR, { [BENCH]: 'per_side', [BAR]: 'total' }, { gym })).toEqual([70, true, null])
+      expect(carried(BENCH, 70, BAR, { [BENCH]: 'total', [BAR]: 'per_side' }, { gym })).toEqual([25, true, null])
+      expect(carried(BENCH, 70, BAR, { [BAR]: 'per_side' }, { gym })).toEqual([null, null, null])
+    })
+  })
+  it('one bell worked a side at a time, logged as the total, is one bell of the rack', () => {
+    const rack = { dumbbells: { kg: { weights: [5, 10, 15], _ts: 1 } } }
+    expect(at(DB_BENCH, 15, rack, { state: { dbLoad: { [DB_BENCH]: { mode: 'total', _ts: 1 } } }, target: { dbLoad: 'total', side: true } })).toEqual([true, null, 15])
   })
   it('never done, on the same kind of kit: the weight of the exercise it stands in for, said to be that', () => {
     const r = findSubstitutes(S(), DB_BENCH, { place: { gymId: 'home' }, limit: 15 })
