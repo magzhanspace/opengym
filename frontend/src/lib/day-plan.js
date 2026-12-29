@@ -19,6 +19,7 @@ import { isoOf, todayISO, localTZ, DAYN } from './format.js'
 import { effectiveRoutineIds } from './history.js'
 import { queueOf, queueNext, pinState, overrideOn, overrideIds, overrideWithout } from './queue.js'
 import { refillIfComplete } from './rotation.js'
+import { activeRoutines, isArchived } from './routine-archive.js'
 
 const ISO = /^\d{4}-\d{2}-\d{2}$/
 const noon = iso => new Date(iso + 'T12:00:00')
@@ -98,9 +99,15 @@ function checkDate(iso, today, field, out) {
 function checkRoutines(S, ids, field, out) {
   const known = (S.routines || []).filter(Boolean)
   ids.forEach((id, i) => {
-    if (known.some(r => r.id === id)) return
+    const r = known.find(x => x.id === id)
+    if (r && !isArchived(r)) return
+    if (r) {
+      out.push({ code: 'archived-routine', field: `${field}[${i}]`, problem: `"${r.name}" is in the archive, so it cannot be planned.`,
+        hint: 'Bring it back from the archive first, or use one of the candidate ids.', candidates: activeRoutines(S).slice(0, 30).map(x => ({ id: x.id, name: x.name })) })
+      return
+    }
     out.push({ code: 'unknown-routine', field: `${field}[${i}]`, problem: `There is no routine with id ${JSON.stringify(id ?? null)}.`,
-      hint: 'Use one of the candidate ids.', candidates: known.slice(0, 30).map(r => ({ id: r.id, name: r.name })) })
+      hint: 'Use one of the candidate ids.', candidates: activeRoutines(S).slice(0, 30).map(x => ({ id: x.id, name: x.name })) })
   })
 }
 

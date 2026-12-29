@@ -1,5 +1,8 @@
-import { uid } from './format.js'
-import { overrideIds, overrideWithout } from './queue.js'
+import { todayISO, uid } from './format.js'
+import { overrideIds, overrideWithout, queueOf } from './queue.js'
+import { REST, isSimpleSequence, saveRotation, sequenceOf, stopPass } from './rotation.js'
+import { programmeRoutineIds, programmeStatus } from './programmes.js'
+import { activeRoutines, isArchived } from './routine-archive.js'
 import { defaultConfig, isBw, modeOf, MAX_PLANNED_WARMUPS, NOTE_MAX } from './history.js'
 import { isAssisted, isBodyweightEq, isCardio } from './exercises.js'
 import { sessionsFor } from './progression.js'
@@ -15,11 +18,142 @@ import { isRungRow } from './warmup-snap.js'
 export function copyRoutine(routine, suffix = 'Copy') {
   const copy = structuredClone(routine)
   copy.id = uid()
+  // A copy of an archived routine is one to use.
+  delete copy.archivedAt
   // "Push (Copy)" copied again becomes "Push (Copy 2)", not "Push (Copy) (Copy)".
   const esc = suffix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   const m = new RegExp('^(.*) \\(' + esc + '(?: (\\d+))?\\)$').exec(routine.name || '')
   copy.name = m ? m[1] + ' (' + suffix + ' ' + ((Number(m[2]) || 1) + 1) + ')' : routine.name + ' (' + suffix + ')'
   return copy
+}
+
+/**
+ * Plan's "Duplicate" and the MCP server's duplicate_routine: a copy of routine `id` right below it,
+ * in place on a store draft, on no weekday. `name` names it, otherwise copyRoutine does with
+ * `suffix`, counting on past a copy that is there already. Returns the copy, or null without such a
+ * routine.
+ */
+export function duplicateRoutine(s, id, { name, suffix } = {}) {
+  const at = (s.routines || []).findIndex(r => r?.id === id)
+  if (at < 0) return null
+  let copy = copyRoutine(s.routines[at], suffix)
+  while (s.routines.some(r => r?.name === copy.name)) copy = { ...copyRoutine(copy, suffix), id: copy.id }
+  if (name) copy.name = name
+  s.routines = [...s.routines.slice(0, at + 1), copy, ...s.routines.slice(at + 1)]
+  return copy
+}
+
+const noRoutine = (s, field, id) => ({ code: 'unknown-routine', field, problem: `There is no routine with id ${JSON.stringify(id ?? null)}.`,
+  hint: 'Use one of the candidate ids.', candidates: activeRoutines(s).slice(0, 30).map(r => ({ id: r.id, name: r.name })) })
+
+/** Why routine `id` cannot go to the archive, as a problem, or null when it can. */
+export function archiveProblem(s, id, today = todayISO()) {
+  const r = (s.routines || []).find(x => x?.id === id)
+  if (!r) return noRoutine(s, 'routine_id', id)
+  const running = programmeStatus(s, today)?.programme
+  if (!running || !programmeRoutineIds(s, running).includes(id)) return null
+  return { code: 'in-programme', field: 'routine_id', problem: `"${r.name}" is part of the running programme "${running.name || 'Programme'}", so it cannot be archived now.`,
+    hint: 'End the programme first (Plan, Programmes in the app), or take the routine out of it.' }
+}
+
+/**
+ * Puts a routine in the archive, in place on a store draft. It keeps everything it has, and so do
+ * its workouts, but nothing plans it any more: it comes off every weekday, off the dates from
+ * `today` on, out of the loop or coach week, and out of the plan a running programme puts back when
+ * it ends. A past date keeps what it said. Answers { problems } or
+ * { routine, changed, weekdays: [0..6], dates: [iso], loop } with what it came off.
+ */
+export function archiveRoutine(s, id, { today = todayISO(), now = Date.now() } = {}) {
+  const problem = archiveProblem(s, id, today)
+  if (problem) return { problems: [problem] }
+  const r = s.routines.find(x => x?.id === id)
+  const out = { routine: r, changed: false, weekdays: [], dates: [], loop: false }
+  if (isArchived(r)) return out
+  r.archivedAt = now
+  out.changed = true
+  out.weekdays = offWeekdays(s.week, id)
+  // The loop first: a save of it sweeps the dates of what it no longer holds.
+  const planned = Object.keys(s.dayPlan || {}).filter(iso => iso >= today && overrideIds(s.dayPlan[iso]).includes(id)).sort()
+  out.loop = leaveLoop(s, id, today, now)
+  for (const iso of planned) {
+    const left = overrideWithout(s.dayPlan[iso], [id])
+    if (left === undefined) delete s.dayPlan[iso]; else s.dayPlan[iso] = left
+  }
+  out.dates = planned
+  const saved = s.programme?.saved
+  if (saved) {
+    const kept = structuredClone(saved)
+    offWeekdays(kept.week, id)
+    if (Array.isArray(kept.rotation?.sequence)) kept.rotation.sequence = without(kept.rotation.sequence, id)
+    if (JSON.stringify(kept) !== JSON.stringify(saved)) s.programme = { ...s.programme, saved: kept }
+  }
+  return out
+}
+
+/** Back into the list, where it was. On no day: that is planned again by hand. Answers { problems } or { routine, changed }. */
+export function unarchiveRoutine(s, id) {
+  const r = (s.routines || []).find(x => x?.id === id)
+  if (!r) return { problems: [noRoutine(s, 'routine_id', id)] }
+  const changed = r.archivedAt !== undefined
+  delete r.archivedAt
+  return { routine: r, changed }
+}
+
+function offWeekdays(week, id) {
+  const days = Object.keys(week || {}).filter(d => [].concat(week[d]).includes(id))
+  for (const d of days) {
+    const left = [].concat(week[d]).filter(x => x !== id)
+    if (left.length) week[d] = left; else delete week[d]
+  }
+  return days.map(Number)
+}
+
+// A loop with nothing left to train is an empty one, its rest days too.
+const without = (seq, id) => { const left = seq.filter(x => x !== id); return left.some(x => x !== REST) ? left : [] }
+
+// Out of the loop as Plan's editor takes it out (saveRotation: the round goes on), out of a saved
+// loop that is not running, and out of a coach's week.
+function leaveLoop(s, id, today, now) {
+  const q = queueOf(s)
+  const seq = Array.isArray(s.rotation?.sequence) ? s.rotation.sequence : []
+  const inPass = !!q?.ids.includes(id)
+  if (!seq.includes(id) && !inPass) return false
+  if (q && s.rotation && q.rotationId === s.rotation.id) {
+    const full = sequenceOf(s)
+    const left = without(full.length && !isSimpleSequence(full) ? full : q.ids, id)
+    if (left.length) { saveRotation(s, left, q.label || s.rotation.label || '', today, now); return true }
+    stopPass(s, today)
+    s.rotation = { ...s.rotation, sequence: [] }
+    s.scheduleMode = 'rotation'
+    return true
+  }
+  if (seq.includes(id)) {
+    const at = s.rotation.at
+    s.rotation = { ...s.rotation, sequence: without(seq, id), ...(Number.isInteger(at) ? { at: Math.max(0, at - seq.slice(0, at).filter(x => x === id).length) } : {}) }
+  }
+  if (inPass) {
+    const ids = s.queue.ids.filter(x => x !== id)
+    s.queue = ids.length ? { ...s.queue, ids } : null
+  }
+  return true
+}
+
+/**
+ * The order of the list, in place on a store draft: the routines named first, as named, the others
+ * after them in the order they had. The order syncs as a choice of its own (sync-merge.js ORDER_KEY).
+ * Answers { problems } or { before, after } as lists of ids.
+ */
+export function reorderRoutines(s, ids) {
+  const named = [...new Set(Array.isArray(ids) ? ids : [])]
+  const all = (s.routines || []).filter(Boolean)
+  if (!named.length) return { problems: [{ code: 'no-routines', field: 'routine_ids', problem: 'No routine is named.', hint: 'Name the ones to put first, in order.' }] }
+  const problems = named.map((id, i) => (all.some(r => r.id === id) ? null : noRoutine(s, `routine_ids[${i}]`, id))).filter(Boolean)
+  if (problems.length) return { problems }
+  const before = all.map(r => r.id)
+  const next = [...named.map(id => all.find(r => r.id === id)), ...all.filter(r => !named.includes(r.id))]
+  const after = next.map(r => r.id)
+  if (!same(before, after)) s.routines = next
+  return { before, after }
 }
 
 /**
