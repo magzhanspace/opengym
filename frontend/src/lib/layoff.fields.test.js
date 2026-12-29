@@ -11,7 +11,7 @@ afterAll(() => { vi.useRealTimers() })
 
 const BENCH = '0025', PRESS = '0739', BELL_PRESS = '0289', CURL = '0294'
 /** The session 28 days after one done as the routine asked. */
-function after28(exercise, { type = null, base = null } = {}) {
+function after28(exercise, { type = null, base = null, then = () => {} } = {}) {
   const S = { unit: 'kg', exWeights: {}, week: {}, dayPlan: {}, bodyweight: [], customEx: [], routines: [], workouts: [] }
   if (base) S.barWeights = { [exercise.exercise]: base }
   if (type) expect(setLoadType(S, exercise.exercise, type, 1)).toBe(true)
@@ -21,6 +21,7 @@ function after28(exercise, { type = null, base = null } = {}) {
   const [first] = buildSessionEntries({ ...S, active: { d: '2026-10-01' } }, r)
   const done = s => ({ ...s, done: true, ...(s.sides ? { sides: { L: { ...s.sides.L, done: true }, R: { ...s.sides.R, done: true } } } : {}) })
   S.workouts.push({ id: 'w', d: '2026-10-01', start: new Date(2026, 9, 1, 18).getTime(), routineIds: [r.id], entries: [{ id: first.id, rid: r.id, target: first.target, planned: first.planned, sets: first.sets.map(done) }] })
+  then(S)
   return buildSessionEntries(S, r)[0]
 }
 const work = e => e.sets.filter(s => !s.warmup)
@@ -32,6 +33,12 @@ describe('28 days without the exercise', () => {
     expect(e.target).toMatchObject({ weight: 22.5, loadType: 'per_side', loadBase: 20 })
     expect(after28({ exercise: BENCH, sets: 3, reps: 8, weight: 10 }, { type: 'per_side' }).plan).toMatchObject({ kind: 'comeback', weight: 7.5 })
     expect(after28({ exercise: PRESS, sets: 3, reps: 8, weight: 60 }, { type: 'per_side', base: 45 }).target).toMatchObject({ weight: 50, loadType: 'per_side', loadBase: 45 })
+  })
+  it('counted another way since, or on another bar: the cut is of the same load, told as it is today', () => {
+    const slot = { exercise: BENCH, sets: 3, reps: 8, weight: 40 }
+    // 40 on each side of a 20 bar is 100, or 45 on each side of a 10 one.
+    expect(after28(slot, { type: 'per_side', then: S => setLoadType(S, BENCH, 'total', 2) }).plan).toMatchObject({ kind: 'comeback', weight: 85, layoff: { was: 100 } })
+    expect(after28(slot, { type: 'per_side', then: S => { S.barWeights = { [BENCH]: 10 } } }).plan).toMatchObject({ kind: 'comeback', layoff: { was: 45 } })
   })
   it('the whole weight: never under the bar', () => {
     expect(after28({ exercise: BENCH, sets: 3, reps: 8, weight: 22.5 }, { type: 'total' }).target).toMatchObject({ weight: 20, loadType: 'total' })

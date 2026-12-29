@@ -7,7 +7,7 @@ import { relatedSubstitutes, substituteTiers, suggestedSubstitutes } from './exe
 import { sameMuscleFirst } from './similar-exercises.js'
 import { ACC_V, ALL_EQUIPMENT, accessoriesOf, activeProfile, cleanKit, exAvailable, kitOf, profileEquipment } from './equipment.js'
 import { KIND_BY_ID, NO_MACHINE, machineKindOf, profileMachines } from './machine-kinds.js'
-import { bellsIn, dbLoadFor, entryAs, isBellEx, loadBaseOf, ownsNoDumbbells, sidesIn, withDumbbells } from './dumbbells.js'
+import { bellsIn, dbLoadFor, entryAs, isBellEx, loadBaseOf, ownsNoDumbbells, readingOf, withDumbbells } from './dumbbells.js'
 import { INV_KEYS, gymView } from './gym-inventory.js'
 import { listedLoadFor, maxLoadFor } from './max-load.js'
 import { favIds } from './favourites.js'
@@ -54,12 +54,12 @@ export function missingFor(P, ex) {
 
 const doneSets = e => (Array.isArray(e?.sets) ? e.sets : []).filter(s => s && (s.done || s.sides?.L?.done || s.sides?.R?.done) && phaseForSet(s) !== 'warmup')
 const topOf = (S, e) => {
-  const ws = doneSets(entryAs(e, dbLoadFor(S, { id: e.id }), loadBaseOf(S, e.id))).flatMap(s => [s.w, s.sides?.L?.w, s.sides?.R?.w]).map(Number).filter(w => w > 0)
+  const ws = doneSets(entryAs(e, readingOf(S, e.id))).flatMap(s => [s.w, s.sides?.L?.w, s.sides?.R?.w]).map(Number).filter(w => w > 0)
   return ws.length ? (isAssisted(e.id) ? Math.min(...ws) : Math.max(...ws)) : null
 }
 
 /** Per exercise done before: { date, times, weight, side? }, the weight the heaviest work set of the last
- *  time, `side` when it was worked one side at a time. */
+ *  time as it is counted now and, per side, on the bar `S` has; `side` when it was worked one side at a time. */
 export function doneBefore(S) {
   const out = new Map()
   for (const w of Array.isArray(S?.workouts) ? S.workouts : []) for (const e of Array.isArray(w?.entries) ? w.entries : []) {
@@ -100,25 +100,31 @@ const about = (P, ex, done, from) => {
   }
 }
 
+// A weight on `target` in another reading, by the one rule every record is compared by (dumbbells.js entryAs).
+const TYPE = { total: 'total', per_side: 'per_side', each: 'per_hand' }
+const readAs = (target, w, reading) => entryAs({ id: target.id, target, sets: [{ w }] }, reading).sets[0].w
+
 // The weight `w` of `ex` as `c`, on the same kind of kit, counts it: 30 for a pair of dumbbells is 15 in
 // each hand. A bell nobody said the meaning of is one bell, as the rack is read (dumbbells.js
 // ownedWeightsFor), and a bar the whole of it. The other way round nothing is known: a weight logged as
 // entered may have been either, so it is no answer for an exercise that says what it means.
-function carriedTo(S, P, ex, w, side, c) {
+function carriedTo(P, ex, w, side, c) {
   if (w == null || !c.eq || c.eq !== ex.eq) return null
-  const from = dbLoadFor(S, ex.id), to = dbLoadFor(S, c.id)
+  const from = dbLoadFor(P, ex.id), to = dbLoadFor(P, c.id)
   if (from === 'as') return to === 'as' ? w : null
   const held = bellsIn({ id: ex.id, side }), holds = bellsIn({ id: c.id })
   if (isBellEx(ex.id)) {
     const bell = from === 'total' ? w / held : w
     return tidy(to === 'total' ? bell * holds : bell)
   }
-  if (from === to) return w
-  const was = from === 'per_side' ? loadBaseOf(S, ex.id) : 0, is = to === 'per_side' ? loadBaseOf(P, c.id) : 0
+  // Per side it also depends on the bar or machine: what a lighter one lacks goes on as plates. One
+  // nobody has weighed leaves the plates as they are.
+  const was = from === 'per_side' ? loadBaseOf(P, ex.id) : 0, is = to === 'per_side' ? loadBaseOf(P, c.id) : 0
+  if (from === to && (was === is || was == null || is == null)) return w
   if (was == null || is == null) return null
-  const whole = from === 'per_side' ? w * sidesIn({ id: ex.id, side }) + was : from === 'each' ? w * held : w
-  const out = to === 'per_side' ? (whole - is) / sidesIn({ id: c.id }) : to === 'each' ? whole / holds : whole
-  return out > 0 ? tidy(out) : null
+  const whole = readAs({ id: ex.id, side, loadType: TYPE[from], loadBase: was }, w, { as: 'total', base: null })
+  const out = readAs({ id: c.id, loadType: 'total' }, whole, { as: to, base: is })
+  return out > 0 ? out : null
 }
 
 /**
@@ -130,7 +136,7 @@ function carriedTo(S, P, ex, w, side, c) {
 export function findSubstitutes(S, exId, { place = {}, limit = 5 } = {}) {
   const ex = exerciseOf(exId)
   if (!ex) return null
-  const P = placeOf(S, place), done = doneBefore(S), favs = new Set(favIds(S))
+  const P = placeOf(S, place), done = doneBefore(P), favs = new Set(favIds(S))
   const self = about(P, ex, done, null)
   const list = allExercises(S)
   let tiers = substituteTiers(list, ex)
@@ -149,7 +155,7 @@ export function findSubstitutes(S, exId, { place = {}, limit = 5 } = {}) {
     found += here.length
     if (out.length >= limit) continue
     const rank = v => (v.done_before ? 0 : 4) + (v.fits === false ? 2 : 0) + (favs.has(v.id) ? 0 : 1)
-    out.push(...here.map(c => ({ match, ...about(P, c, done, carriedTo(S, P, ex, self.working_weight, !!done.get(ex.id)?.side, c)) }))
+    out.push(...here.map(c => ({ match, ...about(P, c, done, carriedTo(P, ex, self.working_weight, !!done.get(ex.id)?.side, c)) }))
       .sort((a, b) => rank(a) - rank(b)).slice(0, limit - out.length))
   }
   return { exercise: self, substitutes: out, unavailable: not, found }

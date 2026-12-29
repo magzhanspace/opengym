@@ -72,6 +72,13 @@ describe('substitutes at a place', () => {
     expect(at(BENCH, 25, plates, side)).toEqual([true, null, 25])
     expect(at(BENCH, 22, plates, side)).toEqual([false, 20, 25])
     expect(at(BENCH, 40, plates, side)).toEqual([false, 25, 25])
+    // Done on a 20 bar, asked for where the bar is 15: the same 70 is 27.5 on each side there.
+    expect(at(BENCH, 25, { ...plates, barDefaults: { kg: { barbell: 15 } } }, side)).toEqual([false, 25, 25])
+    const light = { plates: { kg: { 20: 1, 5: 1, 2.5: 1, _ts: 1 } }, barDefaults: { kg: { barbell: 15 } } }
+    expect(at(BENCH, 25, light, side)).toEqual([true, null, 27.5])
+    expect(at(BENCH, 27.5, light, side)).toEqual([false, 27.5, 27.5])
+    // Said to be the whole load since: 25 on each side of a 20 bar is 70.
+    expect(at(BENCH, 25, plates, { ...side, state: { loadType: { [BENCH]: { mode: 'total', _ts: 1 } } } })).toEqual([true, null, 70])
   })
   it('assistance is help, not a load: never said to fit, whatever is listed', () => {
     const id = CATALOGUE.find(e => isAssisted(e.id)).id
@@ -86,10 +93,10 @@ describe('substitutes at a place', () => {
   })
   describe('the weight of the replaced exercise is told the way the substitute counts it', () => {
     // `id` done last at `w`, `means` what each exercise's weight means; the answer for `other`.
-    const carried = (id, w, other, means, { side = false, gym = {} } = {}) => {
+    const carried = (id, w, other, means, { side = false, gym = {}, bars = {} } = {}) => {
       const bells = EXIDX[id].eq === 'dumbbell', key = bells ? 'dbLoad' : 'loadType'
       const target = { id, ...(means[id] ? { [key]: means[id] } : {}), ...(side ? { side: true } : {}), ...(means[id] === 'per_side' ? { loadBase: 20 } : {}) }
-      const st = S({ [key]: Object.fromEntries(Object.entries(means).map(([k, mode]) => [k, { mode, _ts: 1 }])), workouts: [{ id: 'w1', d: '2026-12-01', entries: [{ ...entry(id, w), target }] }] })
+      const st = S({ barWeights: bars, [key]: Object.fromEntries(Object.entries(means).map(([k, mode]) => [k, { mode, _ts: 1 }])), workouts: [{ id: 'w1', d: '2026-12-01', entries: [{ ...entry(id, w), target }] }] })
       st.equipProfiles = [{ id: 'g', name: 'G', equipment: ['dumbbell', 'barbell', 'bench', 'adjustable bench'], accV: 3, dumbbells: { kg: { weights: [5, 10, 15], _ts: 1 } }, plates: {}, barDefaults: {}, stackWeights: {}, ...gym }]
       const r = findSubstitutes(st, id, { place: { gymId: 'g' }, limit: 5000 }).substitutes.find(x => x.id === other)
       return [r.working_weight, r.fits, r.nearest ?? null]
@@ -120,6 +127,12 @@ describe('substitutes at a place', () => {
       expect(carried(BENCH, 25, BAR, { [BENCH]: 'per_side', [BAR]: 'total' }, { gym })).toEqual([70, true, null])
       expect(carried(BENCH, 70, BAR, { [BENCH]: 'total', [BAR]: 'per_side' }, { gym })).toEqual([25, true, null])
       expect(carried(BENCH, 70, BAR, { [BAR]: 'per_side' }, { gym })).toEqual([null, null, null])
+    })
+    it('two bars told per side: the plates that make the same load on the other one', () => {
+      const both = { [BENCH]: 'per_side', [BAR]: 'per_side' }, gym = { plates: { kg: { 20: 1, 5: 1, _ts: 1 } } }
+      expect(carried(BENCH, 25, BAR, both, { gym })).toEqual([25, true, null])
+      expect(carried(BENCH, 25, BAR, both, { gym, bars: { [BAR]: 30 } })).toEqual([20, true, null])
+      expect(carried(BENCH, 25, BAR, both, { gym, bars: { [BAR]: 80 } })).toEqual([null, null, null])
     })
   })
   it('one bell worked a side at a time, logged as the total, is one bell of the rack', () => {
