@@ -247,6 +247,7 @@ describe.skipIf(!HAVE_SERVERS)('the acceptance criteria, app and assistant toget
       delete_routine: { routine_id: 'legs', confirm: true, expected_revision: seen.revision },
       set_day_plan: { date: TOMORROW, rest: true }, pin_session: { routine_id: 'pull', date: TOMORROW }, skip_session: { routine_id: 'pull' },
       move_day_plan: { from: TOMORROW, to: day(2) }, update_week_plan: { days: { monday: ['push'] } },
+      duplicate_routine: { routine_id: 'push' }, archive_routine: { routine_id: 'pull', archived: true }, reorder_routines: { routine_ids: ['pull'] },
       undo_last_change: { confirm: true }, finish_session: { confirm: true }, discard_session: { confirm: true },
     }
     const names = (await ai.client.listTools()).tools.filter(x => x.inputSchema.properties?.dry_run).map(x => x.name)

@@ -73,6 +73,18 @@ describe.skipIf(!HAVE_API)('copy, archive and order of routines', () => {
     await ai('archive_routine', { routine_id: 'r2', archived: false })
   })
 
+  test('undo_last_change puts each of them back, days and order included', async () => {
+    const plan = () => { const { routines, week, dayPlan } = doc(); return { routines: routines.map(({ _ts, _f, ...r }) => r), week, dayPlan } }
+    await ai('set_day_plan', { date: '2099-01-05', routine_ids: ['r2'] })
+    const was = plan()
+    for (const [tool, args] of [['duplicate_routine', { routine_id: 'r1' }], ['archive_routine', { routine_id: 'r2', archived: true }], ['archive_routine', { routine_id: 'r1', archived: true }], ['reorder_routines', { routine_ids: ['r3', 'r2'] }]]) {
+      const r = await ai(tool, args)
+      expect(plan(), tool).not.toEqual(was)
+      expect(await ai('undo_last_change', { confirm: true }), tool).toMatchObject({ saved: true, undone: r.change_id })
+      expect(plan(), tool).toEqual(was)
+    }
+  })
+
   test('a routine of the running programme stays', async () => {
     await srv.appSave(UID, s => {
       s.programmes = { P: { id: 'P', name: 'Block', at: 1, days: { 1: ['r1'] }, weeks: [{}, {}] } }
