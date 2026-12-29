@@ -157,7 +157,7 @@ export const deleteWorkout = {
    gets later is never dropped in silence. */
 const SAYS = {
   sides: 'reps per side', drops: 'drop sets and rest-pause', type: 'drop sets and rest-pause', clusters: 'drop sets and rest-pause', cluster: 'drop sets and rest-pause',
-  tempo: 'tempo', restSec: 'rest per set', note: 'notes on a set', tag: 'tags on a set', media: 'photos and videos', bands: 'bands', level: 'machine level',
+  m: 'metres', tempo: 'tempo', restSec: 'rest per set', note: 'notes on a set', tag: 'tags on a set', media: 'photos and videos', bands: 'bands', level: 'machine level',
   sg: 'supersets', noProg: 'not counted for progression', excludeFromProgression: 'not counted for progression', notePin: 'a pinned note', hr: 'heart rate', circuits: 'circuits',
 }
 // What log_workout takes, what it works out itself, and what only the running session or the sync needed.

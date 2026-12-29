@@ -76,6 +76,7 @@ const fields = {
   reps_min: z.number().int().min(1).max(L.readReps).nullable().optional().describe('Bottom of a rep range whose top is `reps`: reps_min 8, reps 12 is "8 to 12". Same counting as reps. The rules double, steady and triple climb inside it. ' + off),
   reps_min_per_side: z.number().min(0.5).max(L.readReps / 2).nullable().optional().describe('Bottom of the range for one side, beside reps_per_side: reps_min_per_side 8, reps_per_side 12 is "8 to 12 per side".'),
   seconds: z.number().int().min(1).max(L.maxSec).optional().describe('Seconds per set, for a hold (plank). Not with reps. With side: true, seconds of each side.'),
+  metres: z.number().min(1).max(L.maxMetres).optional().describe('Metres per set, for a carry or a sled. Not with reps or seconds, and not split into sides.'),
   weight: z.number().min(0).nullable().optional().describe('Planned load in `unit`; omit or 0 to start from what the user lifted last time.'),
   rest_sec: z.number().int().min(0).max(L.maxRestSec).nullable().optional().describe('Rest after each set, seconds. 0 or null: the global rest timer.'),
   side: z.boolean().nullable().optional().describe('true: done on the left and on the right (lunges, a one-arm row, a side stretch). Reps are then per side, and a hold runs twice, left then right, inside one set or one circuit round. false: both sides at once.'),

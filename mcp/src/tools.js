@@ -111,6 +111,7 @@ export function entryView(e, S, speedUnit = speedUnitOf(S)) {
       sec: Number(s.sec) || 0,
       min: Number(s.min) || 0,
       speed: Number(s.speed) || 0,
+      ...(s.m != null ? { metres: Number(s.m) || 0 } : {}),
       ...(s.incline ? { incline: s.incline } : {}),
       ...(s.rir != null ? { rir: s.rir } : {}),
       ...(s.rpe != null ? { rpe: s.rpe } : {}),
@@ -192,7 +193,7 @@ export const getRoutine = {
   name: 'get_routine',
   description: [
     'One routine with everything set on each exercise, as the routine editor shows it. Call it before changing a routine, and to answer what is planned. Use routine_id from list_routines.',
-    'Each exercise has position, id, name, mode (reps, time or cardio), sets, reps (the stored number: on an exercise with `side: true` both sides together, with `reps_per_side` beside it, and the same for reps_min and `reps_min_per_side`), weight, rest_sec (absent: the global rest timer) and note. When set: reps_min, seconds, minutes, speed with speed_unit, incline, level, warmup_sets, set_targets (a target per set), side, group (superset or circuit), tempo, target_rir or target_rpe, increment.',
+    'Each exercise has position, id, name, mode (reps, time, distance or cardio), sets, reps (the stored number: on an exercise with `side: true` both sides together, with `reps_per_side` beside it, and the same for reps_min and `reps_min_per_side`), weight, rest_sec (absent: the global rest timer) and note. When set: reps_min, seconds, metres (a carry or a sled), minutes, speed with speed_unit, incline, level, warmup_sets, set_targets (a target per set), side, group (superset or circuit), tempo, target_rir or target_rpe, increment.',
     '`policy` is the progression rule in force, `policy_override` the exercise\'s own one, null when it follows the routine.',
     '`load_type` is what the weight counts: total, per_side (plates on one side, with `base_weight` for the empty bar or machine), per_hand, bodyweight_plus, assisted, or unknown: then ask before adding weights up.',
     'The names are those of update_routine: to change one exercise pass its position and the new values in edit_exercises; passing the list back in `exercises` as it is changes nothing.',
@@ -494,7 +495,7 @@ const twinsAnswer = (hits, S) => ({
 /** get_workout — full entry/set breakdown for one date. */
 export const getWorkout = {
   name: 'get_workout',
-  description: 'Get the full breakdown of one workout: every exercise with its `eid`, its mode (reps/time/cardio) and target, every set with its `sid` and a label (e.g. "5 @ 60 kg", "1:30 · 20 kg") and, on a hold done side after side, its `side`, `load_type`: what its weights counted when logged (total, per_side with `base_weight` for the empty bar or machine, per_hand, bodyweight_plus, assisted, unknown), the `revision` a correction can be held to, and form_videos: how many sets the user filmed (a count only; the videos are never shared). Identify it by workout_id (from list_workouts) or by date. Use list_workouts first if you don\'t know either. To correct what it shows, pass the eid and sid to update_workout.',
+  description: 'Get the full breakdown of one workout: every exercise with its `eid`, its mode (reps/time/distance/cardio) and target, every set with its `sid` and a label (e.g. "5 @ 60 kg", "1:30 · 20 kg") and, on a hold done side after side, its `side`, `load_type`: what its weights counted when logged (total, per_side with `base_weight` for the empty bar or machine, per_hand, bodyweight_plus, assisted, unknown), the `revision` a correction can be held to, and form_videos: how many sets the user filmed (a count only; the videos are never shared). Identify it by workout_id (from list_workouts) or by date. Use list_workouts first if you don\'t know either. To correct what it shows, pass the eid and sid to update_workout.',
   schema: {
     date: isoDate().optional().describe('The workout date as YYYY-MM-DD. If two sessions share that date, the answer lists them instead and asks for a workout_id.'),
     workout_id: z.string().min(1).optional().describe('The id from list_workouts. Preferred: it names one session even on a day with two.')
@@ -767,6 +768,14 @@ export const previewSession = {
       const openR = work.length ? (work[0].r || 0) : 0
       const openSec = work.length ? (work[0].sec || 0) : 0
       const openMin = work.length ? (work[0].min || 0) : 0
+      const openM = work.length ? (work[0].m || 0) : 0, planM = mode === 'distance' ? slotFields(S, cfg).metres : 0
+      const changed = [
+        ...((mode === 'reps' || mode === 'distance') && cfg.weight != null && openW !== cfg.weight ? ['weight'] : []),
+        ...(mode === 'reps' && (cfg.reps || 0) > 0 && openR !== cfg.reps ? ['reps'] : []),
+        ...(mode === 'time' && (cfg.sec || 0) > 0 && openSec !== cfg.sec ? ['sec'] : []),
+        ...(mode === 'cardio' && (cfg.min || 0) > 0 && openMin !== cfg.min ? ['min'] : []),
+        ...(planM > 0 && openM !== planM ? ['metres'] : []),
+      ]
       const wSrc = sourceOf(past, cfg, plan, 'weight', from)
       const rSrc = sourceOf(past, cfg, plan, 'reps', from)
       return {
@@ -783,6 +792,7 @@ export const previewSession = {
           reps: mode === 'reps' ? (cfg.reps || 0) : undefined,
           sec: mode === 'time' ? (cfg.sec || 0) : undefined,
           min: mode === 'cardio' ? (cfg.min || 0) : undefined,
+          metres: planM || undefined,
           weight: cfg.weight != null ? cfg.weight : undefined,
           summary: exLine(cfg, unit)
         },
@@ -812,7 +822,8 @@ export const previewSession = {
           r: Number(s.r) || 0,
           sec: Number(s.sec) || 0,
           min: Number(s.min) || 0,
-          speed: Number(s.speed) || 0
+          speed: Number(s.speed) || 0,
+          ...(s.m != null ? { metres: Number(s.m) || 0 } : {}),
         })),
         weight_source: wSrc,
         weight_source_text: SOURCE_TEXT[wSrc],
@@ -821,17 +832,8 @@ export const previewSession = {
         // The headline: did editing the routine change anything the user will see? Tracked per
         // dimension — a bodyweight exercise whose weight is 0 either way still counts when the
         // rep target moved, and saying which one moved saves the caller diffing it themselves.
-        changed: [
-          ...(mode === 'reps' && cfg.weight != null && openW !== cfg.weight ? ['weight'] : []),
-          ...(mode === 'reps' && (cfg.reps || 0) > 0 && openR !== cfg.reps ? ['reps'] : []),
-          ...(mode === 'time' && (cfg.sec || 0) > 0 && openSec !== cfg.sec ? ['sec'] : []),
-          ...(mode === 'cardio' && (cfg.min || 0) > 0 && openMin !== cfg.min ? ['min'] : [])
-        ],
-        differs_from_plan:
-          (mode === 'reps' && cfg.weight != null && openW !== cfg.weight) ||
-          (mode === 'reps' && (cfg.reps || 0) > 0 && openR !== cfg.reps) ||
-          (mode === 'time' && (cfg.sec || 0) > 0 && openSec !== cfg.sec) ||
-          (mode === 'cardio' && (cfg.min || 0) > 0 && openMin !== cfg.min)
+        changed,
+        differs_from_plan: changed.length > 0
       }
     })
 

@@ -32,7 +32,7 @@ import { effortFields } from './target-effort.js'
 const LB_TO_KG = 0.45359237
 // `readSets` and `readReps` are the most the app itself stores (an EMOM's count, the editor's
 // Reps): above the limit for a new number, and taken back only where the slot has it already.
-export const ROUTINE_LIMITS = { maxExercises: 40, maxSets: 20, maxReps: 100, readSets: 99, readReps: 1000, maxSec: 3600, maxRestSec: 900, maxKg: 2000, maxName: 80, maxNote: 500, maxMinutes: 360, maxKmh: 60, maxIncline: INCLINE_MAX, maxLevel: LEVEL_MAX, maxTargets: MAX_PYRAMID_SETS, maxWarmups: MAX_OWN_WARMUPS, maxWarmupReps: OWN_REPS_MAX, maxRounds: 50, maxGapSec: 300, maxGroupName: SG_NAME_MAX }
+export const ROUTINE_LIMITS = { maxExercises: 40, maxSets: 20, maxReps: 100, readSets: 99, readReps: 1000, maxSec: 3600, maxMetres: 100000, maxRestSec: 900, maxKg: 2000, maxName: 80, maxNote: 500, maxMinutes: 360, maxKmh: 60, maxIncline: INCLINE_MAX, maxLevel: LEVEL_MAX, maxTargets: MAX_PYRAMID_SETS, maxWarmups: MAX_OWN_WARMUPS, maxWarmupReps: OWN_REPS_MAX, maxRounds: 50, maxGapSec: 300, maxGroupName: SG_NAME_MAX }
 // What a group of neighbours can be described as; the timed kinds are only read back (set in the app).
 export const GROUP_TYPES = ['superset', 'circuit', 'amrap', 'emom', 'intervals']
 // JS getDay() order, the state's own (S.week is keyed 0 Sunday … 6 Saturday).
@@ -182,6 +182,9 @@ function repsScale(ex, slot, base, whole, at, put) {
   return one == null && whole && isPerSide(base) && ex?.side == null ? 1 : 2
 }
 
+// The metres a set of it opens at (history.js buildSets).
+const metresOf = slot => (slot.m > 0 ? slot.m : 20)
+
 const NOT_CARDIO = ['side', 'reps_min', 'reps_min_per_side', 'reps_per_side', 'set_targets', 'warmup_sets', 'target_rir', 'target_rpe', 'tempo', 'increment']
 const CARDIO_ONLY = ['minutes', 'speed', 'incline', 'level']
 const REPS_ONLY = ['reps_min', 'reps_min_per_side', 'reps_per_side', 'set_targets', 'tempo']
@@ -200,12 +203,17 @@ function slotOf(S, ex, base, unit, at, problems, { whole = false, groups = null 
   }
   const timed = ex?.seconds != null
   const inReps = ex?.reps != null || ex?.reps_per_side != null || Array.isArray(ex?.set_targets)
-  if (timed && inReps) { put(at, 'give reps or seconds, not both'); return null }
-  if (isCardio(hit.id) && (inReps || timed)) { put(at, 'a cardio exercise is planned in minutes (and speed, incline, level); leave reps and seconds out'); return null }
-  const slot = base && base.id === hit.id ? { ...base } : { id: hit.id, ...pickedExerciseConfig(hit.id, timed ? 'time' : undefined, S) }
-  if (timed && slot.mode !== 'time') { slot.mode = 'time'; delete slot.reps; delete slot.repsMin }
-  if (inReps && slot.mode === 'time') { slot.mode = 'reps'; delete slot.sec }
+  const metred = ex?.metres != null
+  if (timed && inReps && !metred) { put(at, 'give reps or seconds, not both'); return null }
+  if (metred && (timed || inReps)) { put(at, 'give reps, seconds or metres, only one of them'); return null }
+  if (isCardio(hit.id) && (inReps || timed || metred)) { put(at, 'a cardio exercise is planned in minutes (and speed, incline, level); leave reps, seconds and metres out'); return null }
+  const slot = base && base.id === hit.id ? { ...base } : { id: hit.id, ...pickedExerciseConfig(hit.id, timed ? 'time' : metred ? 'distance' : undefined, S) }
+  if (timed && slot.mode !== 'time') { slot.mode = 'time'; delete slot.reps; delete slot.repsMin; delete slot.m }
+  if (inReps && (slot.mode === 'time' || slot.mode === 'distance')) { slot.mode = 'reps'; delete slot.sec; delete slot.m }
+  if (metred && slot.mode !== 'distance') { slot.mode = 'distance'; delete slot.reps; delete slot.repsMin; delete slot.sec }
   const mode = modeOf(slot)
+  // Metres are not split into sides: a one-arm exercise picked by the metre, or changed to it.
+  if (mode === 'distance' && !(base && base.id === hit.id && modeOf(base) === 'distance')) delete slot.side
   const refuse = (keys, why) => { for (const k of keys) if (ex?.[k] != null && ex[k] !== false) put(`${at}.${k}`, why) }
   if (mode === 'cardio') refuse(NOT_CARDIO, 'not for a cardio exercise; it takes sets, minutes, speed, incline and level')
   else refuse(CARDIO_ONLY, 'for cardio exercises only')
@@ -269,6 +277,9 @@ function slotOf(S, ex, base, unit, at, problems, { whole = false, groups = null 
   }
   const sec = check('seconds', ex?.seconds, 1, ROUTINE_LIMITS.maxSec)
   if (sec != null) slot.sec = Math.round(sec)
+  // Read back as it stands (a slot that says no metres opens at 20, and is read so), it stays.
+  const metres = metred && !(modeOf(base || {}) === 'distance' && ex.metres === metresOf(slot)) ? check('metres', ex.metres, 1, ROUTINE_LIMITS.maxMetres) : null
+  if (metres != null) slot.m = Math.round(metres)
   const rest = check('rest_sec', ex?.rest_sec, 0, ROUTINE_LIMITS.maxRestSec)
   if (rest != null) { if (rest > 0) { slot.restSec = Math.round(rest); delete slot.restOff } else delete slot.restSec }
   else if (ex?.rest_sec === null) delete slot.restSec
@@ -480,7 +491,7 @@ export function slotFields(S, slot, list = []) {
   const mode = modeOf(slot)
   const out = {}
   const side = isPerSide(slot)
-  if (side && mode !== 'cardio') out.side = true
+  if (side && mode !== 'cardio' && mode !== 'distance') out.side = true
   if (mode === 'reps') {
     if (side && slot.reps > 0) out.reps_per_side = slot.reps / 2
     if (isPyramid(slot)) {
@@ -494,6 +505,7 @@ export function slotFields(S, slot, list = []) {
     if (tempo) out.tempo = tempo
   }
   if (mode === 'time' && slot.sec > 0) out.seconds = slot.sec
+  if (mode === 'distance') out.metres = metresOf(slot)
   if (mode === 'cardio') {
     if (slot.min > 0) out.minutes = slot.min
     if (slot.speed > 0) Object.assign(out, { speed: slot.speed, speed_unit: 'kmh' })
