@@ -9,7 +9,7 @@
 // Named as Settings names them (frontend/src/lib/scope-labels.js), so the person finds the row.
 export const CATEGORY_LABEL = {
   workouts: 'Workouts', plans: 'Plans & routines', bodyweight: 'Body weight', measurements: 'Body measurements',
-  notes: 'Notes', session: 'Workout in progress', delete: 'Deleting',
+  notes: 'Notes', session: 'Workout in progress', delete: 'Delete entries',
 }
 export const LEVEL_LABEL = { view: 'See', apply: 'Change directly' }
 
@@ -30,8 +30,8 @@ export const TOOL_NEEDS = {
   create_routine: all(P2), update_routine: all(P2), delete_routine: all(P2, D),
   set_day_plan: all(P2), pin_session: all(P2), skip_session: all(P2), move_day_plan: all(P2), update_week_plan: all(P2),
   // The server shows only the changes of the categories the token reads, and undoes only what it may write.
-  list_changes: all(any(W, P, ['bodyweight', 'view'], ['measurements', 'view'])),
-  undo_last_change: all(any(W2, P2, ['bodyweight', 'apply'], ['measurements', 'apply'])),
+  list_changes: all(any(W, P, ['bodyweight', 'view'], ['measurements', 'view'], L)),
+  undo_last_change: all(any(W2, P2, ['bodyweight', 'apply'], ['measurements', 'apply'], L2)),
   get_active_session: all(L),
   update_active_session: all(L2), start_session: all(L2), finish_session: all(L2), discard_session: all(L2),
 }

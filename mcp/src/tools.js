@@ -3,6 +3,7 @@
    ISO dates are validated on the way in; the handlers never see 'yesterday'. */
 import { z } from 'zod'
 import { getState, getUser } from './state.js'
+import { userToday, hhmm } from './clock.js'
 import { setNoteOf } from '../../frontend/src/lib/set-notes.js'
 import { setTagCell } from '../../frontend/src/lib/set-tags.js'
 import { speedUnitOf } from '../../frontend/src/lib/speed.js'
@@ -10,9 +11,11 @@ import {
   fmt, setLabel, exLine, muscleName, policyName, friendlyDuration, ratio, muscleOrder
 } from './labels.js'
 import {
-  modeOf, workoutVolume, setsDone, setUnitsTotal, effectiveRoutine, effectiveRoutineIds, lastEntryFor, workoutAt
+  modeOf, workoutVolume, setsDone, setUnitsTotal, effectiveRoutines, effectiveRoutineIds, lastEntryFor, workoutAt
 } from '../../frontend/src/lib/history.js'
-import { queueView, queueNext, pinState } from '../../frontend/src/lib/queue.js'
+import { queueView } from '../../frontend/src/lib/queue.js'
+import { deriveSessionName } from '../../frontend/src/lib/session-merge.js'
+import { daySource } from '../../frontend/src/lib/day-plan.js'
 import { exOr, registerCustom, allExercises, searchScore, CATEGORIES } from '../../frontend/src/lib/exercises.js'
 import { isWarmupRow, isFailureSet } from '../../frontend/src/lib/workout-model.js'
 import {
@@ -34,8 +37,7 @@ import { withIds } from '../../frontend/src/lib/session-ids.js'
 // through the same local-noon construction the handlers use and insist it comes back unchanged;
 // as a zod refine that is a -32602 at the SDK boundary instead of a confident wrong answer.
 const localIso = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0')
-const todayIso = () => localIso(new Date())
-const hhmm = t => { const d = new Date(t); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0') }
+const todayIso = S => userToday(S).today
 export const isoDate = () => z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'must be YYYY-MM-DD').refine(
   v => { const d = new Date(v + 'T12:00:00'); return !Number.isNaN(d.getTime()) && localIso(d) === v },
   { message: 'not a date the calendar has (YYYY-MM-DD)' }
@@ -218,13 +220,14 @@ export const getRoutine = {
 const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
 export const getWeekPlan = {
   name: 'get_week_plan',
-  description: 'Show the user\'s training plan. `days` is the authoritative answer to "what is planned when": the next seven dates from today with the routines planned for each (a date can hold several — a combined day) and how each was decided: a coach-week session ("coach"), a session the user pinned to that date ("pinned"), a one-off routine override ("override"), a "rest" override ("rest_override"), the weekday plan ("weekday") or nothing ("rest"). `coach_week` is the current coach week when one is running (a week written by an external planner through the API, never by the app): its sessions are done IN ORDER on whatever days the user trains (no weekday attached), the first undone one is today\'s session, a session can be pinned to a date, and `waiting` means the week starts on `starts_on`. `weekdays` is the user\'s own weekly plan keyed by JS getDay() (Sunday=0 … Saturday=6, the openGym state convention) — in a coach week it holds only the routines the user planned themselves, which ride along beside the coach-week session.',
+  description: 'Show the user\'s training plan. `days` is the authoritative answer to "what is planned when": the next seven dates from today with the routines planned for each (a date can hold several — a combined day) and how each was decided: a coach-week session ("coach"), a session the user pinned to that date ("pinned"), a one-off routine override ("override"), a "rest" override ("rest_override"), the weekday plan ("weekday"), nothing ("rest") or nothing left because the session was skipped ("skipped"). `today` is the user\'s own date; `date_warning` means the profile holds no time zone and the date is only the server\'s. `revision` is what the plan tools take as expected_revision. `coach_week` is the current coach week when one is running (a week written by an external planner through the API, never by the app): its sessions are done IN ORDER on whatever days the user trains (no weekday attached), the first one neither done nor skipped is today\'s session, a session can be pinned to a date or skipped (state "skipped": not done, let go this week), and `waiting` means the week starts on `starts_on`. `weekdays` is the user\'s own weekly plan keyed by JS getDay() (Sunday=0 … Saturday=6, the openGym state convention) — in a coach week it holds only the routines the user planned themselves, which ride along beside the coach-week session; its `override_for_today_or_null` is what was set for today alone: a routine id, a list of ids, or "rest".',
   schema: {},
   handler: () => {
     const S = getState()
     if (!S) return noState()
-    const today = new Date()
-    const isoToday = today.getFullYear() + '-' + String(today.getMonth() + 1).padStart(2, '0') + '-' + String(today.getDate()).padStart(2, '0')
+    // The user's own date, where the profile says its time zone: this server's clock may be a day off.
+    const { today: isoToday, tz, note } = userToday(S)
+    const today = new Date(isoToday + 'T12:00:00')
     const todayWd = today.getDay()
     const routines = S.routines || []
     const nameOf = id => routines.find(x => x.id === id)?.name || null
@@ -232,24 +235,17 @@ export const getWeekPlan = {
     const weekdayIds = d => [].concat(S.week?.[d] || []).filter(id => routines.some(x => x.id === id))
     const todayIds = effectiveRoutineIds(S, isoToday, isoToday)
     const view = queueView(S, isoToday)
-    // How a date's plan was decided — the same precedence as effectiveRoutineIds, named.
-    const plannedBy = (iso, ids) => {
-      const ov = S.dayPlan?.[iso]
-      if (ov === 'rest') return 'rest_override'
-      const pin = pinState(S, ov)
-      if (pin === 'open') return 'pinned'
-      if (!pin && ov && routines.some(x => x.id === ov)) return 'override'
-      if (ids.length && queueNext(S, iso, isoToday) === ids[0]) return 'coach'
-      return ids.length ? 'weekday' : 'rest'
-    }
     const days = Array.from({ length: 7 }, (_, i) => {
       const d = new Date(today.getFullYear(), today.getMonth(), today.getDate() + i, 12)
       const iso = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0')
       const ids = effectiveRoutineIds(S, iso, isoToday)
-      return { date: iso, weekday: d.getDay(), weekday_name: DAY_NAMES[d.getDay()], routine_ids: ids, routine_names: ids.map(nameOf), planned_by: plannedBy(iso, ids) }
+      return { date: iso, weekday: d.getDay(), weekday_name: DAY_NAMES[d.getDay()], routine_ids: ids, routine_names: ids.map(nameOf), planned_by: daySource(S, iso, isoToday) }
     })
     return {
       today: isoToday,
+      time_zone: tz,
+      ...note,
+      revision: typeof S._rev === 'number' ? S._rev : null,
       today_routine_id: todayIds[0] ?? null,
       today_routine_name: todayIds.length ? nameOf(todayIds[0]) : null,
       today_routine_ids: todayIds,
@@ -259,7 +255,7 @@ export const getWeekPlan = {
         starts_on: view.startsOn,
         waiting: view.waiting,
         complete: view.complete,
-        // state: done | next (today's session) | pinned (to `pinned_to`) | later
+        // state: done | next (today's session) | pinned (to `pinned_to`) | skipped | later
         sessions: view.items.map(i => ({ routine_id: i.id, routine_name: i.name, state: i.state, pinned_to: i.on ?? null }))
       } : null,
       days,
@@ -267,6 +263,7 @@ export const getWeekPlan = {
         const ids = weekdayIds(d)
         // Surface today's override only (not the whole dayPlan dict — usually empty, but might
         // have grown from repeated "move this day" actions).
+        // A routine id, a list of them (the whole day as written) or 'rest'.
         const overrideForToday = d === todayWd ? (S.dayPlan?.[isoToday] ?? null) : null
         return {
           weekday: d,
@@ -298,7 +295,7 @@ export const listWorkouts = {
     const lim = Math.min(Math.max(limit || 25, 1), 200)
     // `to` is documented as defaulting to today, and had no default at all. A row dated in the
     // future — another device with a wrong clock — was listed first as the most recent session.
-    const hi = to || todayIso()
+    const hi = to || todayIso(S)
     const all = (S.workouts || []).slice().sort((a, b) => (b.d || '').localeCompare(a.d || ''))
     const matching = all.filter(w => {
       if (from && w.d < from) return false
@@ -352,7 +349,7 @@ export function workoutView(stored, S) {
   return {
     id: w.id || null,
     date: w.d,
-    start: w.start ? hhmm(w.start) : null,
+    start: w.start ? hhmm(w.start, userToday(S).tz) : null,
     routine_id: w.routineId || null,
     routine_name: w.name || null,
     unit: S.unit || 'kg',
@@ -431,7 +428,7 @@ export const getBodyweight = {
     if (!S) return noState()
     const goal = S.targetW || null
     // Same documented default as list_workouts: a future-dated weigh-in is not "latest".
-    const hi = to || todayIso()
+    const hi = to || todayIso(S)
     const bw = (S.bodyweight || []).filter(b => {
       if (from && b.d < from) return false
       if (b.d > hi) return false
@@ -601,45 +598,57 @@ const SOURCE_TEXT = {
 export const previewSession = {
   name: 'preview_session',
   description:
-    'Preview the session a routine will actually open with — the numbers the user will see after the progression policy and their training history have overridden the routine\'s own targets. This is NOT the same as get_routine: a routine storing "squat 3x8 @ 60kg" can open at 75kg because the policy progressed or deloaded from that routine\'s last logged session. The reps are the routine\'s own unless a policy that moves reps moved them, or the profile starts planned sessions from the last session (starts_from). Always call this (not get_routine) before telling someone what weight they are about to lift, or before judging whether an edit to a routine had any effect. Returns, per exercise, the planned target, the policy\'s decision and its stated reason, the opening set rows, and where each number came from. Defaults to today\'s scheduled routine.',
+    'Preview the session a routine will actually open with — the numbers the user will see after the progression policy and their training history have overridden the routine\'s own targets. This is NOT the same as get_routine: a routine storing "squat 3x8 @ 60kg" can open at 75kg because the policy progressed or deloaded from that routine\'s last logged session. The reps are the routine\'s own unless a policy that moves reps moved them, or the profile starts planned sessions from the last session (starts_from). Always call this (not get_routine) before telling someone what weight they are about to lift, or before judging whether an edit to a routine had any effect. Returns, per exercise, the planned target, the policy\'s decision and its stated reason, the opening set rows, and where each number came from. Defaults to what is planned today. A day can hold several routines: `exercises` is then the whole session in the order the app opens it, each with its routine_id, and `routines` lists them; routine_id, routine_name and policy at the top are the first one\'s.',
   schema: {
-    routine_id: z.string().min(1).optional().describe('Routine to preview. Defaults to the routine scheduled for `date`.'),
+    routine_id: z.string().min(1).optional().describe('Routine to preview. Defaults to every routine planned for `date`.'),
     date: isoDate().optional().describe('Date the session would be started on, YYYY-MM-DD. Affects which routine is scheduled and any one-off day override. Defaults to today.')
   },
   handler: ({ routine_id, date }) => {
     const S = getState()
     if (!S) return noState()
-    const now = new Date()
-    const iso = date || (now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0') + '-' + String(now.getDate()).padStart(2, '0'))
+    const { today, note } = userToday(S)
+    const iso = date || today
 
-    let r
+    let routines
     if (routine_id) {
-      r = (S.routines || []).find(x => x.id === routine_id)
+      const r = (S.routines || []).find(x => x.id === routine_id)
+      routines = [r]
       if (!r) { const e = new Error(`no routine with id ${JSON.stringify(routine_id)}`); e.code = 'ENOENT'; throw e }
     } else {
-      r = effectiveRoutine(S, iso)
-      if (!r) return { date: iso, routine_id: null, routine_name: null, rest_day: true, note: 'no routine is scheduled for this date (rest day)', exercises: [] }
+      routines = effectiveRoutines(S, iso, today)
+      if (!routines.length) {
+        const planned_by = daySource(S, iso, today)
+        return {
+          date: iso, ...note, routine_id: null, routine_name: null, routines: [], rest_day: true, planned_by,
+          note: planned_by === 'skipped' ? 'the session of this date was skipped, nothing else is scheduled' : 'no routine is scheduled for this date (rest day)',
+          exercises: [],
+        }
+      }
     }
+    const r = routines[0]
 
     const unit = S.unit || 'kg'
     // The same builder the app starts a session with (sheets.jsx beginWorkout → session-start.js):
     // prescription, step, progression-off targets, deload routines and warm-up ramps all come from
     // there, so the preview cannot drift from what the screen shows.
-    const built = withCustomsIndexed(S, () => buildSessionEntries(S, r))
-    const exercises = (r.ex || []).map((cfg, i) => {
+    // Several routines are one session, one after the other (session-merge.js).
+    const slots = withCustomsIndexed(S, () => routines.flatMap(from => {
+      const built = buildSessionEntries(S, from)
+      return (from.ex || []).map((cfg, i) => ({ cfg, from, plan: built[i].plan, rows: built[i].sets }))
+    }))
+    const exercises = slots.map(({ cfg, from, plan, rows }, i) => {
       const ex = exerciseOf(cfg.id, S)
       const mode = modeOf({ ...cfg, id: cfg.id })
-      const plan = built[i].plan
-      const rows = built[i].sets
       const work = rows.filter(s => !isWarmupRow(s))
       const openW = work.length ? (work[0].w || 0) : 0
       const openR = work.length ? (work[0].r || 0) : 0
       const openSec = work.length ? (work[0].sec || 0) : 0
       const openMin = work.length ? (work[0].min || 0) : 0
-      const wSrc = sourceOf(S, cfg, plan, 'weight', r)
-      const rSrc = sourceOf(S, cfg, plan, 'reps', r)
+      const wSrc = sourceOf(S, cfg, plan, 'weight', from)
+      const rSrc = sourceOf(S, cfg, plan, 'reps', from)
       return {
         position: i + 1,
+        routine_id: from.id,
         id: cfg.id,
         name: ex.n,
         mode,
@@ -700,8 +709,12 @@ export const previewSession = {
     const differing = exercises.filter(e => e.differs_from_plan)
     return {
       date: iso,
+      ...(routine_id && date ? {} : note),
+      ...(routine_id ? {} : { planned_by: daySource(S, iso, today) }),
       routine_id: r.id,
       routine_name: r.name,
+      session_name: deriveSessionName(routines.map(x => x.name)),
+      routines: routines.map(x => ({ routine_id: x.id, routine_name: x.name, policy: policyFor(null, x, 'reps', profileRule(S)), exercise_count: (x.ex || []).length })),
       unit,
       // The profile's "Planned sessions start from" setting: 'plan' opens at the routine's own
       // reps, 'last_session' carries them over from the last time.
@@ -713,6 +726,7 @@ export const previewSession = {
       // where what the routine stores and what the athlete will see are two different numbers.
       overridden_count: differing.length,
       overridden: differing.map(e => ({
+        routine_id: e.routine_id,
         name: e.name,
         planned_weight: e.planned.weight,
         opening_weight: e.opening_sets.filter(s => s.phase === 'work')[0]?.w ?? null,
@@ -751,9 +765,9 @@ export const getProgramme = {
         return { exercise_id: exId, exercise_name: exerciseOf(exId, S).n, routine_id: i < 0 ? null : key.slice(0, i), pct_1rm: v.pct ?? null, rpe: v.rpe ?? null }
       }),
     })
-    const st = programmeStatus(S, todayIso())
+    const st = programmeStatus(S, todayIso(S))
     return {
-      today: todayIso(),
+      today: todayIso(S),
       running: st ? {
         id: st.programme.id, name: st.programme.name, week: st.week, weeks: st.weeks,
         paused: st.paused, done: st.done, round: st.cycle, started_on: st.run.startedOn,
