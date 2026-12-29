@@ -9,7 +9,7 @@
    made yet — comes back as `problems` with candidates, for the LLM to put to the user. */
 import { z } from 'zod'
 import { isoDate, entryView, withCustomsIndexed } from './tools.js'
-import { userToday, hhmm, inZone } from './clock.js'
+import { userToday, hhmm } from './clock.js'
 import { writeProfile, writeFields } from './write-core.js'
 import { buildLoggedWorkout, appendLoggedWorkout, findDuplicate, BODY_PARTS, LOG_LIMITS } from '../../frontend/src/lib/log-workout.js'
 import { friendlyDuration } from './labels.js'
@@ -147,13 +147,13 @@ export const logWorkout = {
         return { workouts: (S.workouts || []).filter(w => w?.d === (params.date || today)).map(w => ({ id: w.id, name: w.name, start: hhmm(w.start, tz) })) }
       },
       // The day, "just now", the start and the 18:00 of a past day are the user's clock, not the server's.
-      change: (S, { now, dryRun }) => inZone(userToday(S, now).zone, () => {
+      change: (S, { now, dryRun }) => {
         unit = unit || (S.unit === 'lb' ? 'lb' : 'kg')
-        const { today, note } = userToday(S, now)
+        const { today, zone, note } = userToday(S, now)
         const input = inputOf({ ...params, date: params.date || today })
         // The profile's own exercises indexed for the build, as the app has them: a custom one-arm
         // dumbbell press counts one bell, a custom assisted machine folds towards less help.
-        const built = withCustomsIndexed(S, () => buildLoggedWorkout(S, input, { now, unit, meanings }))
+        const built = withCustomsIndexed(S, () => buildLoggedWorkout(S, input, { now, unit, meanings, tz: zone }))
         if (built.problems) return { ...built, notes: note }
         meanings = meanings || Object.fromEntries(built.workout.entries.map(e => [e.id, e.target?.dbLoad || 'as']))
         const su = params.speed_unit || speedUnitOf(S)
@@ -174,7 +174,7 @@ export const logWorkout = {
           shown: view, dry: { would_log: view }, notes: note,
           trail: `${w.id} for ${w.d} (${what})`,
         }
-      }),
+      },
     })
     // What callers of this tool have always read, next to the `saved` every write tool answers.
     return 'logged' in r ? r : { logged: r.saved === true, ...r }

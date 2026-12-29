@@ -1,6 +1,7 @@
 /* Whose clock: the user's, by the time zone in their profile, and not this server's. The container
    runs in UTC, where an evening in Almaty is another day than the user's and "at seven" another hour. */
 import { profileToday } from '../../frontend/src/lib/day-plan.js'
+import { wallOf, zoneOf } from '../../frontend/src/lib/wall-clock.js'
 
 /** The user's own date, { today, tz, zone, note }. `zone` is null and `note` holds a warning for the
     answer when the profile has no time zone: then `tz` and the date are only this server's. */
@@ -11,19 +12,4 @@ export function userToday(S, now = Date.now()) {
 }
 
 /** A moment as the wall clock in `tz`: 'HH:MM'. */
-export const hhmm = (ms, tz) => new Intl.DateTimeFormat('en-GB', { timeZone: tz, hourCycle: 'h23', hour: '2-digit', minute: '2-digit' }).format(new Date(ms))
-
-/**
- * `fn()` with this process's local time in `zone`, for the app's own functions that read a day and
- * an hour by the clock of the device they run on (lib/log-workout.js). `fn` has to be synchronous:
- * the zone is the whole process's, and it is put back before anything else can run.
- */
-export function inZone(zone, fn) {
-  if (!zone) return fn()
-  const was = process.env.TZ
-  process.env.TZ = zone
-  try { return fn() } finally {
-    if (was === undefined) delete process.env.TZ
-    else process.env.TZ = was
-  }
-}
+export const hhmm = (ms, tz) => wallOf(ms, zoneOf(tz)).t
