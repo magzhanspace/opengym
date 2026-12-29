@@ -77,11 +77,11 @@ export const KEY_CATEGORY = {
 const NEVER = new Set(['dayPhotos', 'exMedia', 'dayForm', 'avatar', 'sounds', 'active', 'coach', 'integrations', '_unstamped', '_prior', 'deleted', 'edited', 'undone']);
 const NEVER_RE = /photo|avatar|video|secret|token|password|integration/i;
 // Keys read by other tokens than the categories above say. The device's time zone, which none
-// writes: by it a reader of anything dated knows which day is today, and a notes-only token has no
-// day to work out. The settings `setup` writes stay readable by any token that reads anything, as they
+// writes: by it a reader of anything dated knows which day is today. One that only sees notes has no
+// day to work out; one that writes them has ([category, level]). The settings `setup` writes stay readable by any token that reads anything, as they
 // were before one could write them; how a weight is counted, by whoever sees weights or sets it.
 const SEEN_BY = {
-  tz: ['plans', 'session', 'workouts', 'bodyweight', 'measurements'],
+  tz: ['plans', 'session', 'workouts', 'bodyweight', 'measurements', ['notes', 'apply']],
   ...Object.fromEntries(SETUP_KEYS.map(k => [k, SEEING_IDS])),
   loadType: ['plans', 'session', 'workouts', 'setup'],
 };
@@ -241,7 +241,7 @@ function keyClass(k) {
 const readable = (k, scopes) => {
   const c = keyClass(k);
   if (c === false) return false;
-  if (Object.hasOwn(SEEN_BY, k)) return SEEN_BY[k].some(id => allows(scopes, id, 'view'));
+  if (Object.hasOwn(SEEN_BY, k)) return SEEN_BY[k].some(id => (Array.isArray(id) ? allows(scopes, ...id) : allows(scopes, id, 'view')));
   if (c === 'book' || c === null) return SEEING_IDS.some(id => allows(scopes, id, 'view'));
   return c.some(id => allows(scopes, id, 'view'));
 };

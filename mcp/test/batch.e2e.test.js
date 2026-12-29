@@ -96,6 +96,23 @@ describe.skipIf(!HAVE_API)('batch', () => {
     expect(srv.stored(uid).routines.filter(x => x.name === 'Legs')).toHaveLength(1)
   })
 
+  test('there and back again is no change: the one before it is not what an undo is told to take', async () => {
+    const name = () => srv.stored(uid).routines.find(x => x.id === 'r1').name
+    const to = n => ({ tool: 'update_routine', params: { routine_id: 'r1', name: n } })
+    const first = await ai('update_routine', to('New').params), start = srv.stored(uid)
+    const r = await ai('batch', { operations: [to('intermediate'), to('New')] })
+    expect(r, JSON.stringify(r)).toMatchObject({ saved: false, unchanged: true, change_id: null, revision: first.revision, undo: expect.stringMatching(/undo_last_change/) })
+    expect(srv.stored(uid)).toEqual(start)
+    expect((await ai('list_changes')).changes[0].change_id).toBe(first.change_id)
+    // One tool with the same two steps in it answers the same.
+    const { entries: [{ eid, sets: [{ sid }] }] } = await ai('get_workout', { workout_id: 'w1' })
+    const op = weight => ({ op: 'set_update', eid, sid, weight })
+    const one = await ai('update_workout', { workout_id: 'w1', operations: [op(90), op(100)] })
+    expect(one, JSON.stringify(one)).toMatchObject({ saved: false, unchanged: true, change_id: null })
+    expect(srv.stored(uid)).toEqual(start)
+    expect(name()).toBe('New')
+  })
+
   test('a token that may not do all of it does none of it, and is told which', async () => {
     const start = srv.stored('u_some')
     const { error } = await some('batch', { operations: [

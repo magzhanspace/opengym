@@ -159,6 +159,8 @@ All of them take the same four fields and answer the same way:
 - `verbose: true`: the whole object as well.
 
 A save answers `{ saved: true, revision, change_id, summary, changed: [{ what, before, after }] }`.
+A call that leaves the profile as it was, also by steps that cancel each other out, saves nothing and
+answers `{ saved: false, unchanged: true, changed: [] }`.
 Problems come all at once in `problems`, with candidates, and then nothing is saved. Everything
 saved is in the journal: `list_changes` shows it and `undo_last_change` takes it back, unless you
 changed the same thing yourself since.
@@ -184,7 +186,9 @@ revision, one entry in the journal, one undo, one of the hour's saves.
 It lives on the phone, not in the synced profile. A change is queued on the server and the phone
 applies it when openGym is open and connected, by the rules of `frontend/src/lib/session-ops.js`:
 
-- A set you ticked off stays, unless you asked for exactly that (`allow_done`).
+- A set you ticked off stays, unless you asked for exactly that (`allow_done`). Taking out or
+  swapping a set or an exercise with photos or a video needs `allow_done` too (`has_media`): they
+  go with it, and an undo does not bring them back.
 - A set you changed or are typing in keeps your value; the rest of the request still applies. An
   exercise with such a set is neither swapped nor removed.
 - Ticking a set off this way does not start the rest timer; that is an operation of its own.

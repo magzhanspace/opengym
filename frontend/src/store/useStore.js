@@ -13,7 +13,7 @@ import { initHealthSync, syncHealth, readHealth } from '../lib/health-sync.js'
 import { refillIfComplete } from '../lib/rotation.js'
 import { liftLegacy } from '../lib/sync-legacy.js'
 import { mergeStates, localExtras, stampChange, highestStamp, stampRestore, stampReplace, inUnitOf, keepReset, resetIdsOf, mergeResetIds, entryKey } from '../lib/sync-merge.js'
-import { convertStateUnit } from '../lib/units.js'
+import { basesInUnit, convertStateUnit } from '../lib/units.js'
 import { pendingRefCount, settleMedia, loadPending } from '../lib/media-owed.js'
 import { keptHashes } from '../lib/media-refs.js'
 import { mediaStore, mediaStoreInUse } from '../lib/media-store.js'
@@ -379,7 +379,7 @@ function loadState() {
     const raw = localStorage.getItem(KEY)
     if (raw) {
       const saved = JSON.parse(raw)
-      const s = sanitizeAccent(Object.assign(clone(DEF), saved))
+      const s = basesInUnit(sanitizeAccent(Object.assign(clone(DEF), saved)))
       if (!saved.lang) s.lang = detectedLang()
       return s
     }
@@ -682,7 +682,7 @@ export const useStore = create((set, get) => {
     return tag === null || tag === (seenOwner || '')
   }
   const readSaved = () => {
-    try { const raw = localStorage.getItem(KEY); return raw ? Object.assign(clone(DEF), JSON.parse(raw)) : null } catch { return null }
+    try { const raw = localStorage.getItem(KEY); return raw ? basesInUnit(Object.assign(clone(DEF), JSON.parse(raw))) : null } catch { return null }
   }
   // Another tab's copy joined into `mine`; `touched` when this change set the running workout.
   const joinTabs = (mine, theirs, touched) => {
@@ -726,6 +726,9 @@ export const useStore = create((set, get) => {
     // custom exercises marked as such (#378): one stored without the flag by an older plan import
     // goes out with it on the next push, without a stamp of its own (healCustomEx).
     S.customEx = healCustomEx(S.customEx)
+    // And the bar or machine of a session whose unit an older app switched without it (units.js).
+    const based = basesInUnit(S)
+    if (based !== S) { S.workouts = based.workouts; if (based.active) S.active = based.active }
     registerCustom(S.customEx)
     registerExerciseAliases(S.exAliases, S.exShownName)
     // A refused write used to take the change with it — Finish looked like it simply did

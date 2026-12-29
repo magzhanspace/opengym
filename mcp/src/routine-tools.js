@@ -9,7 +9,7 @@
    without expected_revision, is built again on the current document after a conflict, like a
    logged workout. */
 import { z } from 'zod'
-import { getRoutine } from './tools.js'
+import { getRoutine, withCustomsIndexed } from './tools.js'
 import { localUid, withProfile, currentProfile } from './state.js'
 import { writeProfile, writeFields, problemsAnswer, needConfirm } from './write-core.js'
 import { createRoutine, updateRoutine, removeRoutine, routineWeekdays, slotFields, GROUP_TYPES, ROUTINE_LIMITS, WEEKDAYS } from '../../frontend/src/lib/routine-write.js'
@@ -17,15 +17,16 @@ import { POLICIES_FOR } from '../../frontend/src/lib/progression.js'
 import { fmtNum } from '../../frontend/src/lib/format.js'
 
 // The routine as get_routine reads it, from the document just built, every setting an exercise can
-// be given beside it under the name it is given by (routine-write.js slotFields).
-export const routineView = (S, id) => {
+// be given beside it under the name it is given by (routine-write.js slotFields). How an exercise of
+// their own is logged is read from this document, also one the same batch has just made.
+export const routineView = (S, id) => withCustomsIndexed(S, () => {
   const p = currentProfile()
   const v = withProfile({ ...(p || {}), state: S, user: p?.user || { id: localUid() || 'profile', name: '' } }, () => getRoutine.handler({ routine_id: id }))
   delete v.revision
   const slots = (S.routines || []).find(r => r?.id === id)?.ex || []
   if (Array.isArray(v.exercises)) v.exercises = v.exercises.map((x, i) => (slots[i] ? { ...x, ...slotFields(S, slots[i], slots) } : x))
   return { routine: { ...v, weekdays: routineWeekdays(S, id) } }
-}
+})
 
 // One line per exercise, as the routine editor would read it out: what a change is told in. Every
 // setting an edit can touch is in it, or an edit of that setting alone would read as no change.
@@ -34,7 +35,7 @@ const warmLine = v => (v == null ? '' : v === 0 ? 'no warm-ups' : v === 'auto' ?
 const groupLine = g => (g ? [`${g.type}${g.name ? ` "${g.name}"` : ''} (${g.id})`, g.rounds ? `${g.rounds} rounds` : '', g.rest_sec ? `${g.rest_sec} s between rounds` : '', g.gap_sec != null ? `${g.gap_sec} s between stations` : ''].filter(Boolean).join(' ') : '')
 const lineOf = x => [
   x.summary,
-  x.side ? (x.reps_per_side != null && !x.set_targets ? `${fmtNum(x.reps_per_side)} reps per side` : 'per side') : '',
+  x.side ? (x.reps_per_side != null && !x.set_targets ? `${x.reps_min_per_side ? fmtNum(x.reps_min_per_side) + '–' : ''}${fmtNum(x.reps_per_side)} reps per side` : 'per side') : '',
   x.set_targets ? 'set targets ' + x.set_targets.map(s => `${s.weight != null ? fmtNum(s.weight) + ' × ' : ''}${s.reps}${s.rest_sec ? ` (rest ${s.rest_sec} s)` : ''}`).join(', ') : '',
   warmLine(x.warmup_sets),
   x.target_rir != null ? `RIR ${fmtNum(x.target_rir)}` : x.target_rpe != null ? `RPE ${fmtNum(x.target_rpe)}` : '',
@@ -69,10 +70,11 @@ const off = 'null takes it off.'
 // What can be set on an exercise. Absent: as it was (the app's default on a new one). The stored
 // shapes are routine-write.js's; get_routine reads the same names, so what it says fits here.
 const fields = {
-  sets: z.number().int().min(1).max(L.maxSets).optional().describe('Number of sets. Omit for the profile\'s default (3 unless they set their own).'),
-  reps: z.number().int().min(1).max(L.maxReps * 2).optional().describe('Reps per set, for a rep exercise. On a per-side exercise: reps of EACH side ("10 per side" is 10). Only when a routine is passed back whole in `exercises` without `side` is it both sides together, as get_routine\'s reps is.'),
-  reps_per_side: z.number().min(0.5).max(L.maxReps).optional().describe('Reps of one side, on a per-side exercise. Always one side, so use it when reps could be misread.'),
-  reps_min: z.number().int().min(1).max(L.maxReps * 2).nullable().optional().describe('Bottom of a rep range whose top is `reps`: reps_min 8, reps 12 is "8 to 12". Same counting as reps. The rules double, steady and triple climb inside it. ' + off),
+  sets: z.number().int().min(1).max(L.readSets).optional().describe(`Number of sets, up to ${L.maxSets}, in a group up to ${L.maxRounds}. Omit for the profile's default (3 unless they set their own).`),
+  reps: z.number().int().min(1).max(L.readReps).optional().describe('Reps per set, for a rep exercise. On a per-side exercise: reps of EACH side ("10 per side" is 10). Only when a routine is passed back whole in `exercises` without `side` is it both sides together, as get_routine\'s reps is.'),
+  reps_per_side: z.number().min(0.5).max(L.readReps / 2).optional().describe('Reps of one side, on a per-side exercise. Always one side, so use it when reps could be misread.'),
+  reps_min: z.number().int().min(1).max(L.readReps).nullable().optional().describe('Bottom of a rep range whose top is `reps`: reps_min 8, reps 12 is "8 to 12". Same counting as reps. The rules double, steady and triple climb inside it. ' + off),
+  reps_min_per_side: z.number().min(0.5).max(L.readReps / 2).nullable().optional().describe('Bottom of the range for one side, beside reps_per_side: reps_min_per_side 8, reps_per_side 12 is "8 to 12 per side".'),
   seconds: z.number().int().min(1).max(L.maxSec).optional().describe('Seconds per set, for a hold (plank). Not with reps. With side: true, seconds of each side.'),
   weight: z.number().min(0).nullable().optional().describe('Planned load in `unit`; omit or 0 to start from what the user lifted last time.'),
   rest_sec: z.number().int().min(0).max(L.maxRestSec).nullable().optional().describe('Rest after each set, seconds. 0 or null: the global rest timer.'),
@@ -113,12 +115,16 @@ const fields = {
   increment: z.number().positive().max(600).nullable().optional().describe('The step it progresses by: load in `unit`, or seconds for a hold. ' + off),
   note: z.string().max(L.maxNote).nullable().optional().describe('A note shown with this exercise in the workout. ' + off),
 }
+// The name get_routine gives it by, so that what it says goes back without a field renamed.
+const idField = z.string().min(1).max(120).optional().describe('The exercise id, as get_routine gives it; the same as passing it in `exercise`.')
 const exerciseSchema = z.object({
-  exercise: z.string().min(1).max(120).describe('Exercise name as the user said it ("barbell squat"), or an exercise id from search_exercises or an earlier answer (an id never matches the wrong exercise).'),
+  id: idField,
+  exercise: z.string().min(1).max(120).optional().describe('Which exercise (this or id is needed): its name as the user said it ("barbell squat"), or an exercise id from search_exercises or an earlier answer (an id never matches the wrong exercise).'),
   ...fields,
 })
 const editSchema = z.object({
   position: z.number().int().min(1).max(L.maxExercises).optional().describe('Where it stands in the routine now, from 1 (get_routine). Needed when the routine has the exercise twice.'),
+  id: idField,
   exercise: z.string().min(1).max(120).optional().describe('Or which exercise it is, by id or name. It is not swapped for another one here.'),
   ...fields,
 })
@@ -144,7 +150,7 @@ export const createRoutineTool = {
     tool: 'create_routine', params: p, env, fetchImpl,
     current: S => ({ routines: (S.routines || []).map(r => ({ id: r.id, name: r.name })) }),
     change: S => {
-      const r = createRoutine(S, p)
+      const r = withCustomsIndexed(S, () => createRoutine(S, p))
       if (r.problems) return r
       const shown = routineView(S, r.routine.id)
       return { summary: `Created the routine "${r.routine.name}"`, changed: routineChanges(null, shown.routine), shown, trail: `(new routine ${r.routine.id})` }
@@ -179,7 +185,7 @@ export const updateRoutineTool = {
       current: S => currentRoutine(S, p.routine_id),
       change: S => {
         const before = currentRoutine(S, p.routine_id)
-        const r = updateRoutine(S, p.routine_id, p)
+        const r = withCustomsIndexed(S, () => updateRoutine(S, p.routine_id, p))
         if (r.problems) return r
         const shown = routineView(S, p.routine_id)
         return { summary: `Changed the routine "${r.routine.name}"`, changed: routineChanges(before?.routine, shown.routine), shown, trail: `(routine ${p.routine_id})` }

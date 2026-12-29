@@ -339,7 +339,8 @@ describe.skipIf(!HAVE_SERVERS)('the acceptance criteria, app and assistant toget
 
   // The profile without what only the sync and the journal count: revisions and stamps (`t` is a day's own).
   // A day's weigh-ins count as they are read, with their times, whichever way the day holds them; an
-  // entry with nothing but its time is one taken back. The open app picks the month's challenges by itself.
+  // entry with nothing but its time is one taken back. Nor the month's challenges: Home picks
+  // them and ticks them off on its own, and saves that 1.5 s later, between a change and its undo.
   const kept = m => Object.fromEntries(Object.entries(m).filter(([, x]) => Object.keys(x).some(k => k !== '_ts' && x[k] != null)))
   const plain = v => JSON.parse(JSON.stringify(v, (k, x) => (/^_/.test(k) || k === 't' || k === 'edited' || k === 'deleted' || k === 'challenges' ? undefined
     : k === 'bodyweight' && Array.isArray(x) ? x.map(e => ({ d: e.d, w: e.w, readings: readingsOf(e) }))
@@ -367,11 +368,18 @@ describe.skipIf(!HAVE_SERVERS)('the acceptance criteria, app and assistant toget
       duplicate_routine: { routine_id: 'push' }, archive_routine: { routine_id: 'legs', archived: true }, reorder_routines: { routine_ids: ['pull'] },
       batch: { operations: [{ tool: 'delete_measurements', params: { date: day(-20), confirm: true } }, { tool: 'update_routine', params: { routine_id: 'push', name: 'Push heavy' } }] },
     }
+    // The page's first save gives a gym from before the inventories a copy of them (lib/gym-inventory.js).
+    await change(() => {})
+    await push()
     const was = stored()
     for (const [tool, args] of Object.entries(changes)) {
       const r = await ai(tool, { ...args, ...(tool === 'delete_routine' ? { expected_revision: stored()._rev } : {}) })
       expect(r.saved, tool + ' ' + JSON.stringify(r)).toBe(true)
       expect(plain(stored()), tool).not.toEqual(plain(was))
+      // The page takes it in and saves its copy (mcp-undo-synced.test.jsx).
+      await pull()
+      await change(() => {})
+      await push()
       const u = await ai('undo_last_change', { confirm: true })
       expect(u, tool + ' ' + JSON.stringify(u)).toMatchObject({ saved: true, undone: r.change_id })
       expect(plain(stored()), tool).toEqual(plain(was))

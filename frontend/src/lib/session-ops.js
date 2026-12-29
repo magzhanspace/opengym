@@ -20,6 +20,8 @@ export const SESSION_OPS = [...ENTRY_OPS, 'rest_set', 'set_count', 'timer', 'sta
 export const TIMER_ACTIONS = ['start', 'stop', 'skip', 'pause', 'resume', 'add']
 /** The change was not made because the person did something there meanwhile. */
 export const KEPT = 'kept_user_value'
+/** It would take a photo or a video with it, and allow_done was not given. */
+export const HAS_MEDIA = 'has_media'
 
 const clone = v => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)))
 const list = v => (Array.isArray(v) ? v : [])
@@ -37,6 +39,9 @@ const PRIVATE = /^media$|photo|video|avatar|voice|audio|clip|secret|token|passwo
 const pick = (o, keys) => Object.fromEntries(keys.filter(k => o[k] !== undefined).map(k => [k, o[k]]))
 const clean = v => JSON.parse(JSON.stringify(v, (k, x) => (PRIVATE.test(k) ? undefined : x)))
 const setOut = row => clean(pick(row, SET_KEYS))
+// Photos and videos stay on the phone. That there are some is told (`media: true`, in a snapshot in
+// place of the files), since taking such a set out takes them along for good.
+const hasMedia = o => o?.media === true || (Array.isArray(o?.media) && o.media.length > 0)
 const entryOut = e => ({ ...clean(pick(e, ENTRY_KEYS.filter(k => k !== 'sets'))), sets: list(e.sets).filter(isObj).map(setOut) })
 
 // The rest on the screen (store/useUI.js `timer`), or null. Running, it is told by its end, so it is
@@ -62,7 +67,11 @@ export function sessionSnapshot(S, rest) {
     ...(A.backfill ? { backfill: true } : {}),
     ...(rest !== undefined ? { timer: restOut(rest, own.entries) } : {}),
     ...(isObj(A.gym) && A.gym.name ? { gym: { id: A.gym.id ?? null, name: String(A.gym.name) } } : {}),
-    entries: own.entries.filter(isObj).map(entryOut),
+    entries: own.entries.filter(isObj).map(e => {
+      const out = entryOut(e), rows = list(e.sets).filter(isObj)
+      out.sets.forEach((s, i) => { if (hasMedia(rows[i])) s.media = true })
+      return hasMedia(e) ? { ...out, media: true } : out
+    }),
   }
 }
 
@@ -114,9 +123,9 @@ const SET_VALUES = ['weight', 'reps', 'seconds', 'minutes', 'speed', 'incline', 
 // set goes, so `base` may name it too: null for none, and one it does not name is not judged. A set per
 // side has its drops and bursts on the sides.
 const SIDE_MARKS = ['drops', 'clusters']
-const SET_MARKS = ['note', 'tag', 'bands', 'failure', 'level', 'restSec', 'tempo', ...SIDE_MARKS]
+const SET_MARKS = ['note', 'tag', 'bands', 'failure', 'level', 'restSec', 'tempo', 'media', ...SIDE_MARKS]
 // A rest of 0 is "No timer" and no rest of its own is the default; a level of 0 is no level.
-const markOf = (k, v) => (v == null || v === false || v.length === 0 || (k === 'level' && !Number(v)) ? null : JSON.stringify(v))
+const markOf = (k, v) => (k === 'media' ? hasMedia({ media: v }) : v == null || v === false || v.length === 0 || (k === 'level' && !Number(v)) ? null : JSON.stringify(v))
 const marksDiffer = (keys, now, base) => isObj(base) && keys.some(k => base[k] !== undefined && markOf(k, base[k]) !== markOf(k, now[k]))
 const marksMoved = (row, base) => marksDiffer(SET_MARKS, row, base) || (isObj(base) && isSideSet(row) && ['L', 'R'].some(sd => marksDiffer(SIDE_MARKS, row.sides[sd], base[sd])))
 
@@ -164,13 +173,53 @@ function setsMoved(ctx, op, entry, all = false, only = null) {
  * nobody gave is named too: one the person adds meanwhile is then their change. ctx: { S, unit?, speedUnit? }.
  */
 const NOT_GIVEN = { rir: null, rpe: null, incline: null }
-const marksOf = (keys, o) => Object.fromEntries(keys.map(k => [k, clone(o[k]) ?? null]))
+const marksOf = (keys, o) => Object.fromEntries(keys.map(k => [k, k === 'media' ? seenMedia(o) : clone(o[k]) ?? null]))
+/** Whether a set or an exercise has a photo or a video, for a `base`: true or null, never which. */
+export const seenMedia = o => (hasMedia(o) ? true : null)
 export function seenSet(ctx, e, row) {
   const v = readSet(ctx.S, e, row, ctx)
   const side = sd => ({ ...NOT_GIVEN, ...v[sd], ...marksOf(SIDE_MARKS, row.sides[sd]) })
   return { ...(v.L ? { ...v, L: side('L'), R: side('R') } : { ...NOT_GIVEN, ...v }), ...marksOf(SET_MARKS, row) }
 }
 export const seenSets = (ctx, e, rows = list(e.sets)) => rows.map(row => ({ sid: row.sid, ...seenSet(ctx, e, row) }))
+
+/* What an edit left behind. A way back that takes something out, or puts it as it was, does that only
+   while all of it is still as the edit left it: not just the values above, but the video of a set, the
+   note and the photos of an exercise, a field nobody has thought of yet. `base.left` of such an operation
+   is a digest of that, taken at the end of the batch. A digest, since pictures never leave the phone. */
+
+// The values are compared by movedOn, which knows about rounding; the rest is bookkeeping.
+const VALUE_KEYS = ['w', 'r', 'sec', 'min', 'speed', 'incline', 'm', 'done', 'rir', 'rpe', 'phase', 'warmup', 'side']
+const OWN_KEYS = ['sid', 'km', 'at', 'eat', 'weightOrigin', 'edited', 'planSec']
+const without = (o, keys) => Object.fromEntries(Object.entries(o || {}).filter(([k, v]) => !keys.includes(k) && !(k === 'type' && v === 'straight') && !((k === 'level' || k === 'incline') && !Number(v))))
+const rowWithout = (row, keys) => { const out = without(row, keys); return isSideSet(row) ? { ...out, sides: { L: without(row.sides.L, keys), R: without(row.sides.R, keys) } } : out }
+// One text for one content: keys in order, and nothing for what is empty.
+const plain = v => (Array.isArray(v) ? `[${v.map(plain).join()}]`
+  : isObj(v) ? `{${Object.keys(v).sort().filter(k => !(v[k] == null || v[k] === false || v[k].length === 0)).map(k => JSON.stringify(k) + ':' + plain(v[k])).join()}}` : JSON.stringify(v ?? null))
+function digest(v) {
+  let a = 0xdeadbeef, b = 0x41c6ce57
+  for (const c of plain(v)) { const n = c.codePointAt(0); a = Math.imul(a ^ n, 2654435761); b = Math.imul(b ^ n, 1597334677) }
+  a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909)
+  b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909)
+  return (4294967296 * (2097151 & b) + (a >>> 0)).toString(36)
+}
+const LEFT_ROW = [...VALUE_KEYS, ...OWN_KEYS]
+// Where the person is in the workout and how it is shown, its clock and its gym are no input into it.
+const SESSION_OWN = ['id', 'entries', 'cur', 'workoutView', 'collapseCompleted', 'applied', 'start', 'pausedAt', 'pausedMs', 'pauses', 'autoHoldsOff', 'gym', 'leftGymAt', 'bw', 'timer', 'unit']
+const sessionLeft = A => digest([without(A, SESSION_OWN), list(A.entries).map(e => [without(e, ['eid', 'sets', 'topW']), list(e.sets).map(r => rowWithout(r, OWN_KEYS))])])
+// The digest of what `op` would take, as it is in `A`; null for an operation without one.
+function leftOf(A, op) {
+  if (!isObj(op?.base)) return null
+  if (op.op === 'discard') return sessionLeft(A)
+  const e = findEntry(A, op.eid)
+  // An exercise that is put back over another one keeps the place and the superset of that one.
+  if (op.op === 'exercise_remove' || op.op === 'entry_put') return e ? digest([without(e, ['eid', 'sets', 'topW', ...(op.op === 'entry_put' ? ['sg'] : [])]), list(e.sets).map(r => [r.sid, rowWithout(r, LEFT_ROW)])]) : ''
+  if (op.op !== 'set_remove' && op.op !== 'sets_put') return null
+  const rows = !e ? [] : op.op === 'set_remove' ? rowsOfSet(e, op.sid) : list(op.rows).map(r => findSet(e, r?.sid)).filter(Boolean)
+  return rows.length ? digest(rows.map(r => rowWithout(r, LEFT_ROW))) : ''
+}
+/** The way back of a workout that was started: it goes only while it is as it was started. */
+export const sessionBack = A => ({ op: 'discard', base: { done: setsDoneActive(A), left: sessionLeft(A) } })
 
 const isWork = s => !isWarmupRow(s)
 // Working sets the way the person counts them: a hold per side is two rows and one set.
@@ -203,6 +252,10 @@ function entryOps(ctx, ops, more = {}) {
   const { changes, problems } = applyEntryOps(ctx.S, ctx.A, ops, { unit: ctx.unit, ...(ctx.speedUnit ? { speedUnit: ctx.speedUnit } : {}), now: ctx.now, past: false, ...more })
   return problems.length ? skip(problems[0].code, problemOf(problems[0])) : { changes }
 }
+const mediaStays = () => skip(HAS_MEDIA, { problem: 'there are photos or a video on it, and an undo would not bring them back', hint: 'tell the user that, and pass allow_done: true only if they still want it' })
+const mediaMoved = (op, e) => op.base?.media !== undefined && markOf('media', op.base.media) !== hasMedia(e)
+// The set ids with a photo or a video in an exercise, and '' for the exercise itself.
+const mediaIn = e => (e ? [...(hasMedia(e) ? [''] : []), ...list(e.sets).filter(hasMedia).map(s => s.sid)] : [])
 const missing = (ctx, op) => skip('not_found', { problem: findEntry(ctx.A, op.eid) ? 'this set is not in the workout any more' : 'this exercise is not in the workout any more' })
 const afterOf = (entry, i) => (i > 0 ? entry.sets[i - 1].sid : null)
 // The marker (whose turn it is) stays on its exercise through a change of the list.
@@ -230,10 +283,17 @@ const RUN = {
       if (typing(ctx.focus, op.eid, mate.sid) || setsMoved(ctx, op, e, true, rowsOfSet(e, op.sid))) return skip(KEPT)
       if (rowDone(mate) && op.allow_done !== true) return skip('set_done')
     }
-    const before = readSet(ctx.S, e, row, ctx), from = setSpanAt(e.sets, e.sets.indexOf(row))[0]
+    const before = readSet(ctx.S, e, row, ctx), rows = clone(rowsOfSet(e, op.sid)), from = afterOf(e, setSpanAt(e.sets, e.sets.indexOf(row))[0])
     const done = entryOps(ctx, [op])
     if (done.skipped) return done
-    const row2 = findSet(findEntry(ctx.A, op.eid), op.sid), after = readSet(ctx.S, findEntry(ctx.A, op.eid), row2, ctx)
+    const e2 = findEntry(ctx.A, op.eid), now = rowsOfSet(e2, op.sid)
+    // A set that changed its kind went to the edge of the warm-ups, and a warm-up keeps only its weight and
+    // reps: the way back has the rows as they were. A picture of the set never leaves the phone, so it stays.
+    if (rows.length === now.length && isWarmupRow(rows[0]) !== isWarmupRow(now[0])) {
+      now.forEach((r, i) => Object.assign(r, own(rows[i])))
+      return { ...done, inverse: [rowsBack(ctx, e2, now, rows, from)], set: true }
+    }
+    const row2 = findSet(e2, op.sid), after = readSet(ctx.S, e2, row2, ctx)
     const effort = a => (both === fields ? {} : { rir: a.rir ?? null, rpe: a.rpe ?? null })
     const back = (b, a, side) => {
       const was = Object.fromEntries(both.filter(k => (b[k] == null) !== (a[k] == null) || !same(b[k], a[k])).map(k => [k, b[k] ?? null]))
@@ -242,18 +302,8 @@ const RUN = {
       return Object.keys(was).length ? [{ op: 'set_update', eid: op.eid, sid: op.sid, ...(side ? { side } : {}), ...was, base: { ...pick(a, fields), ...effort(a), ...(fields.includes('incline') ? { incline: a.incline ?? null } : {}), done: a.done }, ...(a.done ? { allow_done: true } : {}) }] : []
     }
     const inverse = before.L
-      ? [...['L', 'R'].filter(sd => !op.side || sd === op.side).flatMap(sd => back({ ...before[sd], type: undefined }, { ...after[sd], type: undefined }, sd)),
-        ...(before.type !== after.type ? [{ op: 'set_update', eid: op.eid, sid: op.sid, type: before.type, base: { type: after.type, done: after.done }, ...(after.done ? { allow_done: true } : {}) }] : [])]
+      ? ['L', 'R'].filter(sd => !op.side || sd === op.side).flatMap(sd => back({ ...before[sd], type: undefined }, { ...after[sd], type: undefined }, sd))
       : back(before, after)
-    // A set that changed its kind went to the edge of the warm-ups: back to its place too. One that is a
-    // warm-up now is a working set again first, since only that takes an effort.
-    if (before.type !== after.type) {
-      if (after.type === 'warmup') inverse.sort((a, b) => (b.type !== undefined) - (a.type !== undefined))
-      const yes = after.done || (mate && rowDone(mate)) ? { allow_done: true } : {}
-      for (const o of inverse) if (o.type !== undefined) Object.assign(o, yes)
-      const e2 = findEntry(ctx.A, op.eid)
-      if (setSpanAt(e2.sets, e2.sets.indexOf(row2))[0] !== from) inverse.push({ op: 'set_move', eid: op.eid, sid: op.sid, to: from, ...yes })
-    }
     return { ...done, inverse, set: true }
   },
 
@@ -274,7 +324,8 @@ const RUN = {
     // Everything that goes: both sides, whichever one is named, and the other row of a hold per side.
     const rows = rowsOfSet(e, op.sid), whole = { ...op, side: undefined }
     if (rows.some(r => typing(ctx.focus, op.eid, r.sid)) || setsMoved(ctx, op, e, true, rows)) return skip(KEPT)
-    const no = setGuard(ctx, whole, e, row, SET_VALUES) || (marksMoved(row, op.base) ? KEPT : null)
+    const no = marksMoved(row, op.base) ? KEPT : setGuard(ctx, whole, e, row, SET_VALUES)
+    if (no !== KEPT && op.allow_done !== true && rows.some(hasMedia)) return mediaStays()
     if (no) return skip(no)
     if (op.allow_done !== true && rows.some(r => rowDone(r))) return skip('set_done')
     const inverse = [takenOut(e, e.sets.indexOf(row))]
@@ -292,9 +343,12 @@ const RUN = {
     const logged = rows.some(r => rowDone(r))
     if (logged && op.allow_done !== true) return skip('set_done')
     const from = e.sets.indexOf(rows[0])
-    const done = entryOps(ctx, [op])
+    // An order with a warm-up behind a working set is refused, but one that was there is given back
+    // (`as_was`, which only an inverse has).
+    const odd = e.sets.some((r, i) => i > 0 && isWarmupRow(r) && !isWarmupRow(e.sets[i - 1]))
+    const done = op.as_was === true && Number.isInteger(op.to) ? placeRows(e, rows, op) : entryOps(ctx, [op])
     if (done.skipped) return done
-    return { ...done, inverse: done.changes.length ? [{ op: 'set_move', eid: op.eid, sid: op.sid, to: from, base: { done: rowDone(row), sets: rows.map(r => ({ sid: r.sid, done: rowDone(r) })) }, ...(logged ? { allow_done: true } : {}) }] : [] }
+    return { ...done, inverse: done.changes.length ? [{ op: 'set_move', eid: op.eid, sid: op.sid, to: from, ...(odd ? { as_was: true } : {}), base: { done: rowDone(row), sets: rows.map(r => ({ sid: r.sid, done: rowDone(r) })) }, ...(logged ? { allow_done: true } : {}) }] : [] }
   },
 
   exercise_replace(ctx, op) {
@@ -303,6 +357,11 @@ const RUN = {
     if (typing(ctx.focus, op.eid) || (op.base?.exercise != null && op.base.exercise !== e.id)) return skip(KEPT)
     if (setsMoved(ctx, op, e)) return skip(KEPT)
     const was = entryOut(e), had = new Set(ctx.A.entries.map(x => x.eid)), logged = doneRows(e) > 0
+    // One with logged sets stays, with all that is on it, unless there is a yes to change done work.
+    if (!logged || op.allow_done === true) {
+      if (mediaMoved(op, e)) return skip(KEPT)
+      if (op.allow_done !== true && mediaIn(e).length) return mediaStays()
+    }
     // With a yes to change done work the sets that are done go over to the other exercise ("that was
     // the seated machine"). Without it they stay, and the other exercise comes in next to them.
     const done = entryOps(ctx, [op], logged && op.allow_done === true ? { past: true } : {})
@@ -331,9 +390,10 @@ const RUN = {
     const e = findEntry(ctx.A, op.eid)
     if (!e) return missing(ctx, op)
     if (typing(ctx.focus, op.eid) || (op.base?.exercise != null && op.base.exercise !== e.id)) return skip(KEPT)
-    if (setsMoved(ctx, op, e, true)) return skip(KEPT)
     const n = doneRows(e)
-    if (n && (op.allow_done !== true || (Number.isInteger(op.base?.done) && op.base.done < n))) return skip(Number.isInteger(op.base?.done) && op.base.done < n ? KEPT : 'set_done')
+    if (setsMoved(ctx, op, e, true) || mediaMoved(op, e) || (Number.isInteger(op.base?.done) && op.base.done < n)) return skip(KEPT)
+    if (op.allow_done !== true && mediaIn(e).length) return mediaStays()
+    if (n && op.allow_done !== true) return skip('set_done')
     const at = ctx.A.entries.indexOf(e)
     // A superset of two is none without one of them (history.js cleanupSg): who else was in it.
     const mates = e.sg ? ctx.A.entries.filter(x => x !== e && x.sg === e.sg).map(x => x.eid) : []
@@ -395,6 +455,7 @@ const RUN = {
     } else {
       const rows = rowsOverCount(e, op.count)
       if (rows.some(r => rowDone(r) || typing(ctx.focus, op.eid, r.sid)) || setsMoved(ctx, op, e, true, rows)) return skip(KEPT)
+      if (op.allow_done !== true && rows.some(hasMedia)) return mediaStays()
       for (const [s, c] of workSpans(e).slice(op.count).reverse()) { inverse.unshift(takenOut(e, s)); e.sets.splice(s, c) }
       e.topW = bestWeightForEntry(e) || null
     }
@@ -424,6 +485,7 @@ const RUN = {
   discard(ctx, op) {
     const done = setsDoneActive(ctx.A)
     if (Number.isInteger(op.base?.done) && op.base.done < done) return skip(KEPT)
+    if (op.base?.left !== undefined && ctx.focus.length) return skip(KEPT)
     ctx.effects.discard = true
     return { changes: [{ op: op.op, what: 'workout', before: 'in progress', after: 'discarded' }], inverse: [{ op: 'start', session: sessionSnapshot(ctx.S) }] }
   },
@@ -432,6 +494,7 @@ const RUN = {
   sets_put(ctx, op) {
     const e = findEntry(ctx.A, op.eid)
     if (!e) return missing(ctx, op)
+    if (isObj(op.base)) return rowsAsWere(ctx, op, e)
     const rows = list(op.rows).filter(r => isObj(r) && !findSet(e, r.sid)).map(setOut)
     if (!rows.length) return skip(KEPT)
     const after = op.after == null ? -1 : e.sets.findIndex(s => s.sid === op.after)
@@ -448,10 +511,10 @@ const RUN = {
       if (!e) return missing(ctx, op)
       if (typing(ctx.focus, op.eid) || (op.base?.exercise != null && op.base.exercise !== e.id) || doneRows(e) > (op.base?.done || 0) || setsMoved(ctx, op, e, true)) return skip(KEPT)
       const was = entryOut(e)
-      // Its place and its superset are what they are now.
-      const { sg: _sg, ...own } = put
-      for (const k of Object.keys(e)) if (k !== 'sg' && k !== 'media') delete e[k]
-      Object.assign(e, own, { eid: op.eid })
+      // Its place and its superset are what they are now, and so is what the snapshot does not tell.
+      const { sg: _sg, ...old } = put, here = new Map(e.sets.map(r => [r.sid, own(r)]))
+      for (const k of ENTRY_KEYS) if (k !== 'sg') delete e[k]
+      Object.assign(e, old, { eid: op.eid, sets: old.sets.map(r => ({ ...here.get(r.sid), ...r })) })
       ensureIds(A)
       return { changes: [{ op: op.op, eid: op.eid, what: 'exercise', before: { id: was.id }, after: { id: e.id } }], inverse: [{ op: 'entry_put', eid: op.eid, entry: was, base: { exercise: e.id, done: doneRows(e), sets: seenSets(ctx, e) } }] }
     }
@@ -467,6 +530,33 @@ const RUN = {
   },
 }
 
+// What a row has that the snapshot does not tell: a picture or a video of the set, the heart rate.
+const own = row => Object.fromEntries(Object.entries(row).filter(([k]) => !SET_KEYS.includes(k)))
+// sets_put with a `base`: the rows are there, and become what they were, in the place they had.
+function rowsAsWere(ctx, op, e) {
+  const was = list(op.rows).filter(isObj), here = was.map(r => findSet(e, r.sid))
+  if (!here.length || here.some(r => !r)) return missing(ctx, { ...op, sid: was[0]?.sid })
+  if (here.some(r => typing(ctx.focus, op.eid, r.sid)) || setsMoved(ctx, op, e, true, here)) return skip(KEPT)
+  if (op.allow_done !== true && here.some(r => rowDone(r))) return skip('set_done')
+  const from = afterOf(e, e.sets.indexOf(here[0])), before = here.map(r => readSet(ctx.S, e, r, ctx))
+  const rows = was.map((r, i) => ({ ...own(here[i]), ...setOut(r) })), rest = e.sets.filter(s => !here.includes(s))
+  const after = op.after == null ? -1 : rest.findIndex(s => s.sid === op.after)
+  rest.splice(op.after != null && after < 0 ? rest.length : after + 1, 0, ...rows)
+  e.sets = rest
+  e.topW = bestWeightForEntry(e) || null
+  return { changes: rows.map((r, i) => ({ op: op.op, eid: op.eid, sid: r.sid, what: 'set as it was', before: before[i], after: readSet(ctx.S, e, r, ctx) })), inverse: [rowsBack(ctx, e, rows, here, from)] }
+}
+// The way back of `rows` that were something else (`was`), behind the set `after`.
+const rowsBack = (ctx, e, rows, was, after) => ({ op: 'sets_put', eid: e.eid, after, rows: was.map(setOut), base: { sets: seenSets(ctx, e, rows) }, ...yesIf(rows.some(r => rowDone(r))) })
+// Moves the rows of one set to `op.to`, whatever the order that gives, but never into a hold per side.
+function placeRows(e, rows, op) {
+  const from = e.sets.indexOf(rows[0]), next = e.sets.filter(s => !rows.includes(s))
+  let to = Math.max(0, Math.min(op.to, next.length))
+  if (to < next.length && setSpanAt(next, to)[0] !== to) to++
+  next.splice(to, 0, ...rows)
+  e.sets = next
+  return { changes: to === from ? [] : [{ op: op.op, eid: op.eid, sid: op.sid, what: 'place', before: from, after: to }] }
+}
 // The way back of a set taken out, its rows as they were.
 function takenOut(e, i) {
   const [start, count] = setSpanAt(e.sets, i)
@@ -489,7 +579,7 @@ const addedBack = (ctx, e, had) => e.sets.filter((s, i) => !had.has(s.sid) && se
  * `timer` (null when no rest runs, leave it out when that is not known).
  *
  * → { status: 'applied' | 'partial' | 'rejected' | 'expired', parts, inverse, sessionId, effects }
- * A part: { i, op, eid?, sid?, exercise?, status: 'applied' | 'skipped', reason?, changes? }.
+ * A part: { i, op, eid?, sid?, exercise?, status: 'applied' | 'skipped', reason?, changes?, media_lost? }.
  * `inverse`: operations that take the applied parts back, for a batch of their own.
  */
 export function applySessionBatch(S, batch, { focus = [], unit, speedUnit, now = Date.now(), timer } = {}) {
@@ -512,7 +602,10 @@ export function applySessionBatch(S, batch, { focus = [], unit, speedUnit, now =
       if (op.session.unit && op.session.unit !== (S.unit === 'lb' ? 'lb' : 'kg')) return refuse('unit_changed', { problem: 'the profile changed between kg and lb since this workout was discarded' })
       if (list(S.workouts).some(w => w?.id === op.session.id)) return refuse('session_finished', { problem: 'this workout is saved already' })
       // A rest that ran when the snapshot was taken is over, and is no part of the workout.
-      const { timer: _timer, ...session } = op.session
+      // Where a set or an exercise had photos or a video the snapshot says only that: they are gone.
+      const { timer: _timer, ...rest } = op.session
+      const bare = o => { if (o?.media !== true) return o; const { media: _media, ...x } = o; return x }
+      const session = { ...rest, entries: rest.entries.map(e => (Array.isArray(e?.sets) ? { ...bare(e), sets: e.sets.map(bare) } : bare(e))) }
       effects.restore = session
       return { status: 'applied', parts: [{ i: 0, op: 'start', status: 'applied', changes: [{ op: 'start', what: 'workout', before: null, after: 'back in progress' }] }], inverse: [{ op: 'discard', base: { done: setsDoneActive(op.session) } }], effects, sessionId: op.session.id }
     }
@@ -532,7 +625,7 @@ export function applySessionBatch(S, batch, { focus = [], unit, speedUnit, now =
   ensureIds(A, { derived: true })
   const ctx = { S, A, focus: [].concat(focus || []), now, effects, timer, unit: unit || batch.unit || S.unit, speedUnit: speedUnit || batch.speedUnit }
   // The exercises as the batch found them, where an operation says which sets its author saw (setsMoved).
-  ctx.first = ops.some(o => Array.isArray(o?.base?.sets)) ? { entries: clone(A.entries) } : null
+  ctx.first = ops.some(o => Array.isArray(o?.base?.sets) || o?.base?.left !== undefined) ? { ...A, entries: clone(A.entries) } : null
   const inverse = []
   const parts = ops.map((op, i) => {
     const name = op?.op
@@ -543,12 +636,16 @@ export function applySessionBatch(S, batch, { focus = [], unit, speedUnit, now =
     // Named before it may be taken out: which set of the exercise this was, for the notice.
     const n = entry && op.sid != null ? setNo(entry, op.sid) : null
     if (n) Object.assign(head, n)
-    const r = run(ctx, op)
+    // Judged by how the batch found it: its own operations before this one are part of the way back.
+    const media = mediaIn(entry)
+    const left = op.base?.left !== undefined ? leftOf(ctx.first, op) : null
+    const r = left && left !== op.base.left ? skip(KEPT) : run(ctx, op)
     if (r.skipped) { const { skipped, ...why } = r; return { ...head, status: 'skipped', ...why, reason: skipped } }
     inverse.unshift(...(r.inverse || []))
     const after = (r.eid || op.eid) != null ? findEntry(A, r.eid || op.eid) : null
-    return { ...head, ...(r.eid ? { eid: r.eid } : {}), ...(after || r.exercise ? { exercise: r.exercise || after.id } : {}), status: 'applied', changes: r.changes }
+    return { ...head, ...(r.eid ? { eid: r.eid } : {}), ...(after || r.exercise ? { exercise: r.exercise || after.id } : {}), status: 'applied', changes: r.changes, ...(media.some(id => !mediaIn(findEntry(A, op.eid)).includes(id)) ? { media_lost: true } : {}) }
   })
+  for (const o of inverse) { const left = leftOf(A, o); if (left !== null) o.base.left = left }
   const ok = parts.filter(p => p.status === 'applied').length
   return { status: ok === parts.length ? 'applied' : ok ? 'partial' : 'rejected', parts, inverse, effects, sessionId: A.id }
 }

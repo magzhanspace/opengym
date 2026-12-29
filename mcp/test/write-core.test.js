@@ -34,11 +34,12 @@ async function stub(doc, { journal = true } = {}) {
       s.before?.()
       s.before = null
       if (body.baseRev !== s.rev) return send(409, { error: 'conflict', rev: s.rev, state: s.doc })
+      if (s.takesNothing) return send(200, { ok: true, unchanged: true, rev: s.rev })
       s.doc = body.state
       s.rev++
       const id = 'c' + s.puts.length
-      if (journal) s.changes.push({ id, rev: s.rev, idem: body.change.idem, result: body.change.result })
-      return send(200, { ok: true, rev: s.rev, ...(journal ? { change_id: id } : {}) })
+      if (journal && !s.rolledBack) s.changes.push({ id, rev: s.rev, idem: body.change.idem, result: body.change.result })
+      return send(200, { ok: true, rev: s.rev, ...(journal && !s.rolledBack ? { change_id: id } : {}) })
     }
     send(404, { error: 'not found' })
   })
@@ -108,6 +109,74 @@ describe('one path for every write', () => {
       expect(e).toMatchObject({ code: 'ENOJOURNAL', message: expect.stringMatching(/nothing was (deleted|saved)/i) })
     })
 
+    // The server was rolled back between the question whether it keeps a copy and the save.
+    describe('no copy was kept after all', () => {
+      const at = Date.parse('2026-10-20T10:00:00Z')
+      const whole = (sets, entry = {}, over = {}) => ({ id: 'w9', d: '2026-10-20', start: at, end: at + 45 * 60000, name: 'Push', routineIds: ['r1'], routineId: 'r1', prs: ['0025'], bw: 80, vol: 1, note: 'good', entries: [{ id: '0025', eid: 'e1', topW: 100, target: { id: '0025', sets: 3 }, note: 'slow', sets, ...entry }], ...over })
+      const lose = async w => {
+        api.doc = { ...DOC(), tz: 'UTC', workouts: [structuredClone(w)] }
+        api.rolledBack = true
+        const r = await del()
+        expect(r).toMatchObject({ saved: true, change_id: null, undoable: false, unit: 'kg', warning: expect.stringMatching(/no copy/) })
+        expect(r.restore).toBeUndefined()
+        expect(api.doc.workouts).toEqual([])
+        return r
+      }
+      const set = o => ({ w: 100, r: 5, done: true, sid: 's1', at: at + 1, ...o })
+
+      test('what log_workout carries whole comes with the call that writes it', async () => {
+        const w = whole([set({ rir: 0 }), set({ w: 97.5, r: 8, failure: true, rpe: 9.5 }), set({ w: 0, r: 12, weightOrigin: 'manual' })])
+        const r = await lose(w)
+        expect(r).not.toHaveProperty('cannot_log_again')
+        expect(r.deleted_workout).toEqual(w)
+        expect(r.log_again).toMatchObject({ date: w.d, start: '10:00', duration_min: 45, name: 'Push', note: 'good', bodyweight: 80, unit: 'kg' })
+        expect((await logWorkout.handler(r.log_again, { env: api.env })).saved).toBe(true)
+        const [now] = api.doc.workouts
+        expect([now.d, now.start, now.end, now.name, now.note, now.bw, now.entries[0].note]).toEqual([w.d, w.start, w.end, w.name, w.note, w.bw, 'slow'])
+        expect(now.entries[0].sets).toEqual([{ w: 100, r: 5, done: true, rir: 0 }, { w: 97.5, r: 8, done: true, failure: true, rpe: 9.5 }, { w: 0, r: 12, done: true }])
+      })
+
+      test('warm-ups, one side left out, tempo and a rest of its own: no call is offered, the record is handed over whole', async () => {
+        const w = whole([
+          set({ w: 6, r: 5, warmup: true }),
+          set({ w: 12, r: 15, done: false, tempo: '3-1-1-0', restSec: 45, sides: { L: { w: 12, r: 8, done: true }, R: { w: 16, r: 7, done: false } } }),
+        ])
+        const r = await lose(w)
+        expect(r).not.toHaveProperty('log_again')
+        expect(r.cannot_log_again).toEqual(['warm-up sets', 'reps per side', 'tempo', 'rest per set'])
+        for (const why of r.cannot_log_again) expect(r.warning).toContain(why)
+        expect(r.warning).not.toMatch(/`log_again`/)
+        expect(r.deleted_workout).toEqual(w)
+      })
+
+      test('anything else log_workout would drop or change is a reason, one nobody thought of too', async () => {
+        const why = async (...a) => { const r = await lose(whole(...a)); expect(r.log_again).toBeUndefined(); return r.cannot_log_again }
+        expect(await why([set(), set({ done: false })])).toEqual(['sets that were not done'])
+        expect(await why([set({ type: 'dropset', drops: [{ w: 80, r: 5 }] })])).toEqual(['drop sets and rest-pause'])
+        expect(await why([set({ note: 'grip', tag: 'pause' })])).toEqual(['notes on a set', 'tags on a set'])
+        expect(await why([set({ somethingNew: 1 })])).toEqual(['somethingNew'])
+        expect(await why([set()], { sg: 'a', noProg: true })).toEqual(['supersets', 'not counted for progression'])
+        expect(await why([set()], {}, { hr: { avg: 120 }, circuits: [{ rounds: 3 }] })).toEqual(['heart rate', 'circuits'])
+        expect(await why([set({ r: 5.5 })])).toEqual([expect.stringMatching(/reps/)])
+        expect(await why([set()], { note: 'n'.repeat(281) })).toEqual(['the note of an exercise'])
+        expect(await why([set()], { target: { id: '0025', dbLoad: 'each' } })).toEqual(['what a weight counts'])
+        // Said then and not now: the same numbers would count as another weight.
+        expect(await why([set()], { target: { id: '0025', loadType: 'per_side', loadBase: 20 } })).toEqual(['what a weight counts'])
+        expect(await why([set()], {}, { end: undefined })).toEqual(['when it was and how long it took'])
+        expect(await why([set()], {}, { gym: { id: 'gone', name: 'Old gym' } })).toEqual([expect.stringMatching(/gym/)])
+      })
+
+      test('cardio keeps its distance, and a form video is counted out, never handed over', async () => {
+        const run = whole([{ min: 30, speed: 10, km: 5, incline: 1, done: true }], { id: '3666', target: { id: '3666', mode: 'cardio' } })
+        const r = await lose(run)
+        expect(r.cannot_log_again).toBeUndefined()
+        expect(r.log_again.exercises[0].sets).toEqual([{ minutes: 30, distance: 5, incline: 1 }])
+        const v = await lose(whole([set({ media: [{ kind: 'video', hash: 'a'.repeat(64) }] })]))
+        expect(v.cannot_log_again).toEqual(['photos and videos'])
+        expect(JSON.stringify(v)).not.toMatch(/a{64}/)
+      })
+    })
+
     test('a routine is deleted by an older server as before, and the answer says it does not come back', async () => {
       const p = { routine_id: 'r1', confirm: true, expected_revision: 7 }
       const yes = await deleteRoutineTool.handler({ ...p, dry_run: true }, { env: api.env })
@@ -163,6 +232,32 @@ describe('one path for every write', () => {
     const r = await update({ name: 'Push' })
     expect(r).toMatchObject({ saved: false, unchanged: true, revision: 7 })
     expect(api.puts).toHaveLength(0)
+  })
+
+  test('a tool that says what it changed, and left the profile as it was, saved nothing', async () => {
+    const write = change => writeProfile({ tool: 't', env: api.env, change: S => { change(S); return { summary: 'Did', changed: [{ what: 'x', before: 1, after: 2 }], shown: { id: 'r1' } } } })
+    const none = { saved: false, unchanged: true, changed: [], change_id: null, revision: 7, id: 'r1', undo: expect.stringMatching(/undo_last_change/) }
+    // Only stamps, the sync's own notes and the order of keys.
+    expect(await write(S => {
+      S._ts = 99; S.edited = { week: 99 }; S.deleted = { workouts: { w1: -99 } }
+      const { id, ...r } = S.routines[0]
+      S.routines[0] = { ...r, _ts: 99, _f: { name: 99 }, id }
+      S.gymNotes = { 'g|1': { _ts: 99 } }
+    })).toMatchObject(none)
+    expect(api.puts).toHaveLength(0)
+    // The server compares too, and what it did not take is not called saved.
+    api.takesNothing = true
+    expect(await write(S => { S.restSec = 1 })).toMatchObject(none)
+    expect(api.puts).toHaveLength(1)
+    api.takesNothing = false
+    for (const real of [S => { S.routines[0].ex.push({ id: '2265' }) }, S => { S.week[1] = [] }, S => { S.bodyweight = [{ d: '2026-10-20', w: 80, t: 5 }] }, S => { S.bodyweight[0].ins = [{ id: 'a', at: '07:00', w: 80, t: 5 }] }]) {
+      expect(await write(real)).toMatchObject({ saved: true, change_id: expect.any(String) })
+    }
+  })
+
+  test('saved without an entry in the journal: an undo would take back another change, and the answer says so', async () => {
+    api.rolledBack = true
+    expect(await update({ name: 'Press' })).toMatchObject({ saved: true, change_id: null, undoable: false, warning: expect.stringMatching(/undo_last_change.*earlier/) })
   })
 
   test('the same key twice is one change, and the answer is the first one', async () => {

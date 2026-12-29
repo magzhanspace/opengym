@@ -73,7 +73,11 @@ describe.skipIf(!HAVE_API)('gyms', () => {
     const r = await ai('find_substitutes', { exercise_id: '0025', gym_id: 'Home' })
     expect(r).toMatchObject({ unit: 'kg', at: { gym_id: home }, exercise: { available: false, missing: ['barbell'] } })
     expect(r.substitutes.find(x => x.id === '0289')).toMatchObject({ match: 'same_movement', available: true, max_load: 15, working_weight: 24, fits: false, nearest: 15, done_before: true, last_done: '2026-12-01' })
-    expect((await ai('find_substitutes', { exercise_id: '0025', equipment: ['bench'], dumbbell_max: 40, limit: 15 })).substitutes.find(x => x.id === '0289')).toMatchObject({ fits: true })
+    expect((await ai('find_substitutes', { exercise_id: '0025', equipment: ['bench'], dumbbell_max: 24, limit: 15 })).substitutes.find(x => x.id === '0289')).toMatchObject({ fits: true })
+    // Under the heaviest dumbbell nobody said what there is.
+    expect((await ai('find_substitutes', { exercise_id: '0025', equipment: ['bench'], dumbbell_max: 40, limit: 15 })).substitutes.find(x => x.id === '0289')).toMatchObject({ fits: null, max_load: 40 })
+    // 24 is under the heaviest of the big gym, and no dumbbell there weighs that.
+    expect((await ai('find_substitutes', { exercise_id: '0025', gym_id: 'big', limit: 15 })).substitutes.find(x => x.id === '0289')).toMatchObject({ fits: false, nearest: 20, max_load: 30 })
     expect((await ai('find_substitutes', { exercise_id: '0025', gym_id: home, equipment: [] })).problems[0].code).toBe('choose_one')
     expect((await ai('find_substitutes', { exercise_id: 'press' })).problems[0].candidates.length).toBeGreaterThan(1)
     // Without Workouts nothing is said about what was done.
@@ -82,6 +86,38 @@ describe.skipIf(!HAVE_API)('gyms', () => {
     expect(p.history_hidden).toMatch(/Workouts/)
     expect(JSON.stringify(p)).not.toMatch(/done_before|working_weight/)
   })
+
+  test('a pair of dumbbells replaced by an exercise that counts one, and a gym without the machines of another', async () => {
+    const pair = { ...DOC(), dbLoad: { '0289': { mode: 'total', _ts: T } }, stackWeights: { '0198': { unit: 'kg', weights: [10, 50], _ts: T } } }
+    pair.workouts[0].entries[0] = { id: '0289', target: { id: '0289', dbLoad: 'total' }, sets: [{ w: 30, r: 8, done: true }] }
+    pair.equipProfiles[0].stackWeights = pair.stackWeights
+    const two = await startServer({ [UID]: pair })
+    try {
+      const it = await two.assistant((await two.token(UID, { ...ALL, setup: 'apply' })).token)
+      const made = await it('create_gym', { name: 'Home', equipment: ['bench'], dumbbells: { weights: [5, 10, 15] } })
+      expect(made).toMatchObject({ saved: true, gym: { stacks: [] } })
+      expect(made.warnings).toBeUndefined()
+      const r = await it('find_substitutes', { exercise_id: '0289', gym_id: 'Home', limit: 15 })
+      expect(r.exercise).toMatchObject({ working_weight: 30, max_load: 30, fits: true })
+      const bells = r.substitutes.filter(x => x.weight_from === 'replaced_exercise')
+      expect(bells.length).toBeGreaterThan(0)
+      for (const x of bells) expect(x).toMatchObject({ working_weight: 15, max_load: 15, fits: true })
+    } finally { await two.stop() }
+  }, 30000)
+
+  test('find_substitutes: plates per side from a 20 bar, told for the 15 one there, with what they were', async () => {
+    const doc = { ...DOC(), loadType: { '0025': { mode: 'per_side', _ts: T } } }
+    doc.workouts[0].entries[0] = { id: '0025', target: { id: '0025', loadType: 'per_side', loadBase: 20, loadUnit: 'kg' }, sets: [{ w: 25, r: 8, done: true }] }
+    const bars = await startServer({ [UID]: doc })
+    try {
+      const it = await bars.assistant((await bars.token(UID, ALL)).token)
+      const { exercise } = await it('find_substitutes', { exercise_id: '0025' })
+      expect(exercise).toMatchObject({ working_weight: 27.5, recounted: { from_weight: 25, from_base_weight: 20, to_base_weight: 15 } })
+      expect((await it('find_substitutes', { exercise_id: '0025', equipment: ['barbell', 'bench'] })).exercise).not.toHaveProperty('recounted')
+      const plans = await bars.assistant((await bars.token(UID, { plans: 'view' })).token)
+      expect(JSON.stringify(await plans('find_substitutes', { exercise_id: '0025' }))).not.toMatch(/recounted/)
+    } finally { await bars.stop() }
+  }, 30000)
 
   test('update_gym changes only what is named', async () => {
     const before = srv.stored(UID)

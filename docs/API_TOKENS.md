@@ -40,7 +40,7 @@ journal, for removed workouts it lists and for an undo.
 
 Other settings, such as units, the week start and progression defaults ride along with any token that
 sees anything (they are needed to read the rest the way the app does) and are never writable. The
-time zone of your device (`tz`) goes to every token but one that only sees Notes.
+time zone of your device (`tz`) goes to every token but one that only sees Notes and may not change them.
 Never in any token's read: progress photos, the profile picture, the Coach's conversation,
 linked services and the server's sync bookkeeping. Workouts may name a photo
 or video by its hash; the file itself needs a signed-in session.

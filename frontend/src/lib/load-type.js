@@ -106,7 +106,7 @@ export function restampBase(s, exId) {
   for (const e of s.active.entries || []) {
     if (e?.id !== exId || e.target?.loadType !== 'per_side') continue
     const { loadBase: _b, ...target } = e.target
-    e.target = base != null ? { ...target, loadBase: base } : target
+    e.target = { ...target, ...(base != null ? { loadBase: base } : {}), loadUnit: s.unit === 'lb' ? 'lb' : 'kg' }
   }
 }
 

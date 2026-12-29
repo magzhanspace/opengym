@@ -14,8 +14,9 @@ import { isSideSet, isWarmupRow, hasCompletedWork } from '../../frontend/src/lib
 import { best1RM, bestSetOf, formulaOf } from '../../frontend/src/lib/onerm.js'
 import { savedEntryRecords } from '../../frontend/src/lib/set-records.js'
 import { policyFor, profileRule } from '../../frontend/src/lib/progression.js'
-import { entryDbLoad } from '../../frontend/src/lib/dumbbells.js'
-import { loadTypeOf, entryLoadType, loadTypeFields } from '../../frontend/src/lib/load-type.js'
+import { entryReading } from '../../frontend/src/lib/dumbbells.js'
+import { loadTypeOf, loadTypeFields } from '../../frontend/src/lib/load-type.js'
+import { syncKeyOf } from '../../frontend/src/lib/workout-date.js'
 import { withIds } from '../../frontend/src/lib/session-ids.js'
 import { isArchived } from '../../frontend/src/lib/routine-archive.js'
 
@@ -69,7 +70,7 @@ export const getExercise = {
         ...text,
         ...traitsOf(ex), mode, secondary_muscles: smOf(ex),
         unit: S.unit || 'kg',
-        ...(mode === 'reps' ? loadTypeFields(loadTypeOf(S, ex.id)) : {}),
+        ...(mode !== 'cardio' ? loadTypeFields(loadTypeOf(S, ex.id)) : {}),
         ...(may('workouts') ? { last_done: lastTime(S, ex.id) } : {}),
         ...(note ? { note } : {}),
         ...(may('plans') ? {
@@ -89,7 +90,7 @@ function lastTime(S, id) {
   if (!date) return null
   const w = S.workouts.filter(x => x.d === date && (x.entries || []).some(e => e.id === id && (e.sets || []).some(hasCompletedWork))).sort((a, b) => workoutAt(b) - workoutAt(a))[0]
   return {
-    date, workout_id: w.id || null,
+    date, workout_id: syncKeyOf(w),
     sets: w.entries.filter(e => e.id === id).flatMap(e => { const v = entryView(e, S); return v.sets.filter((_, i) => hasCompletedWork(e.sets[i]) && !isWarmupRow(e.sets[i])).map(s => s.label) }),
   }
 }
@@ -119,7 +120,7 @@ export const getExerciseHistory = {
     'Every time the user did one exercise, newest first, in one call. Use it for "how did my bench go this month", before advising a weight, and to find the set to correct with update_workout (it takes the workout_id, eid and sid given here).',
     'Each item is the exercise in one workout: `date`, `workout_id`, `eid`, the exercise\'s `note` that day, `estimated_1rm` from its best set, `pr: true` when the workout counts as a weight record of it, and `sets`, each with `sid`, `done`, `type` (work or warmup), `w` weight, `r` reps, `sec` seconds, `rir` or `rpe` when rated, its note, and `record`: what that set beat at the time (weight, reps, e1rm, volume).',
     '`load_type` says what the weights of that day counted (total, per_side with `base_weight`, per_hand, bodyweight_plus, assisted, unknown): do not compare numbers of different types.',
-    'A set done on each side has `L` and `R` with their own numbers; its `r` is both sides together.',
+    'A set done on each side has `L` and `R` with their own numbers; its `r` is both sides together. A hold done side after side is a set for each, with `side`.',
     'Weights are in `unit`, the profile\'s. `matching_count` is how many there are in the range, `truncated` says the limit cut the list.',
     'Example: { "exercise_id": "0025", "from": "2026-01-01", "limit": 10 }. Reads only.',
   ].join(' '),
@@ -148,14 +149,13 @@ export const getExerciseHistory = {
         best_1rm: best ? { est: best.est, w: best.w, r: best.r, date: best.d, formula } : null,
         total_count: every.length, matching_count: matching.length, returned_count: shown.length, truncated: shown.length < matching.length,
         history: shown.map(({ w, e }) => {
-          const v = entryView(e, S), est = bestSetOf(e, formula), kinds = savedEntryRecords(S, w, e, { as: entryDbLoad(e), formula })
+          const v = entryView(e, S), est = bestSetOf(e, formula), kinds = savedEntryRecords(S, w, e, { as: entryReading(e), formula })
           const mode = metricModeForEntry(e, v.mode) || v.mode
           return {
-            date: w.d, workout_id: w.id || null, eid: e.eid, routine_name: w.name || null, mode,
+            date: w.d, workout_id: syncKeyOf(w), eid: e.eid, routine_name: w.name || null, mode,
             ...(e.note ? { note: e.note } : {}),
             ...((w.prs || []).includes(exercise_id) ? { pr: true } : {}),
-            // As it was logged then, whatever the exercise says today.
-            ...(mode === 'reps' ? loadTypeFields(entryLoadType(e)) : {}),
+            ...(v.load_type ? { load_type: v.load_type, ...(v.base_weight != null ? { base_weight: v.base_weight } : {}) } : {}),
             estimated_1rm: est ? est.est : null,
             sets: v.sets.map((s, i) => setView(s, e.sets[i], mode, kinds[i])),
           }

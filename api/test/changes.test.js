@@ -164,6 +164,20 @@ test('a deleted workout is kept 90 days, and not once it is back', t => {
   assert.deepEqual(kept(), []);
 });
 
+// An app that merges a changed workout reads its working weights from the history again and may
+// give the same weight that workout's day (sync-merge.js correctedExWeight, before it kept the day).
+test('a working weight read again from the changed workout is no later change; any other one is', t => {
+  const change = S => { S.workouts[0].d = '2026-12-02'; S.workouts[0].entries[0].sets[0].w = 55; S.exWeights[1] = { w: 55, d: '2026-12-01' }; };
+  const after = kept => { const h = setup(t); const was = says(h.S); h.write(MCP, change); h.write(APP, S => { S.exWeights[1] = kept; }); return [h, was]; };
+  const [h, was] = after({ w: 55, d: '2026-12-02' });
+  assert.equal(h.undo().conflicts, undefined);
+  assert.deepEqual(says(h.S), was);
+  for (const kept of [{ w: 57.5, d: '2026-12-02' }, { w: 55, d: '2026-12-03' }, null]) {
+    const [x] = after(kept);
+    assert.deepEqual(x.undo().conflicts?.map(c => [c.key, c.id]), [['exWeights', '1']], JSON.stringify(kept));
+  }
+});
+
 test('a deleted workout keeps the working weights its deletion changed', t => {
   const h = setup(t);
   const day = (id, d, ...ex) => ({ id, d, name: id, entries: ex.map(x => ({ id: x, sets: [] })) });
@@ -312,6 +326,70 @@ test('a file that cannot be written or read costs the line, never the caller', t
   try { assert.ok(j.record('u', DOC(), { ...DOC(), restSec: 1, _rev: 6 }, { by: APP }).id); } finally { console.error = quiet; }
   fs.writeFileSync(path.join(h.dir, 'u.json'), '{"changes":[');
   assert.deepEqual(h.make().read('u', { _rev: 9 }).changes, []);
+});
+
+test('a line that could not be written is nowhere: not in memory either, where a restart would lose it', t => {
+  const h = setup(t);
+  h.write(MCP, S => { S.restSec = 1; });
+  let full = true;
+  const j = createJournal({ fileOf: uid => path.join(h.dir, uid + '.json'), write: (f, s) => { if (full) throw new Error('disk full'); fs.writeFileSync(f, s); }, now: () => h.clock.t });
+  const said = x => JSON.stringify(x.read('u', h.S, { deleted: true }));
+  const before = said(j), quiet = console.error; console.error = () => {};
+  const idem = { key: 'k', hash: 'h' };
+  try {
+    h.j = j;
+    h.write(MCP, S => { S.workouts.splice(0, 1); }, { change: { idem } });
+    assert.equal(said(j), before);
+    assert.equal(said(h.make()), before);
+    assert.equal(j.replay('u', h.S, idem, 't_1'), null);
+    full = false;
+    h.write(MCP, S => { S.workouts.splice(0, 1); });
+    assert.equal(j.read('u', h.S, { deleted: true }).deleted.length, 1);
+    assert.equal(said(h.make()), said(j));
+    // But a reset: what was in it is gone, written or not, and from the disk with the next save.
+    full = true;
+    h.write(APP, () => ({ workouts: [], routines: [], resetAt: NOW + 9e6, resetIds: {} }));
+    assert.deepEqual(j.read('u', h.S, { deleted: true }).deleted, []);
+    full = false;
+    h.write(APP, () => {});
+    assert.ok(!fs.readFileSync(path.join(h.dir, 'u.json'), 'utf8').includes('w2'));
+  } finally { console.error = quiet; }
+});
+
+test('a reset the journal did not see empties it when it is next read, and only once', t => {
+  const h = setup(t);
+  h.write(MCP, S => { S.workouts.pop(); });
+  h.j.recordSession('u', h.S, { id: 'b1', at: NOW, status: 'applied', sessionId: 's1', ops: [{ op: 'discard' }], discarded: { entries: [] }, summary: 'x' });
+  const all = (j, S = h.S) => { const r = j.read('u', S, { deleted: true }); return [r.changes.length, r.deleted.length]; };
+  assert.deepEqual(all(h.make()), [2, 1]);
+  // The older server wrote it: another revision of the document, and not a word here.
+  const kept = h.S;
+  h.S = { workouts: [], routines: [], resetAt: NOW + 9e6, resetIds: {}, _rev: kept._rev + 1 };
+  h.j = h.make();
+  assert.deepEqual(all(h.j), [0, 0]);
+  // Its stamp is ahead of this clock: what is noted from here on stays.
+  h.write(MCP, S => { S.workouts.push({ id: 'n1', d: '2026-12-02', entries: [] }); });
+  h.write(MCP, S => { S.workouts.pop(); });
+  assert.deepEqual([all(h.j), all(h.make())], [[2, 1], [2, 1]]);
+});
+
+test('a reset whose journal could not be written empties it after a restart too', t => {
+  const h = setup(t);
+  h.write(MCP, S => { S.workouts.pop(); });
+  const quiet = console.error; console.error = () => {};
+  try {
+    h.j = createJournal({ fileOf: uid => path.join(h.dir, uid + '.json'), write: () => { throw new Error('disk full'); }, now: () => h.clock.t });
+    h.write(APP, () => ({ workouts: [], routines: [], resetAt: NOW + 9e6, resetIds: {} }));
+  } finally { console.error = quiet; }
+  assert.deepEqual(h.make().read('u', h.S, { deleted: true }), { changes: [], deleted: [] });
+});
+
+test('a reset that never came leaves the journal as it was', t => {
+  const h = setup(t);
+  h.write(MCP, S => { S.workouts.pop(); });
+  const before = JSON.stringify(h.j.read('u', h.S, { deleted: true }));
+  h.j.record('u', h.S, { workouts: [], routines: [], resetAt: NOW + 9e6, _rev: h.S._rev + 1, _wid: 'never' }, { by: APP });
+  assert.equal(JSON.stringify(h.make().read('u', { ...h.S, _wid: 'other', _wids: ['other'] }, { deleted: true })), before);
 });
 
 test('what a writer says of its change is cleaned', () => {

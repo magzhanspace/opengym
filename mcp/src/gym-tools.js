@@ -78,7 +78,7 @@ const gymOf = (S, ref) => {
 export const createGymTool = gymTool('create_gym', [
   'Add a place the user trains at. One place is one gym, whatever its limits.',
   'Example, "home, adjustable dumbbells up to 15 kg and a flat bench": {name: "Home", equipment: ["dumbbell", "bench"], dumbbells: {min: 2.5, max: 15, step: 2.5}}. Ask which weights there are when the user gave only the maximum: with max alone the steps are assumed and the answer warns.',
-  'Lists you leave out (dumbbells, plates, bars, stacks) start as the active gym has them, and the answer says so.',
+  'Lists you leave out (dumbbells, plates, bars, and the stacks of machines that are there too) start as the active gym has them, and `warnings` says which.',
   'It does not switch to the new gym: call set_active_gym for that (only the very first gym becomes active at once).',
   'Weights are in the profile\'s unit. Returns the gym as list_gyms does. Look first with dry_run when you had to guess anything.',
 ].join(' '), { name: z.string().min(1).max(40).describe('"Home", "Work gym".'), ...kit }, (S, p, now) => {
@@ -133,7 +133,7 @@ export const findSubstitutesTool = {
   description: [
     'Find what to do instead of an exercise at a given place: "the bench is taken", "I am at home, what instead of the leg press". Call it before you suggest a swap yourself.',
     'Pass gym_id, or equipment for a place that is no gym of theirs, or neither for the active gym. Example: {exercise_id: "0025", equipment: ["dumbbell", "bench"], dumbbell_max: 15}.',
-    'Returns `substitutes`, closest first, each with `match` (same_movement; same_muscle in the same type of training; related_muscle; other_type: same muscle, check that it suits), `available`, `working_weight` with `weight_from` ("last_time", or "replaced_exercise" when it was never done: only a hint), `max_load` there, `fits` (false: that weight cannot be made there, null: not known), `nearest` weight that can, `done_before`, `last_done`, and after two weeks or more without it `after_break` {days, percent}: `working_weight` is from before, so start about that much lighter, as a planned session does by itself (with `usual_gap` it only suggests it: they train it that rarely anyway).',
+    'Returns `substitutes`, closest first, each with `match` (same_movement; same_muscle in the same type of training; related_muscle; other_type: same muscle, check that it suits), `available`, `working_weight` with `weight_from` ("last_time", or "replaced_exercise" when it was never done: only a hint, told the way this exercise counts its weight, so 30 for a pair is 15 for one), `recounted` {from_weight, from_base_weight, to_base_weight} only when a weight per side was logged on another bar or machine than the one there (tell the user both numbers), `max_load` there, `fits` (true only when exactly that weight is there: that dumbbell, that pin of the stack, those plates on that bar; false: it is not; null: not known, nobody listed the weights, only dumbbell_max is known, or it is an assistance machine), `nearest` with fits false (the heaviest there under it, or the lightest there is), `done_before`, `last_done`, and after two weeks or more without it `after_break` {days, percent}: `working_weight` is from before, so start about that much lighter, as a planned session does by itself (with `usual_gap` it only suggests it: they train it that rarely anyway).',
     '`unavailable` names close ones that lack something, with what in `missing`. When fits is false, more reps or slower ones at `nearest` may do; say so instead of the old weight.',
     'Weights are in the profile\'s unit. It changes nothing: swap with update_active_session, update_routine or replace_exercise once the user picked. It knows nothing about injuries.',
   ].join(' '),
@@ -172,7 +172,7 @@ export const findSubstitutesTool = {
       const blind = missingOf(HISTORY, currentProfile()?.scopes).length > 0
       // Without the workouts "never done" would be a guess, so it is not said.
       const { today } = userToday(S)
-      const plain = x => { if (!blind) return withBreak(S, x, today); const { done_before, working_weight, fits, ...rest } = x; return rest }
+      const plain = x => { if (!blind) return withBreak(S, x, today); const { done_before, working_weight, recounted, fits, ...rest } = x; return rest }
       return {
         unit: S.unit === 'lb' ? 'lb' : 'kg', at: where,
         ...(blind ? { history_hidden: 'This connection does not see Workouts, so what was done before and at what weight is not here. Do not say it was never done.' } : {}),

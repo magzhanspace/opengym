@@ -5503,7 +5503,7 @@ export default {
   "Shown beside the goal in the workout. You still rate each set yourself.": "Видно рядом с целью на тренировке. Каждый подход ты по-прежнему оцениваешь сам.",
   // fork: the right to exercise settings and gyms (lib/scope-labels.js)
   "Exercise settings & gyms": "Настройки упражнений и залы",
-  "See reads. Change directly also writes, over the exact version it read. Delete entries works for what it may change. Exercise settings & gyms covers how a weight is counted, names, favourites and the equipment of your gyms.": "Смотреть только читает. Менять сразу ещё и записывает, поверх именно той версии, что прочитал. Удаление записей работает там, где можно менять. Настройки упражнений и залы: как считать вес, названия, избранное и оборудование ваших залов.",
+  "See reads. Change directly also writes, over the exact version it read. Delete entries works for what it may change. Exercise settings & gyms covers how a weight is counted, names, favourites and the equipment of your gyms.": "Смотреть только читает. Менять сразу ещё и записывает, поверх именно той версии, что прочитал. Удаление записей работает там, где можно менять. Настройки упражнений и залы: как считать вес, названия, избранное и оборудование твоих залов.",
   // fork: back after a break (lib/layoff.js)
   "Back after a break": "После перерыва",
   "Days since last time: {0}. It was {1} {2}, start at {3} {2} (about {4} % less).": "Дней с прошлого раза: {0}. Было {1} {2}, начни с {3} {2} (примерно на {4} % меньше).",

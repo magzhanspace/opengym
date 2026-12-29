@@ -96,6 +96,19 @@ describe('logMeasurements', () => {
     expect(logMeasurements(S, { date: Y, note: null }, at).changes).toEqual([{ what: 'note', before: 'keep', after: null }])
   })
 
+  // A backup or an older sync can hold readings of a field whose definition is gone.
+  it('a field only old check-ins still name is logged on a new day too', () => {
+    const S = doc({ measurements: [{ d: '2026-10-01', t: 1, waist: 86, other: [{ id: 'old', name: 'Grip', value: 11, unit: 'kg' }, { id: 'cm', name: 'Calf', value: 38 }] }] })
+    const r = logMeasurements(S, { values: { waist: 87, 'other:old': 12, Calf: 39, neck: null } }, at)
+    expect(r.changes.map(c => [c.what, c.after])).toEqual([['waist', 87], ['other:old', 12], ['other:cm', 39]])
+    expect(S.measurements[1].other.filter(o => o.value != null)).toEqual([{ id: 'old', name: 'Grip', value: 12, unit: 'kg' }, { id: 'cm', name: 'Calf', value: 39 }])
+    expect(readMeasurements(S, { keys: ['Grip'] }).fields[0]).toMatchObject({ latest: { date: D, value: 12 }, change: 1 })
+    // Nothing to clear leaves nothing behind, and alone it is no check-in.
+    expect(logMeasurements(S, { date: Y, values: { 'other:old': null } }, at).problems[0].code).toBe('empty')
+    // Entries stay apart: the old check-in is as it was.
+    expect(S.measurements[0].other[0].value).toBe(11)
+  })
+
   it('two rows a sync left for one day are one check-in', () => {
     const S = doc({ measurements: [{ d: Y, t: 5, waist: 85 }, { d: Y, t: 9, chest: 100 }] })
     logMeasurements(S, { date: Y, values: { hips: 98 } }, at)
@@ -116,6 +129,9 @@ describe('logMeasurements', () => {
     const S = doc({ measurements: [{ d: Y, t: 5, waist: 85 }] }), was = structuredClone(S)
     const code = p => logMeasurements(S, p, at).problems.map(x => x.code)
     expect(code({ values: { waste: 1, waist: -2, bodyFat: 101, chest: 0 } })).toEqual(['unknown_field', 'value', 'percent', 'value'])
+    // Too small to be kept: not a way to clear what is there.
+    expect(code({ date: Y, values: { waist: 0.04 }, note: 'x' })).toEqual(['value'])
+    expect(code({ values: { waist: 80, Vest: 0.04, 'muscle ratio': 0.04 } })).toEqual(['value'])
     expect(code({ values: { waist: 1, Waist: 2 } })).toEqual(['twice'])
     expect(code({ values: { bpSys: 120 } })).toEqual(['blood_pressure'])
     expect(code({ values: { bpSys: 80, bpDia: 120 } })).toEqual(['blood_pressure'])

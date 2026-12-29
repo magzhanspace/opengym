@@ -248,6 +248,20 @@ function notePrior(cur, next) {
   for (const key of ks.slice(0, Math.max(0, ks.length - PRIOR_MAX))) delete pr[key];
   if (Object.keys(pr).length) next._prior = pr; else delete next._prior;
 }
+// The weigh-ins a change took out, so that a merge with a copy that still has them does not bring them
+// back: of a removed day beside it in the record of removals (goneKeys), of one written again in the
+// same change on the day itself (noteGone). Hand copies of frontend lib/weigh-ins.js.
+const idsOf = day => (Array.isArray(day?.ins) ? list(day.ins).filter(r => r?.id != null).map(r => String(r.id)) : ['0']);
+const goneKeys = day => [...new Set([...idsOf(day), ...Object.keys(isMap(day.gone) ? day.gone : {})])].map(id => `${day.d}|${id}`);
+function noteGone(was, now, at) {
+  if (!isMap(was) || !Array.isArray(now?.ins)) return;
+  const have = new Set(idsOf(now)), t = (day, id) => Number(Array.isArray(day.ins) ? day.ins.find(r => String(r?.id) === id)?.t : day.t) || 0;
+  const lost = idsOf(was).filter(id => !have.has(id) && !((Number(now.gone?.[id]) || 0) >= Math.max(1, t(was, id))));
+  if (!lost.length) return;
+  const when = Math.max(at, (Number(was.t) || 0) + 1);
+  now.gone = { ...(isMap(now.gone) ? now.gone : {}), ...Object.fromEntries(lost.map(id => [id, when])) };
+  now.t = Math.max(Number(now.t) || 0, when);
+}
 // Step 2: what a writer that does not stamp changed against the copy it read, stamped at `now`.
 function stampUnstamped(cur, next, sent, now, own = null, knows = false) {
   // Whether `v` is a value the field held before (see notePrior); a field with no history: yes.
@@ -258,12 +272,26 @@ function stampUnstamped(cur, next, sent, now, own = null, knows = false) {
   for (const [f, key] of Object.entries(DEL_LISTS)) {
     const time = DEL_TIME[f] || (() => 0);
     const have = new Set(list(next[f]).filter(x => x != null).map(x => String(key(x))));
+    const days = f === 'bodyweight' ? new Map(list(next[f]).filter(x => x != null).map(x => [x.d, x])) : null;
     for (const x of list(cur[f])) {
       if (x == null) continue;
       const k = String(key(x));
-      if (have.has(k)) continue;
+      if (have.has(k)) { if (days) noteGone(x, days.get(x.d), now); continue; }
       const m = isMap(del[f]) ? del[f] : (del[f] = {});
       if (!(Number(m[k]) > 0 && Number(m[k]) >= time(x))) m[k] = Math.max(now, time(x) + 1);
+      if (days) for (const r of goneKeys(x)) if (!(Number(m[r]) > 0 && Number(m[r]) >= time(x))) m[r] = m[k];
+    }
+    // A day written again: the readings it had when it was removed stay out of it. A token never reads
+    // the record that names them, so what it sends cannot say so.
+    if (days && isMap(del[f])) {
+      const had = new Set(list(cur[f]).map(x => x?.d));
+      for (const [d, y] of days) {
+        if (had.has(d) || !Array.isArray(y.ins)) continue;
+        const have = new Set(idsOf(y)), gone = Object.entries(del[f]).filter(([k, v]) => k.startsWith(`${d}|`) && Number(v) > 0).map(([k, v]) => [k.slice(d.length + 1), Number(v)]).filter(([id]) => !have.has(id));
+        if (!gone.length) continue;
+        y.gone = { ...Object.fromEntries(gone), ...(isMap(y.gone) ? y.gone : {}) };
+        y.t = Math.max(Number(y.t) || 0, ...gone.map(([, v]) => v));
+      }
     }
     if (isMap(del[f])) capStamps(del[f]);
   }

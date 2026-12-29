@@ -3,8 +3,14 @@
 // felt like is rated by the lifter and is never filled in from it.
 import { fmtNum } from './format.js'
 
-const rirOf = cfg => (cfg?.tRir != null && cfg.tRir !== '' && Number.isFinite(Number(cfg.tRir)) && Number(cfg.tRir) >= 0 ? Number(cfg.tRir) : null)
-const rpeOf = cfg => (Number(cfg?.rpeMin) > 0 ? Number(cfg.rpeMin) : null)
+const readRir = cfg => (cfg?.tRir != null && cfg.tRir !== '' && Number.isFinite(Number(cfg.tRir)) && Number(cfg.tRir) >= 0 ? Number(cfg.tRir) : null)
+const readRpe = cfg => (Number(cfg?.rpeMin) > 0 ? Number(cfg.rpeMin) : null)
+// The one set last is the one that counts. A write leaves only one of the two (the other missing or
+// null); both are there only where a server from before these fields put the replaced one back, and
+// it adds what it puts back behind the keys that were written: the first of the two is the choice.
+const rirFirst = cfg => { const keys = Object.keys(cfg); return keys.indexOf('tRir') < keys.indexOf('rpeMin') }
+const rirOf = cfg => { const v = readRir(cfg); return v == null || readRpe(cfg) == null || rirFirst(cfg) ? v : null }
+const rpeOf = cfg => { const v = readRpe(cfg); return v == null || readRir(cfg) == null || !rirFirst(cfg) ? v : null }
 
 /** "RIR 2", "RPE 8", "RPE 8–9", or '' when the plan asks for none. */
 export function targetEffort(cfg) {

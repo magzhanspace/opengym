@@ -2,7 +2,7 @@ import { metricEntriesForExercise, metricRowsForEntry, bestWeightForEntry, compl
 import { isWarmupRow } from './workout-model.js'
 import { bestSetOf } from './onerm.js'
 import { beatsWeight } from './exercises.js'
-import { currentDbLoad, historyAs, loadBaseOf, workoutAs } from './dumbbells.js'
+import { currentDbLoad, historyAs, readingOf, workoutAs } from './dumbbells.js'
 
 // One exercise's past, read back for the history sheet (issue #43): a chart series and the
 // last few sessions, derived in a single pass over the log so the sheet can memoise the
@@ -125,9 +125,9 @@ export function bestSetFor(S, exId, mode = modeOf({ id: exId }), as) {
   // until it is filed again), so a tie is settled by the start time, not by which came first
   // in the array; within one session the set logged first keeps it.
   let best = null
-  const base = as === 'per_side' ? loadBaseOf(S, exId) : null
+  const reading = as ? readingOf(S, exId, as) : null
   for (const stored of S?.workouts || []) {
-    const w = as ? workoutAs(stored, exId, as, base) : stored
+    const w = reading ? workoutAs(stored, exId, reading) : stored
     let t = null
     for (const en of w.entries || []) {
       if (en.id !== exId) continue

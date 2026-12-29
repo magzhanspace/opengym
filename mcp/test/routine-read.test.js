@@ -4,6 +4,8 @@ import { describe, test, expect } from 'vitest'
 import { withProfile } from '../src/state.js'
 import { getRoutine } from '../src/tools.js'
 import { getExercise, getExerciseHistory } from '../src/exercise-read.js'
+import { z } from 'zod'
+import { updateRoutineTool } from '../src/routine-tools.js'
 import { updateRoutine } from '../../frontend/src/lib/routine-write.js'
 
 const BENCH = '0025', PLANK = '0463', SQUAT = '0043', YOGA = '4580', RUN = '0684', LEG_PRESS = '0739'
@@ -31,18 +33,38 @@ describe('get_routine', () => {
     expect(press).toMatchObject({ warmup_sets: 0, target_rpe: 8 })
   })
 
+  // As a client sends it: JSON, through the tool's own schema, no field renamed.
+  const passBack = (S, field) => {
+    const p = z.object(updateRoutineTool.schema).parse(JSON.parse(JSON.stringify({ routine_id: 'r1', [field]: read(S).exercises })))
+    const next = structuredClone(S)
+    expect(updateRoutine(next, 'r1', p).problems).toBeUndefined()
+    return next.routines
+  }
   test('read, passed back whole or one by one: the template is unchanged', () => {
     for (const unit of ['kg', 'lb']) {
       const S = doc({ unit })
       S.routines[0].ex[0].warmupRows[0].u = unit
-      const list = read(S).exercises.map(x => ({ ...x, exercise: x.id }))
-      const whole = structuredClone(S)
-      expect(updateRoutine(whole, 'r1', { exercises: list }).problems).toBeUndefined()
-      expect(whole.routines).toEqual(S.routines)
-      const one = structuredClone(S)
-      expect(updateRoutine(one, 'r1', { edit_exercises: list }).problems).toBeUndefined()
-      expect(one.routines).toEqual(S.routines)
+      for (const field of ['exercises', 'edit_exercises']) expect(passBack(S, field)).toEqual(S.routines)
     }
+  })
+
+  test('what only the editor sets, or a clock counts, comes back too; a new number keeps its limit', () => {
+    const S = doc(), circuit = { mode: 'circuit', rounds: 30, gap: 5 }
+    S.routines[0].ex = [
+      { id: YOGA, sets: 30, sec: 30, side: true, mode: 'time', sg: 'flow', sgCircuit: circuit }, { id: PLANK, sets: 30, sec: 30, mode: 'time', sg: 'flow', sgCircuit: circuit },
+      { id: SQUAT, sets: 99, reps: 5, weight: 60, mode: 'reps', sg: 'emom', sgCircuit: { mode: 'emom', every: 60, count: 99 } },
+      { id: BENCH, sets: 45, reps: 300, weight: 20, mode: 'reps' }, { id: LEG_PRESS, sets: 2, reps: 600, side: true, weight: 20, mode: 'reps' },
+      { id: '0336', sets: 3, reps: 24, repsMin: 16, side: true, weight: 20, mode: 'reps' },
+    ]
+    expect(read(S).exercises[5]).toMatchObject({ reps: 24, reps_per_side: 12, reps_min: 16, reps_min_per_side: 8 })
+    for (const field of ['exercises', 'edit_exercises']) expect(passBack(S, field)).toEqual(S.routines)
+    const sets = (position, n) => updateRoutine(structuredClone(S), 'r1', { edit_exercises: [{ position, sets: n }] }).problems?.[0].problem
+    expect([sets(1, 50), sets(1, 51), sets(4, 20), sets(4, 21)]).toEqual([undefined, 'must be 1 to 50', undefined, 'must be 1 to 20'])
+  })
+
+  test('an exercise named by neither id nor exercise is refused with that said', () => {
+    const p = z.object(updateRoutineTool.schema).parse({ routine_id: 'r1', add_exercises: [{ sets: 3 }] })
+    expect(updateRoutine(doc(), 'r1', p).problems).toEqual([{ field: 'add_exercises[0].exercise', input: null, problem: 'no exercise named' }])
   })
 
   test('what a weight counts, in the routine, on the exercise and in its history', async () => {
@@ -56,7 +78,8 @@ describe('get_routine', () => {
     const list = read(S).exercises
     expect(list[5]).toMatchObject({ load_type: 'per_side', base_weight: 47 })
     expect(list[0].load_type).toBe('unknown')
-    expect(list[3]).not.toHaveProperty('load_type')
+    expect(list[3].load_type).toBe('bodyweight_plus')
+    expect(list[4]).not.toHaveProperty('load_type')
     expect(await as(S, () => getExercise.handler({ exercise_id: LEG_PRESS }, { env: {} }))).toMatchObject({ load_type: 'per_side', base_weight: 47 })
     const h = as(S, () => getExerciseHistory.handler({ exercise_id: LEG_PRESS })).history
     expect(h.map(x => [x.load_type, x.base_weight])).toEqual([['per_side', 47], ['unknown', undefined]])

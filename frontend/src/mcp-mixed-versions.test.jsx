@@ -18,6 +18,10 @@ import { useUI } from './store/useUI.js'
 import { liveSessionActions } from './sheets.jsx'
 import { isoOf } from './lib/format.js'
 import { setLoadType } from './lib/load-type.js'
+import { targetEffort } from './lib/target-effort.js'
+import { warmupModeOf } from './lib/warmup-ramp.js'
+import { normalizeTempo } from './lib/tempo.js'
+import { isPyramid } from './lib/pyramid.js'
 import { act, HAVE_SERVERS, net, openApp, plainFetch, until, usePageNetwork } from './mcp-e2e.js'
 
 const OLD = '933fb38f9b8a1b20cef65d7aa3107ac5d772e3b9'
@@ -316,6 +320,46 @@ describe.skipIf(!HAVE_SERVERS || !has)('two versions around one profile, end to 
     device('old', 'new')
     await oldSave(s => { s.restSec = 79 })
     expect('archivedAt' in stored().routines.find(r => r.id === 'pull')).toBe(false)
+  }, 40000)
+
+  it('a setting the assistant replaces or takes off while the server is rolled back stays so, there and forward again', async () => {
+    await serve()
+    ai = await srv.assistant((await srv.token('me', ALL)).token)
+    await makeFull()
+    const data = srv.dir
+    await srv.stop({ keep: true })
+    await serve({ api: oldApi, dir: data })
+    ai = await srv.assistant((await srv.token('me', { workouts: 'apply', plans: 'apply' })).token)
+    const e = await ai('update_routine', { routine_id: full(stored()).id, edit_exercises: [
+      { position: 1, target_rpe: 8, warmup_sets: 2, tempo: null }, { position: 2, set_targets: null },
+      { position: 3, group: null }, { position: 4, group: null }, { position: 5, incline: null },
+    ] })
+    expect(e.saved, JSON.stringify(e)).toBe(true)
+    const check = async () => {
+      const [squat, bench, cow, plank, run] = full(stored()).ex
+      expect([targetEffort(squat), warmupModeOf(squat), squat.warmupSets, normalizeTempo(squat.tempo)]).toEqual(['RPE 8', null, 2, null])
+      expect([isPyramid(bench), bench.sets, bench.reps]).toEqual([false, 3, 10])
+      for (const x of [cow, plank]) expect([x.sg, x.sgRest, x.sgCircuit].filter(Boolean)).toEqual([])
+      expect(run.incline || 0).toBe(0)
+      const [a, b, c, , r] = (await ai('get_routine', { routine_id: full(stored()).id })).exercises
+      expect(a).toMatchObject({ target_rpe: 8, warmup_sets: 2 })
+      for (const [x, gone] of [[a, ['target_rir', 'tempo']], [b, ['set_targets', 'pyramid']], [c, ['group']], [r, ['incline']]]) for (const k of gone) expect(x).not.toHaveProperty(k)
+    }
+    await check()
+    // The app of before reads a setting taken off as one that is not there.
+    const [{ buildSessionEntries }, { exLine }] = await Promise.all(['session-start.js', 'history.js'].map(f => import(/* @vite-ignore */ path.join(dir, 'frontend/src/lib', f))))
+    const bare = v => JSON.parse(JSON.stringify(v), (k, x) => (x === null ? undefined : x)), now = stored(), seen = d => bare([full(d).ex.map(x => exLine(x, 'kg')), buildSessionEntries(d, full(d))])
+    const without = clone(now)
+    full(without).ex = full(without).ex.map(bare)
+    expect(Object.values(full(now).ex[0])).toContain(null)
+    expect(seen(now)).toEqual(seen(without))
+    await srv.stop({ keep: true })
+    await serve({ dir: data })
+    ai = await srv.assistant((await srv.token('me', ALL)).token)
+    app = await openApp({ App, useStore })
+    await save(s => { s.restSec = 78 })
+    await check()
+    expect(targetEffort(full(S()).ex[0])).toBe('RPE 8')
   }, 40000)
 
   it('an update of the app takes over from the old one: the same profile, and the live channel begins', async () => {
