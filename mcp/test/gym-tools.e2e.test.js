@@ -20,7 +20,7 @@ describe.skipIf(!HAVE_API)('gyms', () => {
   let srv, ai, home
   beforeAll(async () => {
     srv = await startServer({ [UID]: DOC() })
-    ai = await srv.assistant((await srv.token(UID, ALL)).token)
+    ai = await srv.assistant((await srv.token(UID, { ...ALL, setup: 'apply' })).token)
   }, 30000)
   afterAll(() => srv?.stop())
   const rev = () => srv.stored(UID)._rev
@@ -30,6 +30,19 @@ describe.skipIf(!HAVE_API)('gyms', () => {
     const r = await ai('list_gyms')
     expect(r).toMatchObject({ unit: 'kg', active_gym_id: 'big', hides_what_the_gym_lacks: false })
     expect(r.gyms[0]).toMatchObject({ name: 'Big gym', active: true, dumbbells: { max: 30 }, bars: [{ type: 'barbell', weight: 15, own: true, max_loaded: 175 }] })
+  })
+
+  test('a connection from before the right existed reads the gyms and changes none, over a tool or the api', async () => {
+    const made = await srv.token(UID, ALL), was = await srv.assistant(made.token), at = rev()
+    expect((await was('list_gyms')).active_gym_id).toBe('big')
+    for (const [tool, args] of [['create_gym', HOME], ['update_gym', { gym_id: 'big', patch: { name: 'X' } }], ['set_active_gym', { gym_id: 'big' }]]) {
+      expect((await was(tool, args)).error, tool).toMatchObject({ code: 'ESCOPE', needs: [{ category: 'setup', level: 'apply' }], hint: expect.stringContaining('Allowed') })
+    }
+    const h = { Authorization: 'Bearer ' + made.token, 'Content-Type': 'application/json' }
+    const got = await (await fetch(srv.base + '/api/token/data', { headers: h })).json()
+    got.state.activeEquipId = null
+    expect((await fetch(srv.base + '/api/token/data', { method: 'PUT', headers: h, body: JSON.stringify({ state: got.state, baseRev: got.rev }) })).status).toBe(403)
+    expect(rev()).toBe(at)
   })
 
   test('create_gym: a dry run saves nothing, the same key adds it once, the gym in use stays', async () => {
