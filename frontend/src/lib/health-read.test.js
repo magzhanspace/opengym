@@ -3,7 +3,7 @@
 // openGym always win, openGym's own records are never read back, nothing imported is written back.
 import { describe, expect, it } from 'vitest'
 import { isOwnRecord, mergeHeartRate, mergeWeighIns, lacksHeartRate, hubReadingId } from './health-read.js'
-import { removeWeighIn } from './weigh-ins.js'
+import { addWeighIn, removeWeighIn } from './weigh-ins.js'
 import { healthRecords, planSync } from './health-connect.js'
 import { mergeBodyweight, mergeStates, stampChange } from './sync-merge.js'
 import { logWeighIn } from './bodyweight.js'
@@ -139,6 +139,23 @@ describe('mergeWeighIns', () => {
     expect(S.bodyweight[0].w).toBe(80)
   })
 
+  // The day is there again by another reading: another phone's, met in a merge, or one logged since.
+  it('does not bring a removed weigh-in back into a day that has others, on a phone that never read it', () => {
+    const sample = { t: at(15, 7), kg: 80, id: 'hc-1' }, rid = hubReadingId(sample)
+    const start = { unit: 'kg', _ts: at(15, 6), restSec: 90, bodyweight: [], workouts: [], routines: [], customEx: [] }
+    const save = (was, now, fn) => { const S = structuredClone(was); fn(S); S._ts = stampChange(was, S, now); return S }
+    const read = save(start, at(15, 8), S => mergeWeighIns(S, [sample], { src: 'health' }))
+    const removed = save(read, at(15, 9), S => removeWeighIn(S, '2026-10-15', rid, at(15, 9)))
+    expect(removed.bodyweight).toEqual([])
+    const other = save(start, at(15, 10), S => addWeighIn(S, { d: '2026-10-15', at: '10:00', w: 77, t: at(15, 10) }))
+    const since = save(removed, at(15, 10), S => addWeighIn(S, { d: '2026-10-15', at: '10:00', w: 77, t: at(15, 10) }))
+    for (const [what, S] of [['merged', mergeStates(removed, other)], ['merged the other way', mergeStates(other, removed)], ['logged since', since]]) {
+      expect(mergeWeighIns(S, [sample], { src: 'health', seen: {} }), what).toEqual([])
+      expect(S.bodyweight.map(b => [b.w, b.ins.map(r => r.w)]), what).toEqual([[77, [77]]])
+      // One taken after the removal is a new one.
+      expect(mergeWeighIns(S, [{ t: at(15, 21), kg: 81, id: 'hc-2' }], { src: 'health', seen: {} }), what).toEqual(['2026-10-15'])
+    }
+  })
   it('does not bring back a weigh-in deleted in openGym after it was taken', () => {
     const S = { unit: 'kg', bodyweight: [], deleted: { bodyweight: { '2026-10-15': at(15, 10) } } }
     expect(mergeWeighIns(S, [rec(15, 7, 80)], { src: 'hc' })).toEqual([])

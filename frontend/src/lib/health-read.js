@@ -105,8 +105,9 @@ export function mergeWeighIns(S, records, { src, seen = {} } = {}) {
     if (seen[rid]) continue
     const d = isoOf(new Date(r.t)), at = timeOf(r.t)
     const day = S.bodyweight.find(b => b && b.d === d)
-    // Its day, or the sample itself, was removed in openGym after it was taken.
-    if (!day && (Number(deleted[d]) > r.t || Number(deleted[`${d}|${rid}`]) > r.t)) continue
+    // Its day, or the sample itself, was removed in openGym after it was taken. That holds when the day is
+    // there again by another reading as well: only a day written again takes the mark over (its `gone`).
+    if (Number(deleted[d]) > r.t || Number(deleted[`${d}|${rid}`]) > r.t) continue
     if (day) {
       const rs = readingsOf(day)
       const removed = Number(day.gone?.[rid]) > 0
