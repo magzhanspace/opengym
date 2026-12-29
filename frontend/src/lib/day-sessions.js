@@ -37,11 +37,11 @@ export function daySessions(S, iso, today = todayISO()) {
  * logged today that covers every routine of the session, else null. A coach-week session is never
  * covered by an earlier workout (the queue only names one it does not count as done yet).
  */
-export function daySessionsStatus(S, iso = todayISO()) {
+export function daySessionsStatus(S, iso = todayISO(), today = todayISO()) {
   const logged = (S.workouts || []).filter(w => w.d === iso)
   const queueIds = queueOf(S)?.ids || []
   const covered = id => !queueIds.includes(id) && logged.some(w => (Array.isArray(w.routineIds) ? w.routineIds : [w.routineId]).includes(id))
-  return daySessions(S, iso).map(ids => {
+  return daySessions(S, iso, today).map(ids => {
     const routines = ids.map(id => (S.routines || []).find(r => r.id === id)).filter(Boolean)
     const doneW = routines.length && routines.every(r => covered(r.id)) ? logged.filter(w => ids.some(id => (Array.isArray(w.routineIds) ? w.routineIds : [w.routineId]).includes(id))).at(-1) || null : null
     return { ids, routines, done: doneW }
@@ -49,7 +49,7 @@ export function daySessionsStatus(S, iso = todayISO()) {
 }
 
 /** The session the Start button begins today: the first one not done yet with exercises in it, else null. */
-export function nextSessionIds(S, iso = todayISO()) {
-  const s = daySessionsStatus(S, iso).find(x => !x.done && x.routines.some(r => (r.ex || []).length))
+export function nextSessionIds(S, iso = todayISO(), today = todayISO()) {
+  const s = daySessionsStatus(S, iso, today).find(x => !x.done && x.routines.some(r => (r.ex || []).length))
   return s ? s.ids : null
 }

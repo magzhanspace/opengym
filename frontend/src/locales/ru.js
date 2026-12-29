@@ -5450,4 +5450,13 @@ export default {
   "May delete entries": "Может удалять записи",
   "A change counts from its next request. The token itself stays the same.": "Изменение действует со следующего запроса. Сам токен остаётся прежним.",
   "openGym applies a change from its next request. The assistant may still go by the rights and the list of tools it got when it signed in: refresh the connector there and start a new chat. If it still says something is not allowed, disconnect it and connect it again.": "openGym применит изменение со следующего запроса. Ассистент может ещё помнить права и список инструментов, которые получил при входе: обнови в нём коннектор и начни новый чат. Если он всё равно пишет, что чего-то нельзя, отключи его и подключи снова.",
+  "Skipped": "Пропущено",
+  "“{0}” skipped.": "«{0}» пропущена.",
+  "Skip {0}": "Пропустить {0}",
+  "Bring back": "Вернуть",
+  "Bring back {0}": "Вернуть {0}",
+  "Move to another day": "Перенести на другой день",
+  "Several routines this day": "Несколько программ в этот день",
+  "Already done this week. You can still start it from Home.": "Уже сделана на этой неделе. Начать её ещё раз можно с главного экрана.",
+  "This day has passed, so its plan stays as it was.": "Этот день уже прошёл, его план останется как был.",
 }

@@ -96,7 +96,7 @@ export function recoveryHint(S, { now = Date.now(), today = iso(now), fatigue = 
   }).filter(g => g.at > now - HINT_HABIT_DAYS * DAY && g.days >= HINT_NEGLECT_DAYS)
     .sort((a, b) => b.days - a.days)
 
-  const routines = effectiveRoutines(S, today).filter(r => (r?.ex || []).length)
+  const routines = effectiveRoutines(S, today, today).filter(r => (r?.ex || []).length)
   const hasPlan = Object.values(S.week || {}).some(v => [].concat(v || []).length) || !!(S.queue?.ids || []).length
   const restDay = !routines.length && (hasPlan || S.dayPlan?.[today] === 'rest')
 
