@@ -158,6 +158,22 @@ export async function collectWrite(run) {
   return got.write ? got : { answer }
 }
 
+// What a change works on has the bar or machine of every session in the profile's unit (units.js
+// basesInUnit), which an older app may have left behind. That is a reading: a session the change did
+// not touch is sent as the server has it, or the write would be one to the workouts too, which the
+// token may not have the right to, with every one of them stamped as edited now.
+function asStored(S, read, stored) {
+  if (read === stored) return S
+  const out = { ...S }
+  if (Array.isArray(S.workouts) && Array.isArray(read.workouts)) {
+    const was = new Map()
+    read.workouts.forEach((w, i) => { if (w !== stored.workouts[i]) was.set(JSON.stringify(w), stored.workouts[i]) })
+    if (was.size) out.workouts = S.workouts.map(w => was.get(JSON.stringify(w)) || w)
+  }
+  if (S.active && read.active !== stored.active && JSON.stringify(S.active) === JSON.stringify(read.active)) out.active = stored.active
+  return out
+}
+
 /**
  * `change(S, { now, dryRun })` changes the copy `S` and answers one of
  *   { problems }                               nothing is saved
@@ -200,14 +216,13 @@ export async function writeProfile({ tool, params = {}, env = process.env, fetch
 
   let got = await apiFetch(cfg, paths.data, opts)
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-    // With the bar or machine of a session in the profile's unit, where an older app left it (units.js).
-    const doc = basesInUnit(got.body?.state)
+    const stored = got.body?.state, doc = basesInUnit(stored)
     if (!doc || typeof doc !== 'object') throw fail('ENOSTATE', 'this profile has no synced data on the server yet: open openGym and sign in on a device once, then try again')
     const rev = got.body.rev ?? 0
     if (exact != null && rev !== exact) {
       return conflictAnswer({ expected: exact, revision: rev, current: current?.(structuredClone(doc)), message: `The profile changed since revision ${exact} (it is at ${rev} now). Nothing was saved: show the user what it is now, and ask before trying again.` })
     }
-    // The document exactly as the server sent it, plus the change: anything else in the PUT (a
+    // The document exactly as the server sent it (asStored), plus the change: anything else in the PUT (a
     // default filled in here) would be stamped as an edit made now and land on every device.
     const S = structuredClone(doc)
     const out = await change(S, { now, dryRun })
@@ -227,7 +242,7 @@ export async function writeProfile({ tool, params = {}, env = process.env, fetch
 
     const answer = { saved: true, summary, changed, ...shown, ...out.notes }
     const put = await apiFetch(cfg, paths.data, { ...opts, method: 'PUT', body: {
-      state: S, baseRev: rev,
+      state: asStored(S, doc, stored), baseRev: rev,
       ...(typeof got.body.wid === 'string' ? { baseWid: got.body.wid } : typeof doc._wid === 'string' ? { baseWid: doc._wid } : {}),
       change: { via: 'mcp', tool, summary, ...(journal === 'required' ? { require_journal: true } : {}), ...(restores ? { restores } : {}), ...(idem ? { idem, result: answer } : {}) },
     } })
@@ -253,7 +268,7 @@ export async function writeProfile({ tool, params = {}, env = process.env, fetch
       throw fail('EAPI', 'the openGym server answered 409 without the current profile; nothing was saved')
     }
     if (exact != null) {
-      return conflictAnswer({ expected: exact, revision: put.body.rev, current: current?.(structuredClone(put.body.state)), message: 'Another device saved in between. Nothing was saved: show the user what it is now, and ask before trying again.' })
+      return conflictAnswer({ expected: exact, revision: put.body.rev, current: current?.(structuredClone(basesInUnit(put.body.state))), message: 'Another device saved in between. Nothing was saved: show the user what it is now, and ask before trying again.' })
     }
     got = { status: 200, body: { state: put.body.state, rev: put.body.rev, wid: put.body.wid } }
   }

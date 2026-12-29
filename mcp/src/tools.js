@@ -144,14 +144,16 @@ function prTable(S, formula) {
       const ex = exerciseOf(e.id, S)
       // exId as well as exName: the consumer needs an id, not a name — exOr() treats any
       // string as both, so passing exName where exId belongs would silently "work" wrong.
-      byId.set(e.id, best && { exId: e.id, exName: ex.n, bp: ex.bp || null, est: best.est, w: best.w, r: best.r, date: best.d, ...meantNow(S, e.id) })
+      byId.set(e.id, best && { exId: e.id, exName: ex.n, bp: ex.bp || null, est: best.est, w: best.w, r: best.r, date: best.d, ...meantOf(S, e.id, best) })
     }
   }
   return [...byId.values()].filter(Boolean).sort((a, b) => b.est - a.est)
 }
 // What the numbers of an estimate mean, where a weight is not simply the load: the history is read in
-// it (frontend/src/lib/dumbbells.js readingOf). Said only for an exercise whose weight has a meaning.
-function meantNow(S, id) {
+// it (frontend/src/lib/dumbbells.js readingOf). Said only for an exercise whose weight has a meaning,
+// and unknown for a set logged before anybody gave it one, which is taken as it stands.
+function meantOf(S, id, best) {
+  if (best?.unsaid) return loadTypeFields({ mode: 'unknown' })
   const { as, base } = readingOf(S, id)
   return as === 'as' ? {} : loadTypeFields({ mode: as === 'each' ? 'per_hand' : as, base })
 }
@@ -607,7 +609,7 @@ export const estimate1rm = {
         exercise: { id: exercise_id, name: ex.n, body_part: ex.bp || null, ...(unknown ? { unknown: true } : {}) },
         formula: f,
         formula_note: `Estimates use the ${f} formula. Cap at ${REP_CAP} reps applies; r=1 is treated as the measurement, not an estimate.`,
-        ...meantNow(S, exercise_id),
+        ...meantOf(S, exercise_id, best),
         best: best ? { est: best.est, w: best.w, r: best.r, date: best.d } : null,
         no_estimate_reason: best ? null
           : trainedAtAll
@@ -615,7 +617,7 @@ export const estimate1rm = {
             : unknown
               ? `No exercise with id ${JSON.stringify(exercise_id)} exists — not in the catalogue, not among this profile's custom exercises, and nothing is logged against it. Check the id against list_routines or a get_workout entry.`
               : 'No completed sets logged for this exercise.',
-        trend: series.map(p => ({ date: p.d, est: p.y, w: p.w, r: p.r }))
+        trend: series.map(p => ({ date: p.d, est: p.y, w: p.w, r: p.r, ...(p.unsaid ? { load_type: 'unknown' } : {}) }))
       }
     }
     return {

@@ -146,7 +146,7 @@ export const getExerciseHistory = {
         exercise: { ...namesOf(S, ex), ...(nameRuOf(ex.id) ? { name_ru: nameRuOf(ex.id) } : {}) },
         unit: S.unit || 'kg',
         revision: typeof S._rev === 'number' ? S._rev : null,
-        best_1rm: best ? { est: best.est, w: best.w, r: best.r, date: best.d, formula } : null,
+        best_1rm: best ? { est: best.est, w: best.w, r: best.r, date: best.d, formula, ...(best.unsaid ? { load_type: 'unknown' } : {}) } : null,
         total_count: every.length, matching_count: matching.length, returned_count: shown.length, truncated: shown.length < matching.length,
         history: shown.map(({ w, e }) => {
           const v = entryView(e, S), est = bestSetOf(e, formula), kinds = savedEntryRecords(S, w, e, { as: entryReading(e), formula })

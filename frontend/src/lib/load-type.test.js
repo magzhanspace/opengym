@@ -87,7 +87,9 @@ describe('a workout logged before the choice', () => {
   const read = (S, id) => {
     const as = currentDbLoad(S, id), H = historyAs(S, id, as), h = exerciseHistory(S, id)
     const { target: { loadType: _t, loadBase: _b, loadUnit: _u, dbLoad: _d, ...target }, sets } = buildPlannedEntry(S, cfg(id), null, {})
-    return { volume: S.workouts.map(w => workoutVolume(w)), best: bestWeightFor(H, id), e1rm: best1RM(H, id), history: [h.best, h.sessions.map(s => [s.volume, s.value, s.pr])], next: { target, sets: sets.filter(s => s.phase !== 'warmup' && !s.warmup) } }
+    // The numbers: `unsaid` only says that nobody told what these sets counted.
+    const { unsaid: _s, ...e1rm } = best1RM(H, id)
+    return { volume: S.workouts.map(w => workoutVolume(w)), best: bestWeightFor(H, id), e1rm, history: [h.best, h.sessions.map(s => [s.volume, s.value, s.pr])], next: { target, sets: sets.filter(s => s.phase !== 'warmup' && !s.warmup) } }
   }
   for (const [id, modes] of [[PRESS, ['total', 'per_side', 'per_hand', 'bodyweight_plus']], [SQUAT, ['total', 'per_side']], [LEVER, ['per_side', 'per_hand']], [BELL, ['total', 'per_hand']]]) {
     it('reads the same for ' + EXIDX[id].n, () => {
@@ -253,6 +255,33 @@ describe('a base keeps its own unit', () => {
     const left = { ...lb, workouts: lb.workouts.map(w => ({ ...w, vol: 440, entries: S().workouts[0].entries.map((e, i) => ({ ...e, sets: w.entries[i].sets })) })) }
     expect(basesInUnit(left).workouts).toEqual(lb.workouts)
     expect(convertStateUnit(left, 'kg').workouts).toEqual(S().workouts)
+  })
+  // "Keep the numbers, change the label": 45 was pounds all along. An older app writes the same
+  // `unitSet`, and leaves the unit of the base.
+  const relabelled = (over = {}) => ({ ...S(), unit: 'lb', unitSet: { at: 5, convert: false }, ...over })
+  it('a switch that keeps the numbers keeps the base too, in the workout going on as well', () => {
+    const active = { id: 'a', entries: S().workouts[0].entries }
+    const lb = basesInUnit(relabelled({ active }))
+    for (const s of [lb.workouts[0], lb.active]) expect(s.entries[0].target).toMatchObject({ loadBase: 45, loadUnit: 'lb' })
+    expect([lb.workouts[0].vol, workoutVolume(lb.workouts[0]), lb.barWeights[PRESS]]).toEqual([850, 850, 45])
+    expect(basesInUnit(lb)).toBe(lb)
+    // Converted after that, from an older app's copy too, it moves with the rest.
+    for (const from of [lb, relabelled()]) expect(convertStateUnit(from, 'kg').workouts[0].entries[0].target).toMatchObject({ loadBase: 20.5, loadUnit: 'kg' })
+  })
+  it('a merge brings a copy in the unit before along: relabelled or converted, as the switch was', () => {
+    const own = { ...S(), _ts: 900, workouts: [...S().workouts, { ...clone(S().workouts[0]), id: 'w-own' }] }
+    const read = m => { const b = basesInUnit(m); return b.workouts.map(w => [w.id, w.entries[0].target.loadBase, w.entries[0].target.loadUnit, workoutVolume(w)]) }
+    const old = convert => ({ ...(convert ? convertStateUnit(S(), 'lb') : S()), unit: 'lb', unitSet: { at: 500, convert }, _ts: 500 })
+    // The older app's copy: the base as it was before its switch.
+    const left = convert => { const o = old(convert); return { ...o, workouts: o.workouts.map(w => ({ ...w, entries: w.entries.map(e => ({ ...e, target: { ...e.target, loadBase: 45, loadUnit: 'kg' } })) })) } }
+    for (const theirs of [old, left]) for (const [convert, base, vol] of [[false, 45, 850], [true, 99, 1870]]) {
+      for (const m of [mergeStates(own, theirs(convert)), mergeStates(theirs(convert), own)]) {
+        expect(read(m).sort((a, b) => a[0].localeCompare(b[0]))).toEqual([['w-own', base, 'lb', vol], ['w2026-12-01', base, 'lb', vol]])
+      }
+    }
+    // Two copies in one unit, each switched its own way: each base goes by the switch of its copy.
+    const other = { ...left(false), unitSet: { at: 100, convert: false }, workouts: [{ ...left(false).workouts[0], id: 'w-own' }] }
+    expect(read(mergeStates(old(true), other)).find(r => r[0] === 'w-own')).toEqual(['w-own', 45, 'lb', 850])
   })
   it('one from before says no unit and is read as it is', () => {
     const old = { ...S(), unit: 'lb', workouts: [workout('2026-12-01', [entry(PRESS, [set(20, 10)], { loadType: 'per_side', loadBase: 45 })])] }

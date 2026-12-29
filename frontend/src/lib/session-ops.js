@@ -8,10 +8,14 @@
 //
 // What an operation writes is lib/entry-ops.js, the same for a workout that is over. Here is only
 // what a running one adds: the conflicts, the rest, the number of sets, and the way back (inverse).
-import { applyEntryOps, readSet, ENTRY_OPS } from './entry-ops.js'
+import { applyEntryOps, readSet, weightUnits, ENTRY_OPS } from './entry-ops.js'
 import { ensureIds, withIds, findEntry, findSet } from './session-ids.js'
-import { bestWeightForEntry, setSpanAt, setsDoneActive } from './history.js'
-import { isSideSet, isWarmupRow } from './workout-model.js'
+import { barFloor, bestWeightForEntry, cascadeWeight, liveReramp, modeOf, setSpanAt, setsDoneActive } from './history.js'
+import { isSideSet, isWarmupRow, WEIGHT_ORIGIN_MANUAL } from './workout-model.js'
+import { isAssisted } from './exercises.js'
+import { dropGrid } from './plates.js'
+import { exConverted } from './ex-unit.js'
+import { reRoundOpenSets } from './gym-inventory.js'
 import { ownExerciseRest } from './supersetFlow.js'
 import { REST_MAX } from './session-targets.js'
 import { isArchived } from './routine-archive.js'
@@ -188,9 +192,10 @@ export const seenSets = (ctx, e, rows = list(e.sets)) => rows.map(row => ({ sid:
    note and the photos of an exercise, a field nobody has thought of yet. `base.left` of such an operation
    is a digest of that, taken at the end of the batch. A digest, since pictures never leave the phone. */
 
-// The values are compared by movedOn, which knows about rounding; the rest is bookkeeping.
+// The values are compared by movedOn, which knows about rounding; the rest the phone writes by itself:
+// ids, times, where a weight came from, and the heart rate it measured (phone-workout.js liveHrPatches).
 const VALUE_KEYS = ['w', 'r', 'sec', 'min', 'speed', 'incline', 'm', 'done', 'rir', 'rpe', 'phase', 'warmup', 'side']
-const OWN_KEYS = ['sid', 'km', 'at', 'eat', 'weightOrigin', 'edited', 'planSec']
+const OWN_KEYS = ['sid', 'km', 'at', 'eat', 'weightOrigin', 'edited', 'planSec', 'hr', 'restHr']
 const without = (o, keys) => Object.fromEntries(Object.entries(o || {}).filter(([k, v]) => !keys.includes(k) && !(k === 'type' && v === 'straight') && !((k === 'level' || k === 'incline') && !Number(v))))
 const rowWithout = (row, keys) => { const out = without(row, keys); return isSideSet(row) ? { ...out, sides: { L: without(row.sides.L, keys), R: without(row.sides.R, keys) } } : out }
 // One text for one content: keys in order, and nothing for what is empty.
@@ -205,8 +210,11 @@ function digest(v) {
 }
 const LEFT_ROW = [...VALUE_KEYS, ...OWN_KEYS]
 // Where the person is in the workout and how it is shown, its clock and its gym are no input into it.
-const SESSION_OWN = ['id', 'entries', 'cur', 'workoutView', 'collapseCompleted', 'applied', 'start', 'pausedAt', 'pausedMs', 'pauses', 'autoHoldsOff', 'gym', 'leftGymAt', 'bw', 'timer', 'unit']
-const sessionLeft = A => digest([without(A, SESSION_OWN), list(A.entries).map(e => [without(e, ['eid', 'sets', 'topW']), list(e.sets).map(r => rowWithout(r, OWN_KEYS))])])
+const SESSION_OWN = ['id', 'entries', 'cur', 'workoutView', 'collapseCompleted', 'applied', 'start', 'pausedAt', 'pausedMs', 'pauses', 'autoHoldsOff', 'gym', 'leftGymAt', 'reopenedAt', 'bw', 'timer', 'unit']
+// Without the weights, which sessionBack names one by one: another gym may have moved them (movedByGym).
+const sessionLeft = A => digest([without(A, SESSION_OWN), list(A.entries).map(e => [without(e, ['eid', 'sets', 'topW']), list(e.sets).map(r => rowWithout(r, ['w', ...OWN_KEYS]))])])
+const weightsOf = row => (isSideSet(row) ? [row.sides.L.w ?? null, row.sides.R.w ?? null] : [row.w ?? null])
+const gymOf = A => (isObj(A.gym) ? A.gym.id ?? null : null)
 // The digest of what `op` would take, as it is in `A`; null for an operation without one.
 function leftOf(A, op) {
   if (!isObj(op?.base)) return null
@@ -219,7 +227,55 @@ function leftOf(A, op) {
   return rows.length ? digest(rows.map(r => rowWithout(r, LEFT_ROW))) : ''
 }
 /** The way back of a workout that was started: it goes only while it is as it was started. */
-export const sessionBack = A => ({ op: 'discard', base: { done: setsDoneActive(A), left: sessionLeft(A) } })
+export const sessionBack = A => ({ op: 'discard', base: { done: setsDoneActive(A), left: sessionLeft(A), weights: Object.fromEntries(list(A.entries).flatMap(e => list(e.sets).map(r => [r.sid, weightsOf(r)]))), ...(gymOf(A) != null ? { gym: gymOf(A) } : {}) } })
+
+/* The weight of a set that waits to be done also changes without a hand on it. A way back takes such a
+   weight for the one its author saw; any other weight is the person's. */
+
+// The phone found itself in another gym (gym-auto.js), and the set moved from `was` onto its plates.
+function movedByGym(ctx, e, row, was, gym) {
+  if (gym === undefined || gymOf(ctx.A) == null || gymOf(ctx.A) === gym) return false
+  const [L, R] = was, seen = isSideSet(row) ? { ...row, w: Math.max(L ?? 0, R ?? 0), sides: { L: { ...row.sides.L, w: L }, R: { ...row.sides.R, w: R } } } : { ...row, w: L }
+  const there = { ...ctx.S, active: { ...ctx.A, entries: [{ ...e, sets: [seen] }] } }
+  return reRoundOpenSets(there) > 0 && weightsOf(there.active.entries[0].sets[0]).every((w, i) => same(w, weightsOf(row)[i]))
+}
+// It followed a weight typed into another set of the exercise: a working set the one before it (cascadeWeight),
+// a warm-up of the ramp the first working set (liveReramp). Filling them in again then changes nothing.
+function followsAnother(ctx, e, row, side) {
+  const cell = side ? row.sides[side] : row, typed = r => isObj(r) && r.weightOrigin === WEIGHT_ORIGIN_MANUAL
+  if (cell.done === true || typed(cell)) return false
+  const filled = rows => rows.every((r, i) => weightsOf(r).every((w, k) => same(w, weightsOf(e.sets[i])[k])))
+  if (isWarmupRow(row)) {
+    const cfg = { ...(e.target || {}), id: e.id }, first = e.sets.find(isWork)
+    if (row.edited === true || !first || !(typed(first) || (isSideSet(first) && (typed(first.sides.L) || typed(first.sides.R)))) || modeOf(cfg) !== 'reps' || exConverted(ctx.S, e.id)) return false
+    return filled(liveReramp(e.sets, dropGrid(ctx.S, cfg), barFloor(ctx.S, e.id), isAssisted(cfg)))
+  }
+  return e.sets.slice(0, e.sets.indexOf(row)).some((r, i) => {
+    const from = side && isSideSet(r) ? r.sides[side] : r
+    return isWork(r) && isSideSet(r) === !!side && typed(from) && filled(cascadeWeight(e.sets, i, from.w, side, e.target?.backoffStep))
+  })
+}
+// A way back with the weights the phone filled in since in place of the ones its `base` names.
+function withFilledIn(ctx, op) {
+  const e = op.eid != null && (op.base?.left !== undefined || op.base?.gym !== undefined) ? findEntry(ctx.first, op.eid) : null
+  if (!e) return op
+  const U = weightUnits(ctx.S, ctx.unit), stored = w => (w == null ? null : U.store(w))
+  const seen = (b, sid) => {
+    const row = isObj(b) ? findSet(e, sid) : null
+    if (!row || rowDone(row)) return b
+    const now = readSet(ctx.S, e, row, ctx), sides = now.L ? ['L', 'R'].filter(sd => isObj(b[sd])) : null
+    if (sides ? sides.length < 2 : b.weight === undefined) return b
+    if (movedByGym(ctx, e, row, (sides ? [b.L, b.R] : [b]).map(x => stored(x.weight)), op.base.gym)) return sides ? { ...b, L: { ...b.L, weight: now.L.weight }, R: { ...b.R, weight: now.R.weight } } : { ...b, weight: now.weight }
+    if (!sides) return !same(now.weight, b.weight) && followsAnother(ctx, e, row) ? { ...b, weight: now.weight } : b
+    return { ...b, ...Object.fromEntries(sides.filter(sd => !same(now[sd].weight, b[sd].weight) && followsAnother(ctx, e, row, sd)).map(sd => [sd, { ...b[sd], weight: now[sd].weight }])) }
+  }
+  return { ...op, base: { ...seen(op.base, op.sid), ...(Array.isArray(op.base.sets) ? { sets: op.base.sets.map(b => seen(b, b?.sid)) } : {}) } }
+}
+// Whether the weights of a workout are still those it was started with.
+const weightsMoved = (ctx, { weights, gym }) => isObj(weights) && list(ctx.first.entries).some(e => list(e.sets).some(r => {
+  const was = weights[r.sid], now = weightsOf(r)
+  return !Array.isArray(was) || (now.some((w, i) => w !== was[i]) && !movedByGym(ctx, e, r, was, gym))
+}))
 
 const isWork = s => !isWarmupRow(s)
 // Working sets the way the person counts them: a hold per side is two rows and one set.
@@ -625,9 +681,10 @@ export function applySessionBatch(S, batch, { focus = [], unit, speedUnit, now =
   ensureIds(A, { derived: true })
   const ctx = { S, A, focus: [].concat(focus || []), now, effects, timer, unit: unit || batch.unit || S.unit, speedUnit: speedUnit || batch.speedUnit }
   // The exercises as the batch found them, where an operation says which sets its author saw (setsMoved).
-  ctx.first = ops.some(o => Array.isArray(o?.base?.sets) || o?.base?.left !== undefined) ? { ...A, entries: clone(A.entries) } : null
+  ctx.first = ops.some(o => Array.isArray(o?.base?.sets) || o?.base?.left !== undefined || o?.base?.gym !== undefined) ? { ...A, entries: clone(A.entries) } : null
   const inverse = []
-  const parts = ops.map((op, i) => {
+  const parts = ops.map((given, i) => {
+    const op = isObj(given) ? withFilledIn(ctx, given) : given
     const name = op?.op
     const run = isObj(op) && Object.hasOwn(RUN, name) ? RUN[name] : null
     const entry = op?.eid != null ? findEntry(A, op.eid) : null
@@ -639,13 +696,17 @@ export function applySessionBatch(S, batch, { focus = [], unit, speedUnit, now =
     // Judged by how the batch found it: its own operations before this one are part of the way back.
     const media = mediaIn(entry)
     const left = op.base?.left !== undefined ? leftOf(ctx.first, op) : null
-    const r = left && left !== op.base.left ? skip(KEPT) : run(ctx, op)
+    const r = (left && left !== op.base.left) || (name === 'discard' && isObj(op.base) && weightsMoved(ctx, op.base)) ? skip(KEPT) : run(ctx, op)
     if (r.skipped) { const { skipped, ...why } = r; return { ...head, status: 'skipped', ...why, reason: skipped } }
     inverse.unshift(...(r.inverse || []))
     const after = (r.eid || op.eid) != null ? findEntry(A, r.eid || op.eid) : null
     return { ...head, ...(r.eid ? { eid: r.eid } : {}), ...(after || r.exercise ? { exercise: r.exercise || after.id } : {}), status: 'applied', changes: r.changes, ...(media.some(id => !mediaIn(findEntry(A, op.eid)).includes(id)) ? { media_lost: true } : {}) }
   })
-  for (const o of inverse) { const left = leftOf(A, o); if (left !== null) o.base.left = left }
+  for (const o of inverse) {
+    const left = leftOf(A, o)
+    if (left !== null) o.base.left = left
+    if (o.eid != null && isObj(o.base) && gymOf(A) != null) o.base.gym = gymOf(A)
+  }
   const ok = parts.filter(p => p.status === 'applied').length
   return { status: ok === parts.length ? 'applied' : ok ? 'partial' : 'rejected', parts, inverse, effects, sessionId: A.id }
 }

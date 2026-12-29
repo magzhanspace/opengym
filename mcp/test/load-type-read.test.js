@@ -2,7 +2,7 @@
 // workout is named by the key a correction takes; a hold's two sides are told apart.
 import { describe, test, expect, beforeAll, afterAll, vi } from 'vitest'
 import { withProfile } from '../src/state.js'
-import { getRoutine, getWorkout, listWorkouts, previewSession, withCustomsIndexed } from '../src/tools.js'
+import { estimate1rm, getRoutine, getWorkout, listWorkouts, previewSession, withCustomsIndexed } from '../src/tools.js'
 import { getExercise, getExerciseHistory } from '../src/exercise-read.js'
 import { getActiveSession } from '../src/session-tools.js'
 import { EXIDX } from '../../frontend/src/lib/exercises.js'
@@ -43,6 +43,16 @@ describe('what a weight counts', () => {
     const list = as(() => listWorkouts.handler({})).workouts
     expect(Object.fromEntries(list.map(w => [w.id, w.volume]))).toMatchObject({ w2: 850, w3: 200 })
     expect(as(() => getWorkout.handler({ workout_id: 'w3' })).volume).toBe(200)
+  })
+  test('an estimate from a workout that never said how it counted is unknown, not what the exercise says now', () => {
+    const S = { ...doc(), workouts: [{ id: 'w0', d: '2026-10-02', start: 1, entries: [{ id: OWN, target: { mode: 'reps' }, sets: [set(120, 5)] }] }, doc().workouts[1]] }
+    const on = fn => withProfile({ state: S, user: { id: 'u', name: '' } }, fn)
+    const one = on(() => estimate1rm.handler({ exercise_id: OWN })), row = on(() => estimate1rm.handler({})).pr_table.find(p => p.exId === OWN)
+    for (const x of [one, row]) { expect(x.load_type).toBe('unknown'); expect(x).not.toHaveProperty('base_weight') }
+    expect([one.best.w, one.trend.map(p => p.load_type)]).toEqual([120, ['unknown', undefined]])
+    expect(on(() => getExerciseHistory.handler({ exercise_id: OWN })).best_1rm).toMatchObject({ w: 120, load_type: 'unknown' })
+    S.workouts.shift()
+    expect(on(() => estimate1rm.handler({ exercise_id: OWN }))).toMatchObject(PER_SIDE)
   })
   test('get_active_session', async () => {
     const session = { id: 's1', d: TODAY, start: Date.now(), cur: 0, entries: [{ eid: 'e1', id: OWN, target: stamp, sets: [{ sid: 'a', w: 20, r: 10, done: false }] }] }

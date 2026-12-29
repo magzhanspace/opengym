@@ -19,6 +19,7 @@ import { openNotes } from './wellbeing.js'
 import { applySessionBatch, HAS_MEDIA, rowsOfSet, rowsOverCount, seenMedia, seenSet, seenSets, workSetCount } from '../../frontend/src/lib/session-ops.js'
 import { readSet } from '../../frontend/src/lib/entry-ops.js'
 import { isSideSet } from '../../frontend/src/lib/workout-model.js'
+import { basesInUnit } from '../../frontend/src/lib/units.js'
 import { findEntry, findSet } from '../../frontend/src/lib/session-ids.js'
 import { ownExerciseRest } from '../../frontend/src/lib/supersetFlow.js'
 import { effectiveRoutineIds, doneUnits, setsDoneActive, setUnitsTotal } from '../../frontend/src/lib/history.js'
@@ -47,6 +48,8 @@ export function sessionCounts(session) {
 
 /** The session as get_active_session tells it: get_workout's shape, with where the user is in it. */
 export function sessionView(session, S) {
+  // An app from before the load types switches kg and lb and leaves the bar or machine behind.
+  if (session.unit === (S.unit || 'kg')) session = basesInUnit({ unit: S.unit, unitSet: S.unitSet, exUnit: S.exUnit, active: session }).active
   const entries = withCustomsIndexed(S, () => (session.entries || []).map(e => {
     const v = entryView(e, S)
     // Only that there are photos or a video: the phone does not send them, nor what they are called.
