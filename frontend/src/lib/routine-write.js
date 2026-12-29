@@ -12,6 +12,7 @@
 import { resolveExercise } from './log-workout.js'
 import { pickedExerciseConfig, cleanupSg } from './history.js'
 import { deleteRoutine } from './routines.js'
+import { isArchived } from './routine-archive.js'
 import { isCardio } from './exercises.js'
 
 const LB_TO_KG = 0.45359237
@@ -157,6 +158,7 @@ export function updateRoutine(S, routineId, patch) {
   if ((next.ex || []).length > ROUTINE_LIMITS.maxExercises) problems.push({ field: 'exercises', problem: `at most ${ROUTINE_LIMITS.maxExercises}` })
   const days = patch?.weekdays == null ? { days: null } : weekdaysOf(patch.weekdays)
   if (days.problem) problems.push({ field: 'weekdays', problem: days.problem })
+  if (days.days?.length && isArchived(old)) problems.push({ code: 'archived-routine', field: 'weekdays', problem: 'this routine is in the archive, so it cannot be planned; bring it back first' })
   if (problems.length) return { problems }
   if (next.ex !== old.ex) { next.ex = next.ex.map(s => ({ ...s })); cleanupSg(next.ex) }
   const routines = [...S.routines]

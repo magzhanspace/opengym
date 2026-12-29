@@ -28,6 +28,7 @@ import { programmesOf, programmeStatus, programmeRoutineIds } from '../../fronte
 import { readingsOf, dailyModeOf } from '../../frontend/src/lib/weigh-ins.js'
 import { setVideosOf, setVideoCount } from '../../frontend/src/lib/set-videos.js'
 import { withIds } from '../../frontend/src/lib/session-ids.js'
+import { activeRoutines, isArchived } from '../../frontend/src/lib/routine-archive.js'
 
 /* ---------- helpers ---------- */
 
@@ -136,18 +137,20 @@ function prTable(S, formula) {
 /** list_routines — names + counts of each routine in the user's plan. */
 export const listRoutines = {
   name: 'list_routines',
-  description: 'List the workout routines saved in the user\'s openGym profile (the same list the Plan screen shows). Each routine is a named set of exercises with set/rep targets. Use this to discover the plan structure before diving into a specific routine or today\'s workout.',
-  schema: {},
-  handler: () => {
+  description: 'List the workout routines saved in the user\'s openGym profile (the same list the Plan screen shows). Each routine is a named set of exercises with set/rep targets. Use this to discover the plan structure before diving into a specific routine or today\'s workout. Routines the user archived are left out and only counted (`archived_count`); include_archived: true lists them too, marked archived.',
+  schema: { include_archived: z.boolean().optional().describe('Also list the routines in the archive.') },
+  handler: ({ include_archived } = {}) => {
     const S = getState()
     if (!S) return noState()
     return {
       unit: S.unit || 'kg',
       // The profile's revision: what update_routine and delete_routine take as expected_revision.
       revision: typeof S._rev === 'number' ? S._rev : null,
-      routines: (S.routines || []).map(r => ({
+      ...(include_archived !== true && (S.routines || []).some(isArchived) ? { archived_count: S.routines.filter(isArchived).length } : {}),
+      routines: (include_archived === true ? S.routines || [] : activeRoutines(S)).map(r => ({
         id: r.id,
         name: r.name,
+        ...(isArchived(r) ? { archived: true, archived_at: new Date(r.archivedAt).toISOString() } : {}),
         emoji: r.emoji || null,
         exercise_count: (r.ex || []).length,
         superset_groups: [...new Set((r.ex || []).map(e => e.sg).filter(Boolean))].length || 0,
@@ -171,6 +174,7 @@ export const getRoutine = {
     return {
       id: r.id,
       name: r.name,
+      ...(isArchived(r) ? { archived: true } : {}),
       emoji: r.emoji || null,
       policy: policyFor(null, r, 'reps', profileRule(S)),
       policy_name: policyName(policyFor(null, r, 'reps', profileRule(S))),
