@@ -32,6 +32,8 @@ export const TOOL_NEEDS = {
   // The server shows only the changes of the categories the token reads, and undoes only what it may write.
   list_changes: all(any(W, P, ['bodyweight', 'view'], ['measurements', 'view'], L)),
   undo_last_change: all(any(W2, P2, ['bodyweight', 'apply'], ['measurements', 'apply'], L2)),
+  // Each operation in it is held against its own tool's needs as well (batch-tools.js).
+  batch: all(any(W2, P2, ['bodyweight', 'apply'], ['measurements', 'apply'], ['notes', 'apply'])),
   get_active_session: all(L),
   update_active_session: all(L2), start_session: all(L2), finish_session: all(L2), discard_session: all(L2),
   log_bodyweight: all(['bodyweight', 'apply']), delete_bodyweight: all(['bodyweight', 'apply'], D),
@@ -111,6 +113,7 @@ const GROUPS = [
   ['delete a routine: delete_routine', 'delete_routine'],
   ['see what was changed: list_changes', 'list_changes'],
   ['take a change back: undo_last_change', 'undo_last_change'],
+  ['save several of these changes as one, all or none: batch', 'batch'],
   ['read training: list_workouts, get_workout, estimate_1rm, muscle_balance', 'list_workouts'],
   ['read the plan: list_routines, get_routine, preview_session, get_week_plan, get_programme', 'list_routines'],
   ['read body weight: get_bodyweight', 'get_bodyweight'],

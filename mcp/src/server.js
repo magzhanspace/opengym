@@ -11,14 +11,15 @@ import { PLAN_TOOLS } from './plan-tools.js'
 import { CHANGE_TOOLS } from './change-tools.js'
 import { BODY_TOOLS } from './body-tools.js'
 import { CUSTOM_EXERCISE_TOOLS } from './custom-exercise-tools.js'
+import { BATCH_TOOLS } from './batch-tools.js'
 import { TOOL_NEEDS, toolAllowed, missingOf, scopeError, scopeAnswer, instructionsFor } from './access.js'
 
 export { TOOL_NEEDS, toolAllowed }
 export const VERSION = '0.3.0'
-export const ALL_TOOLS = [...TOOLS, ...WRITE_TOOLS, ...WORKOUT_TOOLS, ...SESSION_TOOLS, ...PLAN_TOOLS, ...ROUTINE_TOOLS, ...CHANGE_TOOLS, ...BODY_TOOLS, ...CUSTOM_EXERCISE_TOOLS]
+export const ALL_TOOLS = [...TOOLS, ...WRITE_TOOLS, ...WORKOUT_TOOLS, ...SESSION_TOOLS, ...PLAN_TOOLS, ...ROUTINE_TOOLS, ...CHANGE_TOOLS, ...BODY_TOOLS, ...CUSTOM_EXERCISE_TOOLS, ...BATCH_TOOLS]
 
 const READ_ONLY = new Set([...TOOLS.map(t => t.name), 'list_changes', 'get_active_session', 'get_measurements'])
-const DESTRUCTIVE = new Set(['delete_routine', 'delete_workout', 'finish_session', 'discard_session', 'undo_last_change', 'delete_bodyweight', 'delete_measurements'])
+const DESTRUCTIVE = new Set(['delete_routine', 'delete_workout', 'finish_session', 'discard_session', 'undo_last_change', 'delete_bodyweight', 'delete_measurements', 'batch'])
 const IDEMPOTENT = new Set(['log_workout', 'set_day_plan', 'pin_session', 'skip_session', 'update_week_plan', 'log_bodyweight', 'log_measurements', 'update_exercise'])
 const annotationsOf = name => READ_ONLY.has(name)
   ? { readOnlyHint: true, openWorldHint: false }
