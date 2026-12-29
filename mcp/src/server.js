@@ -3,21 +3,23 @@
    cover answers ESCOPE with what is missing and where the person allows it (access.js). */
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { TOOLS } from './tools.js'
+import { EXERCISE_READ_TOOLS } from './exercise-read.js'
 import { WRITE_TOOLS } from './write-tools.js'
 import { ROUTINE_TOOLS } from './routine-tools.js'
 import { WORKOUT_TOOLS } from './workout-tools.js'
 import { SESSION_TOOLS } from './session-tools.js'
 import { PLAN_TOOLS } from './plan-tools.js'
 import { CHANGE_TOOLS } from './change-tools.js'
+import { EXERCISE_TOOLS } from './exercise-tools.js'
 import { TOOL_NEEDS, toolAllowed, missingOf, scopeError, scopeAnswer, instructionsFor } from './access.js'
 
 export { TOOL_NEEDS, toolAllowed }
 export const VERSION = '0.3.0'
-export const ALL_TOOLS = [...TOOLS, ...WRITE_TOOLS, ...WORKOUT_TOOLS, ...SESSION_TOOLS, ...PLAN_TOOLS, ...ROUTINE_TOOLS, ...CHANGE_TOOLS]
+export const ALL_TOOLS = [...TOOLS, ...EXERCISE_READ_TOOLS, ...WRITE_TOOLS, ...WORKOUT_TOOLS, ...SESSION_TOOLS, ...PLAN_TOOLS, ...ROUTINE_TOOLS, ...CHANGE_TOOLS, ...EXERCISE_TOOLS]
 
-const READ_ONLY = new Set([...TOOLS.map(t => t.name), 'list_changes', 'get_active_session'])
+const READ_ONLY = new Set([...TOOLS.map(t => t.name), ...EXERCISE_READ_TOOLS.map(t => t.name), 'list_changes', 'get_active_session'])
 const DESTRUCTIVE = new Set(['delete_routine', 'delete_workout', 'finish_session', 'discard_session', 'undo_last_change'])
-const IDEMPOTENT = new Set(['log_workout', 'set_day_plan', 'pin_session', 'skip_session', 'update_week_plan'])
+const IDEMPOTENT = new Set(['log_workout', 'set_day_plan', 'pin_session', 'skip_session', 'update_week_plan', 'set_exercise_settings'])
 const annotationsOf = name => READ_ONLY.has(name)
   ? { readOnlyHint: true, openWorldHint: false }
   : { readOnlyHint: false, destructiveHint: DESTRUCTIVE.has(name), idempotentHint: IDEMPOTENT.has(name), openWorldHint: false }

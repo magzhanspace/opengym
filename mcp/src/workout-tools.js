@@ -13,6 +13,7 @@ import { withIds } from '../../frontend/src/lib/session-ids.js'
 import { resolveExercise, buildLoggedWorkout } from '../../frontend/src/lib/log-workout.js'
 import { isWarmupRow, isSideSet } from '../../frontend/src/lib/workout-model.js'
 import { entryDbLoad } from '../../frontend/src/lib/dumbbells.js'
+import { entryLoadType } from '../../frontend/src/lib/load-type.js'
 
 const workoutId = z.string().min(1).max(80).describe('The id from list_workouts or get_workout.')
 // A workout from before workouts had ids goes by the key the sync gives it, its day and start.
@@ -200,6 +201,7 @@ function logAgain(w, S, now) {
   return { log_again: { ...rest, speed_unit: speedUnit, duration_min: durationMin } }
 }
 
+const counts = e => { const { mode, base } = entryLoadType(e); return [entryDbLoad(e), mode, base].join() }
 /** What of the workout "w" log_workout would write down differently, as "x". */
 function differences(w, x) {
   const same = (a, b, keys) => keys.every(k => (a[k] || 0) === (b[k] || 0))
@@ -212,7 +214,7 @@ function differences(w, x) {
     [(w.gym?.id ?? null) === (x.gym?.id ?? null) && pairs.every(([e, y]) => (e.brand || '') === (y.brand || '')), 'the gym or the machine'],
     [pairs.every(([e, y]) => e.id === y.id), 'an exercise'],
     [pairs.every(([e, y]) => (e.note || '') === (y.note || '')), 'the note of an exercise'],
-    [pairs.every(([e, y]) => entryDbLoad(e) === entryDbLoad(y)), 'what a dumbbell weight means'],
+    [pairs.every(([e, y]) => counts(e) === counts(y)), 'what a weight counts'],
     [rows.every(([s, y]) => same(s, y, ['w', 'r', 'sec', 'min', 'speed', 'incline', 'failure']) && (s.rir ?? null) === (y.rir ?? null) && (s.rpe ?? null) === (y.rpe ?? null) && (!s.km || s.km === y.km)), 'the numbers of a set'],
   ].filter(([ok]) => !ok).map(([, what]) => what)
 }

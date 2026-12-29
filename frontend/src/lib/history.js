@@ -5,6 +5,7 @@ import { todayISO, isoOf, weekKey, weekStartOf, fmtNum } from './format.js'
 import { fmtSpeed, speedUnitOf } from './speed.js'
 import { cardioStartSpeed } from './cardio-kind.js'
 import { fmtDist, fmtPace } from './distance.js'
+import { staysPut } from './no-progress.js'
 import { setBandsOf, bandText, bandsOf, usesBands, withSetBands, nextBandsUp } from './bands.js'
 import { hasIncline, inclineFrom, hasLevel, levelFrom } from './incline.js'
 import { isCardio, isHold, isDistanceEx, isOneLimb, isBodyweightEq, isAssisted, betterWeight, exerciseOf } from './exercises.js'
@@ -12,7 +13,7 @@ import { barWeightFor } from './bar.js'
 import { phaseForSet, modeForSet, modeForEntry, isWarmupRow, isFailureSet, isDropSet, isRestPauseSet, normalizeMode, completedVolumeOf, hasCompletedWork, nextDropWeight, splitBurstReps, splitClusterReps, makeSideSet, isSideSet, syncSideAggregate, WEIGHT_ORIGIN_MANUAL, dropsOf, clustersOf } from './workout-model.js'
 import { bestLoadOf } from '../../../api/shared/logged-set.js'
 import { backoffAt, backoffStepOf, backoffWeights } from './backoff.js'
-import { dbLoadOf, bellsIn, volumeFactor, historyAs, ownedFloor } from './dumbbells.js'
+import { bellsIn, dbLoadFor, loadedWeight, meaningOf, volumeFactor, historyAs, readingOf, ownedFloor } from './dumbbells.js'
 import { isRungRow, rungWeight } from './warmup-snap.js'
 import { bodyLoadOf, bodyweightFor, countsBodyweight } from './bw-load.js'
 const objectOf = value => value && typeof value === 'object' && !Array.isArray(value) ? value : {}
@@ -190,13 +191,17 @@ function setLabelText(id, s, cfg, speedUnit) {
   if (mode === 'time') return fmtSec(s.sec) + (s.w > 0 ? ` · ${fmtNum(s.w)}` : '') + fail
   // A carry or a sled (Reddit, #1011): the distance, then the load, "40 m · 32".
   if (mode === 'distance') return fmtMetres(s.m) + (s.w > 0 ? ` · ${fmtNum(s.w)}` : '') + fail
-  const bw = isBw(c)
+  const bw = isBw(c) || c.loadType === 'bodyweight_plus'
   // A dumbbell weight that says what it means (lib/dumbbells.js, issue #474) says it here too:
   // "20 each × 8" is one 20 in each hand, "40 total × 8" both together. Spaced like the "+10 × 12"
   // of added weight, since the number is no longer the whole load on its own. As entered, and a
   // one-arm exercise (one bell, so both meanings are the same number), read as they always did.
-  const meaning = !bw && bellsIn(c) === 2 ? dbLoadOf(c.dbLoad) : null
+  // The same for anything else that has said (lib/load-type.js): "40 per side × 8", "20 each × 8";
+  // a total is the plain "100×8" everybody writes.
+  const said = bw || c.loadType === 'total' ? null : meaningOf(c)
+  const meaning = said === 'per_side' || bellsIn(c) === 2 ? said : null
   const load = (w, reps) => (bw ? ltrRun((w > 0 ? `+${fmtNum(w)} × ` : '') + reps)
+    : meaning === 'per_side' ? `${t('{0} per side', fmtNum(w || 0))} × ${reps}`
     : meaning === 'each' ? `${t('{0} each', fmtNum(w || 0))} × ${reps}`
       : meaning === 'total' ? `${t('{0} total', fmtNum(w || 0))} × ${reps}`
         : ltrRun(`${fmtNum(w || 0)}×${reps}`))
@@ -549,7 +554,7 @@ export function freestyleConfig(S, cfg) {
   if (!last) return { ...cfg }
   // What a dumbbell weight meant last time is that session's stamp, not a choice to copy: a
   // freestyle add follows the exercise's own setting as it is now (lib/dumbbells.js).
-  const { dbLoad: _meant, ...lastTarget } = last.target || {}
+  const { dbLoad: _meant, loadType: _type, loadBase: _base, loadUnit: _unit, ...lastTarget } = last.target || {}
   return {
     ...cfg,
     ...lastTarget,
@@ -559,9 +564,9 @@ export function freestyleConfig(S, cfg) {
 }
 export function bestWeightFor(S, exId, as) {
   // `as`: the meaning of a dumbbell weight to compare in (lib/dumbbells.js) — the session's own
-  // when a set is judged as a record — so a past "40 total" is the 20 each it was. Without one,
-  // every weight counts as logged, as it always did.
-  const H = as ? historyAs(S, exId, as) : S
+  // when a set is judged as a record (entryReading) — so a past "40 total" is the 20 each it was.
+  // Without one, the exercise's own as it is now.
+  const H = historyAs(S, exId, readingOf(S, exId, as))
   // 0 means "nothing logged with a load yet" and must not win a min() for an assisted machine.
   let best = 0
   H.workouts.forEach(w => w.entries.forEach(e => {
@@ -668,7 +673,7 @@ function bandSeed(S, cfg, options = {}) {
   const anyBands = lastWork.some(x => setBandsOf(x).length)
   if (!anyBands && !plan.length) return null
   const top = cfg.repsMax > 0 ? cfg.repsMax : cfg.reps
-  const climb = anyBands && cfg.prog !== 'off' && !(cfg.weight > 0) && top > 0 && lastWork.every(x => Number(x.r) >= top)
+  const climb = anyBands && cfg.prog !== 'off' && (cfg.prog || !staysPut(cfg.id)) && !(cfg.weight > 0) && top > 0 && lastWork.every(x => Number(x.r) >= top)
   const from = cfg.repsMin > 0 ? cfg.repsMin : cfg.reps
   return { plan, lastWork, anyBands, climb, from }
 }
@@ -715,7 +720,7 @@ export const MAX_PLANNED_WARMUPS = 5
  * athlete's own bar weight included), 0 for anything without one. Half of a 55 lb press is
  * 25 lb, which no one can load onto a 45 lb bar, so a warm-up rung never goes under it.
  */
-export const barFloor = (S, exId) => barWeightFor(S, exId) || 0
+export const barFloor = (S, exId) => (dbLoadFor(S, exId) === 'per_side' ? 0 : barWeightFor(S, exId) || 0)
 
 function buildWorkSets(S, cfg, options = {}) {
   const preferLast = !!options.preferLast
@@ -948,10 +953,13 @@ export function workoutVolume(w, { warmups = false, bodyweight = 0 } = {}) {
   // share less the machine's help (never below 0). Reps sets only; a hold has no tonnage.
   ;(Array.isArray(w?.entries) ? w.entries : []).forEach(e => {
     const f = volumeFactor(e)
+    // Per side: both sides and the empty bar or machine once (lib/load-type.js).
+    const whole = loadedWeight(e)
     const body = bodyweight > 0 ? bodyLoadOf(e?.id) : null
     const own = body ? bodyweight * body.share : 0
-    ;(Array.isArray(e?.sets) ? e.sets : []).forEach(s => {
-      if (!warmups && isWarmupRow(s)) return
+    ;(Array.isArray(e?.sets) ? e.sets : []).forEach(row => {
+      if (!warmups && isWarmupRow(row)) return
+      const s = whole ? withLoad(row, whole) : row
       if (body && modeForSet(s, e.target) === 'reps') {
         v += body.assisted
           ? completedVolumeOf(withLoad(s, x => Math.max(0, own - x)))
@@ -1233,7 +1241,8 @@ export function rerampWarmups(rows, step = 2.5, floor = 0, assisted = false, kee
   const out = rows.slice()
   let from = 0
   for (let i = 0; i < firstWork; i++) {
-    if (keep(out[i])) { from = out[i].w || 0; continue }
+    // A warm-up saved at an exact weight (lib/warmup-ramp.js) is that weight, whatever the work is.
+    if (keep(out[i]) || out[i].wx === true) { from = out[i].w || 0; continue }
     // A rung of a generated or saved block (lib/warmup-ramp.js) keeps its own share of the work
     // weight instead of halving the gap: 60% stays 60% of whatever the work set now weighs.
     const w = isRungRow(out[i]) && !assisted

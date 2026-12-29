@@ -113,7 +113,7 @@ describe('exercise settings: a timed bodyweight hold', () => {
 
   it('keeps the one weight field on a loaded hold', () => {
     const { host } = renderConfig({ mode: 'time', sec: 45, weight: 10, bodyweight: false })
-    expect(labels(host)).toContain('Weight (kg)')
+    expect(labels(host).filter(l => l.startsWith('Weight (kg)'))).toEqual(['Weight (kg) · assistance'])
     expect(labels(host)).not.toContain('Added (kg)')
   })
   // QA 1.4.5: 999 typed into Sets saved as 999 and the next workout drew 999 rows.

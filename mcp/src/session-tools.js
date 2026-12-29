@@ -18,6 +18,7 @@ import { friendlyDuration, setLabel } from './labels.js'
 import { applySessionBatch, HAS_MEDIA, rowsOfSet, rowsOverCount, seenMedia, seenSet, seenSets, workSetCount } from '../../frontend/src/lib/session-ops.js'
 import { readSet } from '../../frontend/src/lib/entry-ops.js'
 import { isSideSet } from '../../frontend/src/lib/workout-model.js'
+import { basesInUnit } from '../../frontend/src/lib/units.js'
 import { findEntry, findSet } from '../../frontend/src/lib/session-ids.js'
 import { ownExerciseRest } from '../../frontend/src/lib/supersetFlow.js'
 import { effectiveRoutineIds, doneUnits, setsDoneActive, setUnitsTotal } from '../../frontend/src/lib/history.js'
@@ -45,12 +46,14 @@ export function sessionCounts(session) {
 
 /** The session as get_active_session tells it: get_workout's shape, with where the user is in it. */
 export function sessionView(session, S) {
-  const entries = (session.entries || []).map(e => {
+  // An app from before the load types switches kg and lb and leaves the bar or machine behind.
+  if (session.unit === (S.unit || 'kg')) session = basesInUnit({ unit: S.unit, unitSet: S.unitSet, exUnit: S.exUnit, active: session }).active
+  const entries = withCustomsIndexed(S, () => (session.entries || []).map(e => {
     const v = entryView(e, S)
     // Only that there are photos or a video: the phone does not send them, nor what they are called.
     const media = o => (seenMedia(o) ? { media: true } : {})
     return { ...v, ...media(e), sets: v.sets.map((s, i) => ({ ...s, ...media(e.sets[i]) })), sets_done: setsDoneActive({ entries: [e] }), ...(ownExerciseRest(e.target) != null ? { rest_sec: ownExerciseRest(e.target) } : {}) }
-  })
+  }))
   const cur = session.entries?.[session.cur]
   return {
     name: session.name || null, date: session.d || null,
@@ -96,7 +99,7 @@ const viewOfLive = l => ({
 export const getActiveSession = {
   name: 'get_active_session',
   description: [
-    'See the workout the user is doing right now, as it is on their phone: every exercise with its eid, every set with its sid and whether it is done (`sets_done` counts each side of a per-side set, as the phone does), the current exercise, the rest running on the screen (`timer`, null when none runs or the app does not tell), and `session_revision`.',
+    'See the workout the user is doing right now, as it is on their phone: every exercise with its eid, every set with its sid and whether it is done (`sets_done` counts each side of a per-side set, as the phone does), the current exercise, what each weight counts (`load_type`: total, per_side with `base_weight`, per_hand, bodyweight_plus, assisted, unknown), the rest running on the screen (`timer`, null when none runs or the app does not tell), and `session_revision`.',
     'Call it before update_active_session, and again when the user has gone on training since.',
     '`state`: "active" (this is on the phone now), "none" (the phone says no workout is going on), "stale" (the phone is not connected; the last it said, from `as_of`), "unknown" (no phone ever reported). With "stale" and "unknown" do not say there is no workout: say it cannot be seen, and ask.',
     'With operation_id it tells what became of a change sent earlier. Example, for that: {operation_id: "b_x1Yz"}. Without parameters it reads the workout. Weights are in the profile\'s unit.',

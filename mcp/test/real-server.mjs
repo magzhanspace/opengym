@@ -15,7 +15,7 @@ const API = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 
 export const HAVE_API = fs.existsSync(path.join(API, 'node_modules', '@simplewebauthn', 'server'))
 if (!HAVE_API && process.env.CI) throw new Error('api/node_modules is missing: run `npm ci` in api/ before the MCP tests in CI')
 
-export const ALL = { workouts: 'apply', plans: 'apply', bodyweight: 'apply', measurements: 'apply', session: 'apply', delete: 'apply' }
+export const ALL = { workouts: 'apply', plans: 'apply', bodyweight: 'apply', measurements: 'apply', session: 'apply', setup: 'apply', delete: 'apply' }
 
 /** docs: { uid: document }. `api` is the server's folder (another version's, say), `dir` a data
  *  directory another server left (stop({ keep: true })), which then keeps what is in it. */

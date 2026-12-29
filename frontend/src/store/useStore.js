@@ -13,7 +13,7 @@ import { initHealthSync, syncHealth, readHealth } from '../lib/health-sync.js'
 import { refillIfComplete } from '../lib/rotation.js'
 import { liftLegacy } from '../lib/sync-legacy.js'
 import { mergeStates, localExtras, stampChange, highestStamp, stampRestore, stampReplace, inUnitOf, keepReset, resetIdsOf, mergeResetIds, entryKey } from '../lib/sync-merge.js'
-import { convertStateUnit } from '../lib/units.js'
+import { basesInUnit, convertStateUnit, relabelStateUnit } from '../lib/units.js'
 import { pendingRefCount, settleMedia, loadPending } from '../lib/media-owed.js'
 import { keptHashes } from '../lib/media-refs.js'
 import { mediaStore, mediaStoreInUse } from '../lib/media-store.js'
@@ -202,6 +202,10 @@ export const DEF = {
   // null, _ts } (lib/dumbbells.js). Absent or null = as entered, counted once, which is how every
   // set was read before the choice existed. A routine slot can say its own (cfg.dbLoad).
   dbLoad: {},
+  // The same for every other exercise, keyed by exercise id: { mode: 'total' | 'per_side' |
+  // 'per_hand' | 'bodyweight_plus' | null, _ts } (lib/load-type.js). Absent or null = nobody has
+  // said, and the number is counted as it is typed.
+  loadType: {},
   // The dumbbells you own, per unit: { kg: { weights: [3, 6, 8, …], _ts }, lb: { … } }
   // (lib/dumbbells.js). Single bells, lightest first. Kept per unit and stamped like the plates;
   // absent or empty = no list, and dumbbell lifts step by their increment as before.
@@ -372,7 +376,7 @@ function loadState() {
     const raw = localStorage.getItem(KEY)
     if (raw) {
       const saved = JSON.parse(raw)
-      const s = sanitizeAccent(Object.assign(clone(DEF), saved))
+      const s = basesInUnit(sanitizeAccent(Object.assign(clone(DEF), saved)))
       if (!saved.lang) s.lang = detectedLang()
       return s
     }
@@ -675,7 +679,7 @@ export const useStore = create((set, get) => {
     return tag === null || tag === (seenOwner || '')
   }
   const readSaved = () => {
-    try { const raw = localStorage.getItem(KEY); return raw ? Object.assign(clone(DEF), JSON.parse(raw)) : null } catch { return null }
+    try { const raw = localStorage.getItem(KEY); return raw ? basesInUnit(Object.assign(clone(DEF), JSON.parse(raw))) : null } catch { return null }
   }
   // Another tab's copy joined into `mine`; `touched` when this change set the running workout.
   const joinTabs = (mine, theirs, touched) => {
@@ -719,6 +723,9 @@ export const useStore = create((set, get) => {
     // custom exercises marked as such (#378): one stored without the flag by an older plan import
     // goes out with it on the next push, without a stamp of its own (healCustomEx).
     S.customEx = healCustomEx(S.customEx)
+    // And the bar or machine of a session whose unit an older app switched without it (units.js).
+    const based = basesInUnit(S)
+    if (based !== S) { S.workouts = based.workouts; if (based.active) S.active = based.active }
     registerCustom(S.customEx)
     registerExerciseAliases(S.exAliases, S.exShownName)
     // A refused write used to take the change with it — Finish looked like it simply did
@@ -1606,7 +1613,7 @@ export const useStore = create((set, get) => {
     setUnit(to, { convert = true } = {}) {
       const S0 = get().S
       if ((S0.unit || 'kg') === to) return null
-      const S = clone(convert ? convertStateUnit(S0, to) : { ...S0, unit: to })
+      const S = clone(convert ? convertStateUnit(S0, to) : relabelStateUnit(S0, to))
       S.unitSet = { at: Math.max(Date.now(), highestStamp(S0) + 1), convert }
       persist(S, true)
       return convert && get().ready ? get().pushState() : null

@@ -13,6 +13,7 @@ import { userToday, hhmm } from './clock.js'
 import { writeProfile, writeFields } from './write-core.js'
 import { buildLoggedWorkout, appendLoggedWorkout, findDuplicate, BODY_PARTS, LOG_LIMITS } from '../../frontend/src/lib/log-workout.js'
 import { syncKeyOf } from '../../frontend/src/lib/workout-date.js'
+import { stampOf } from '../../frontend/src/lib/dumbbells.js'
 import { friendlyDuration } from './labels.js'
 import { toSpeed, speedUnitOf, KMH_PER_MPH } from '../../frontend/src/lib/speed.js'
 
@@ -55,7 +56,7 @@ function viewOf(w, S, resolved, speedUnit = speedUnitOf(S)) {
     ...(w.bw ? { bodyweight: w.bw } : {}),
     ...(w.gym?.name ? { gym: w.gym.name } : {}),
     prs: (w.prs || []).map(id => resolved.resolved.find(r => r.id === id)?.name || id),
-    exercises: w.entries.map(e => {
+    exercises: withCustomsIndexed(withCustoms, () => w.entries.map(e => {
       const v = entryView(e, withCustoms, speedUnit)
       const r = resolved.resolved.find(x => x.id === e.id)
       return {
@@ -64,6 +65,7 @@ function viewOf(w, S, resolved, speedUnit = speedUnitOf(S)) {
         ...(r?.input !== undefined && r.input !== v.name ? { you_said: r.input } : {}),
         ...(r?.created ? { new_custom_exercise: true } : {}),
         ...(r?.weightMeans ? { weight_means: r.weightMeans === 'each' ? 'per dumbbell' : 'both dumbbells together' } : {}),
+        ...(v.load_type ? { load_type: v.load_type, ...(v.base_weight != null ? { base_weight: v.base_weight } : {}) } : {}),
         // The numbers spelled out next to the app's own label ("12×10 F": 12 kg, 10 reps, to
         // failure), so reading it back to the user cannot swap the weight and the reps.
         sets: e.sets.map((row, i) => row.min != null ? {
@@ -86,7 +88,7 @@ function viewOf(w, S, resolved, speedUnit = speedUnitOf(S)) {
         })),
         ...(e.note ? { note: e.note } : {}),
       }
-    }),
+    })),
   }
 }
 
@@ -114,6 +116,7 @@ export const logWorkout = {
     'Only set create_custom for an exercise the user confirms is not in the library.',
     'Call with dry_run: true first when you had to interpret anything, show the user the preview, and log it once they agree.',
     'Cardio is minutes per set plus speed or distance and an optional incline: "20 min treadmill walk at 3.5 mph, incline 7" is {exercise: "treadmill", sets: [{minutes: 20, speed: 3.5, incline: 7}]} with speed_unit "mph".',
+    'Each exercise in the reply has `load_type`, what its weights were saved as counting: total, per_side (plates on one side, `base_weight` is the empty bar or machine), per_hand, bodyweight_plus, assisted, or unknown when nobody has said. Cardio has none.',
     'Calling again with the same description does not log it twice. Supersets are not supported here.',
   ].join(' '),
   schema: {
@@ -156,7 +159,7 @@ export const logWorkout = {
         // dumbbell press counts one bell, a custom assisted machine folds towards less help.
         const built = withCustomsIndexed(S, () => buildLoggedWorkout(S, input, { now, unit, meanings, tz: zone }))
         if (built.problems) return { ...built, notes: note }
-        meanings = meanings || Object.fromEntries(built.workout.entries.map(e => [e.id, e.target?.dbLoad || 'as']))
+        meanings = meanings || Object.fromEntries(built.workout.entries.map(e => [e.id, stampOf(e.target)]))
         const su = params.speed_unit || speedUnitOf(S)
         const before = dryRun ? structuredClone(S) : S
         const added = withCustomsIndexed({ customEx: [...(S.customEx || []), ...built.customEx] }, () =>

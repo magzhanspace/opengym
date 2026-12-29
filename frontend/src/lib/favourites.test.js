@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { favIds, isFav, toggleFav, sortFavouritesFirst, sortYoursFirst, usageOf } from './favourites.js'
+import { favIds, isFav, toggleFav, sortFavouritesFirst, lastDoneOf, yoursRank } from './favourites.js'
 
 const ex = id => ({ id, n: id })
 
@@ -32,15 +32,19 @@ describe('favourites', () => {
   })
 })
 
-describe('sortYoursFirst', () => {
-  const list = [{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'd' }]
-  it('puts favourites, then exercises you use, then the rest, each in search order', () => {
-    expect(sortYoursFirst(list, { favEx: ['d'] }, { c: 3, b: 1 }).map(e => e.id)).toEqual(['d', 'b', 'c', 'a'])
+describe('whose an exercise is, for a search', () => {
+  const S = {
+    favEx: ['b', 'a'], routines: [{ ex: [{ id: 'c' }, { id: 'a' }] }],
+    workouts: [
+      { d: '2026-02-01', entries: [{ id: 'a', sets: [{ done: true }] }, { id: 'd', sets: [{ done: false }] }] },
+      { d: '2026-01-01', entries: [{ id: 'a', sets: [{ done: true }] }, { id: 'e', sets: [{ sides: { L: { done: true }, R: { done: false } } }] }] },
+    ],
+  }
+  it('last done is the newest day with a finished set, one side of a set counting', () => {
+    expect(lastDoneOf(S)).toEqual({ a: '2026-02-01', e: '2026-01-01' })
+    expect(lastDoneOf({})).toEqual({})
   })
-  it('leaves the search order alone when nothing is yours', () => {
-    expect(sortYoursFirst(list, {}, {})).toBe(list)
-  })
-  it('counts routines and logged workouts as use', () => {
-    expect(usageOf({ routines: [{ ex: [{ id: 'a' }] }], workouts: [{ entries: [{ id: 'a' }, { id: 'b' }] }] })).toEqual({ a: 2, b: 1 })
+  it('done before a favourite before planned; a set never ticked is nothing', () => {
+    expect(['a', 'b', 'c', 'd', 'e', 'f'].map(id => yoursRank(S)(ex(id)))).toEqual([1, 2, 3, 0, 1, 0])
   })
 })

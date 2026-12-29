@@ -67,14 +67,14 @@ const capStamps = m => {
 const OWN_MERGE = new Set([
   '_ts', '_rev', '_wid', '_wids', '_unstamped', '_prior', 'active', 'unit', 'unitSet', 'resetAt', 'resetIds', 'deleted', 'edited', 'undone', 'routineOrder',
   'workouts', 'routines', 'customEx', 'equipProfiles', 'gymCards', 'bodyweight', 'measurements', 'favEx',
-  'exWeights', 'balanceOverrides', 'loadKind', 'plates', 'dbLoad', 'dumbbells', 'stackWeights', 'exUnit', 'dayNotes', 'dayPhotos', 'exMerged', 'exGym', 'sessionTargets', 'exMedia', 'recoverySessions', 'gymNotes', 'journalFolders', 'dayForm', 'activities',
+  'exWeights', 'balanceOverrides', 'loadKind', 'plates', 'dbLoad', 'loadType', 'dumbbells', 'stackWeights', 'exUnit', 'dayNotes', 'dayPhotos', 'exMerged', 'exGym', 'sessionTargets', 'exMedia', 'recoverySessions', 'gymNotes', 'journalFolders', 'dayForm', 'activities',
 ]);
 // `modules` (frontend lib/modules.js) per module, as the app stamps it.
 export const PER_KEY = new Set(['week', 'dayPlan', 'exNotes', 'barWeights', 'exAliases', 'exShownName', 'programmes', 'modules']);
 // The maps whose every entry carries its own edit time (sync-merge.js STAMPED_MAPS): merged per
 // key by the app, so never stamped here as a whole setting. dayNotes is a note per day off,
 // dayPhotos a progress photo filed under a day (#557), one entry per photo.
-export const STAMPED_MAPS = ['balanceOverrides', 'loadKind', 'plates', 'dbLoad', 'dumbbells', 'stackWeights', 'exUnit', 'dayNotes', 'dayPhotos', 'exMerged', 'exGym', 'sessionTargets', 'exMedia', 'recoverySessions', 'gymNotes', 'journalFolders', 'dayForm', 'activities'];
+export const STAMPED_MAPS = ['balanceOverrides', 'loadKind', 'plates', 'dbLoad', 'loadType', 'dumbbells', 'stackWeights', 'exUnit', 'dayNotes', 'dayPhotos', 'exMerged', 'exGym', 'sessionTargets', 'exMedia', 'recoverySessions', 'gymNotes', 'journalFolders', 'dayForm', 'activities'];
 const ENTRY_META = new Set(['id', '_ts', '_f', '_u']);
 const ENTRY_LISTS = ['routines', 'customEx', 'equipProfiles', 'gymCards', 'workouts'];
 
@@ -572,6 +572,19 @@ function keepHeld(next, now) {
   }
 }
 
+// Step 4: how a weight is counted (S.loadType) is newer than some apps still in use, whose merge
+// after a 409 takes such a map whole from the copy it held. A choice stored later than the one sent
+// stays, for a writer that stamps too; every newer app raises the stamp of what it changes
+// (load-type.js). Not for one merged into another exercise: that choice went with it.
+function keepLaterChoice(cur, next, f = 'loadType') {
+  if (!isMap(cur[f])) return;
+  const at = x => Number(x?._ts) || 0;
+  for (const [k, v] of Object.entries(cur[f])) {
+    if (isMap(next[f]) && Object.hasOwn(next[f], k) ? at(next[f][k]) >= at(v) : next.exMerged?.[k]?.into) continue;
+    next[f] = { ...(isMap(next[f]) ? next[f] : {}), [k]: clone(v) };
+  }
+}
+
 /**
  * PUT /api/data's stamping (see the top of this file). With `report`, `report.changed` says whether
  * the document stored differs from what a writer that does not stamp sent, beyond stamps: a field
@@ -622,6 +635,7 @@ export function stampPut(cur, next, { overRead = false, stamped = false, knows =
     }
     if (!stamped && isMap(next.coach) && isMap(cur.coach)) next.coach = mergeCoach(next.coach, cur.coach);
     if (isMap(next.challenges) && isMap(cur.challenges)) next.challenges = mergeChallenges(next.challenges, cur.challenges);
+    if (!knows) keepLaterChoice(cur, next);
     if (before != null && content(next) !== before) report.changed = true;
   }
   keepHeld(next, t);

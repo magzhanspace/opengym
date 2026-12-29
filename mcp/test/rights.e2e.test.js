@@ -17,13 +17,14 @@ const DOC = () => ({
   workouts: [{ id: 'w1', d: '2026-10-20', start: at, end: at + 36e5, name: 'Push', prs: [], vol: 500, entries: [{ id: '0025', topW: 100, target: { id: '0025' }, sets: [{ w: 100, r: 5, done: true }] }] }],
 })
 const ARGS = rev => ({
-  get_routine: { routine_id: 'r1' }, preview_session: { routine_id: 'r1' }, get_workout: { workout_id: 'w1' }, estimate_1rm: { exercise_id: '0025' }, muscle_balance: { period: 'all' }, search_exercises: { query: 'bench press' },
+  get_routine: { routine_id: 'r1' }, preview_session: { routine_id: 'r1' }, get_workout: { workout_id: 'w1' }, estimate_1rm: { exercise_id: '0025' }, muscle_balance: { period: 'all' }, search_exercises: { query: 'bench press' }, get_exercise: { exercise_id: '0025' }, get_exercise_history: { exercise_id: '0025' },
   log_workout: { date: '2026-10-21', exercises: [{ exercise: '0025', sets: [{ reps: 5, weight: 50 }] }] },
   update_workout: { workout_id: 'w1', name: 'X' }, replace_exercise: { workout_id: 'w1', from: '0025', exercise: '0289' }, delete_workout: { workout_id: 'w1', confirm: true }, restore_workout: { workout_id: 'w1' },
   create_routine: { name: 'New', exercises: [{ exercise: '0025', sets: 3, reps: 5 }] }, update_routine: { routine_id: 'r1', name: 'X' }, delete_routine: { routine_id: 'r2', confirm: true, expected_revision: rev },
   set_day_plan: { date: '2099-01-01', rest: true }, pin_session: { routine_id: 'r1', date: '2099-01-02' }, skip_session: { routine_id: 'r1' }, move_day_plan: { from: '2099-01-01', to: '2099-01-03' }, update_week_plan: { days: { friday: ['r1'] } },
   undo_last_change: { confirm: true }, start_session: { routine_ids: ['r1'] }, finish_session: { confirm: true }, discard_session: { confirm: true },
   update_active_session: { operations: [{ op: 'exercise_remove', eid: 'e1' }] },
+  set_exercise_settings: { exercise_id: '0025', favourite: true },
 })
 const BELOW = { apply: 'view', view: 'off' }
 
@@ -83,8 +84,8 @@ describe.skipIf(!HAVE_API)('the right of every tool', () => {
         if (some[0][0] === 'delete') expect(error.hint).toContain('Delete entries at "Allowed"')
         expect(disk(), tool).toEqual(before)
       }
-      // An undo takes the right to what the change touched: the last one here was to the plan.
-      await allow({ notes: 'view', ...grant, ...(tool === 'undo_last_change' ? { plans: 'apply' } : {}) })
+      // An undo takes the right to what the change touched: the last one here was to an exercise's settings.
+      await allow({ notes: 'view', ...grant, ...(tool === 'undo_last_change' ? { setup: 'apply' } : {}) })
       const r = await ai(tool, args)
       expect(JSON.stringify(r), tool).not.toMatch(/ESCOPE|"scope"/)
     })

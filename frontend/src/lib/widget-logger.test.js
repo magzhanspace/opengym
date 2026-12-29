@@ -113,6 +113,21 @@ describe('applying the widget\'s taps', () => {
     expect(st.S.active.entries[0].sets[0].done).toBe(false)
   })
 
+  it('a side done already stays as it was logged, with and without the workout screen', () => {
+    const half = () => ({ w: 20, r: 16, done: false, sides: { L: { w: 22, r: 9, done: true, rir: 1 }, R: { w: 20, r: 7, done: false } } })
+    const st = store(S({ id: 'w1', entries: [entry('0025', [half()])] }))
+    W.applyWidgetEvents([tap({ id: 'h1', w: 18, r: 17 })], () => st)
+    expect(st.S.active.entries[0].sets[0]).toMatchObject({ done: true, r: 17, sides: { L: { w: 22, r: 9, done: true, rir: 1 }, R: { w: 18, r: 8, done: true } } })
+    const open = store(S({ id: 'w1', entries: [entry('0025', [half()])] }))
+    const setDone = vi.fn()
+    W._setWidgetActionsForTest(null, () => open)
+    const unbind = W.bindWidgetActions({ setDone })
+    W.applyWidgetEvents([tap({ id: 'h2', w: 18, r: 17 })], () => open)
+    expect(open.S.active.entries[0].sets[0].sides).toEqual({ L: { w: 22, r: 9, done: true, rir: 1 }, R: { w: 18, r: 8, done: false } })
+    expect(setDone).toHaveBeenCalledWith(0, 0, { at: 1234 })
+    unbind()
+  })
+
   it('drains the native queue and acks only once the change is saved', async () => {
     const st = store(S(A()))
     const bridge = { drain: vi.fn(async () => ({ events: [tap()] })), ack: vi.fn(async () => {}) }

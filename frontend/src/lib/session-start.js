@@ -99,7 +99,7 @@ export function buildPlannedEntry(stored, cfg, routine, opts) {
   return inExUnit(stored, cfg, (st, c) => planEntry(st, c, routine, opts))
 }
 
-function planEntry(stored, cfg, routine, { noProg = false } = {}) {
+function planEntry(stored, { loadType: _type, loadBase: _base, loadUnit: _unit, ...cfg }, routine, { noProg = false } = {}) {
   // What a dumbbell weight means for this exercise today (lib/dumbbells.js): the history it
   // progresses from is read in that meaning, so a switch from "40 total" to per bell opens at
   // 20, not at 40 a hand. Only a switch between the two explicit meanings converts anything.
@@ -161,9 +161,9 @@ function planEntry(stored, cfg, routine, { noProg = false } = {}) {
     : block ? withWarmupBlock(st, cfg, shaped, { grid: dropGrid(st, cfg), floor: barFloor(st, cfg.id), unit: st.unit })
       : shaped
   // `preType` is the routine editor's memory of the slot before a routine type (lib/circuit.js), not a target.
-  const { preType: _preType, wAt: _wAt, ...target } = cfg
+  const { preType: _preType, wAt: _wAt, ...bare } = cfg
   // Stamped on the session, so the meaning it was logged with stays with it (dumbbells.js).
-  if (meaning !== 'as') target.dbLoad = meaning
+  const target = withMeaning(stored, bare, cfg.id)
   if (plan.weight != null) target.weight = plan.weight
   if (plan.reps != null) target.reps = plan.reps
   if (plan.sec != null) target.sec = plan.sec

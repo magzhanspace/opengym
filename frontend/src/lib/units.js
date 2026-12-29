@@ -72,13 +72,17 @@ export const mapSetWeights = (set, c, prev) => {
   if (Array.isArray(out.drops)) out.drops = out.drops.map((d, i) => ({ ...d, w: c(d.w, p?.drops?.[i]?.w) }))
   return out
 }
-export const mapTargetWeights = (cfg, c, prev, cInc = c) => {
+// `unit` is the one it converts into, for a stamp that names its own (dumbbells.js withMeaning).
+export const mapTargetWeights = (cfg, c, prev, cInc = c, unit = null) => {
   if (!cfg || typeof cfg !== 'object') return cfg
   const p = prev && typeof prev === 'object' ? prev : {}
   const out = { ...cfg }
   if (out.weight != null) out.weight = c(out.weight, p.weight)
   // A per-exercise increment is a load too — 2.5 kg is 5 lb, not 2.5 lb.
   if (out.inc > 0 && (out.mode == null || out.mode === 'reps')) out.inc = cInc(out.inc, p.inc)
+  // The empty bar or machine a per-side entry was logged on (lib/load-type.js).
+  if (out.loadBase > 0) out.loadBase = c(out.loadBase, p.loadBase)
+  if (unit && out.loadUnit) out.loadUnit = unit
   // The step a session's back-off sets were built with is that same increment.
   if (out.backoffStep > 0) out.backoffStep = cInc(out.backoffStep, p.backoffStep)
   if (Array.isArray(out.warmup)) out.warmup = out.warmup.map((w, i) => (w && w.weight != null ? { ...w, weight: c(w.weight, p.warmup?.[i]?.weight) } : w))
@@ -86,15 +90,15 @@ export const mapTargetWeights = (cfg, c, prev, cInc = c) => {
   if (Array.isArray(out.pyramidWeight)) out.pyramidWeight = out.pyramidWeight.map((w, i) => (w > 0 ? c(w, p.pyramidWeight?.[i]) : w))
   return out
 }
-export const mapEntryWeights = (e, c, prev, cInc = c) => {
+export const mapEntryWeights = (e, c, prev, cInc = c, unit = null) => {
   if (!e || typeof e !== 'object') return e
   const p = prev && typeof prev === 'object' ? prev : {}
   return {
     ...e,
     ...(e.topW != null ? { topW: c(e.topW, p.topW) } : {}),
-    ...(e.target ? { target: mapTargetWeights(e.target, c, p.target, cInc) } : {}),
+    ...(e.target ? { target: mapTargetWeights(e.target, c, p.target, cInc, unit) } : {}),
     // The plan the entry was built from (lib/session-start.js) carries the routine's weight too.
-    ...(e.planned ? { planned: mapTargetWeights(e.planned, c, p.planned, cInc) } : {}),
+    ...(e.planned ? { planned: mapTargetWeights(e.planned, c, p.planned, cInc, unit) } : {}),
     ...(Array.isArray(e.sets) ? { sets: e.sets.map((s, i) => mapSetWeights(s, c, p.sets?.[i])) } : {}),
   }
 }
@@ -119,23 +123,91 @@ const convBarWeights = (bw, from, to, own, convOf = () => v => convertWeight(v, 
   return out
 }
 
+// The converter of one exercise's stored weights. A pinned exercise (#657) converts exactly, so its own
+// unit still reads the numbers it showed: a 35 kg dumbbell on a profile switched to lb is 77.1618, not
+// 77 (which reads 34.9 kg). One pinned to the unit the profile is switching to lands back on that
+// unit's own numbers.
+const convertersOf = (S, from, to) => id => {
+  const pin = exUnitPin(S, id)
+  return pin ? v => convertExact(v, from, to, pin === to ? EXACT_VIEW : EXACT_STORE) : v => convertWeight(v, from, to)
+}
+// The empty bar or machine an entry was logged on, from the unit it says (else `from`) into `to`, the
+// way the one in use is converted (convBarWeights), so the two stay the same bar.
+function convBase(S, cfg, id, from, to) {
+  if (!cfg || typeof cfg !== 'object' || (cfg.loadBase == null && !cfg.loadUnit)) return cfg
+  const own = cfg.loadUnit === 'kg' || cfg.loadUnit === 'lb' ? cfg.loadUnit : from
+  const v = cfg.loadBase, eq = EXIDX[id]?.eq
+  const base = own === to || !(v > 0) ? v
+    : eq && v === defaultBarWeight(eq, own) ? defaultBarWeight(eq, to) : convertersOf(S, own, to)(id)(v)
+  return { ...cfg, ...(v != null ? { loadBase: base } : {}), loadUnit: to }
+}
+
+/**
+ * A profile whose sessions all hold the empty bar or machine in the profile's unit. An app from before
+ * the load types switches kg and lb without it: the sets moved, the base stayed, and the cached volume
+ * was added up without it. The base says its own unit, so it is put right on reading (the store, the
+ * MCP server's profile); the state itself when there is nothing to do. One without a unit stays.
+ * Where the last switch only changed the label (`unitSet.convert === false`, which those apps write
+ * too) the base was in the new unit all along, like every other number: it stays, volume and all.
+ */
+export function basesInUnit(S) {
+  const label = S?.unitSet?.convert === false
+  const to = S?.unit === 'lb' ? 'lb' : 'kg', from = to === 'lb' ? 'kg' : 'lb'
+  const off = cfg => cfg?.loadUnit === from
+  const session = s => {
+    if (!Array.isArray(s?.entries) || !s.entries.some(e => off(e?.target) || off(e?.planned))) return s
+    const fix = (e, k) => (off(e?.[k]) ? { [k]: label ? { ...e[k], loadUnit: to } : convBase(S, e[k], e.id, from, to) } : {})
+    const out = { ...s, entries: s.entries.map(e => (off(e?.target) || off(e?.planned) ? { ...e, ...fix(e, 'target'), ...fix(e, 'planned') } : e)) }
+    if (!label && Number.isFinite(out.vol)) out.vol = workoutVolume({ entries: out.entries.filter(e => Array.isArray(e?.sets)) })
+    return out
+  }
+  const workouts = Array.isArray(S?.workouts) ? S.workouts.map(session) : null
+  const active = S?.active ? session(S.active) : null
+  const moved = workouts?.some((w, i) => w !== S.workouts[i])
+  if (!moved && active === (S?.active || null)) return S
+  return { ...S, ...(moved ? { workouts } : {}), ...(active ? { active } : {}) }
+}
+
+/**
+ * A new state object with `unit` set to `to` and every number kept: they were in it all along. So was
+ * an exact warm-up row that names the unit the profile had; one given in the other unit stays in it.
+ */
+export function relabelStateUnit(S, to) {
+  const from = S.unit === 'lb' ? 'lb' : 'kg'
+  if (from === to) return S
+  const named = cfg => (Array.isArray(cfg?.warmupRows)
+    ? { ...cfg, warmupRows: cfg.warmupRows.map(r => (r?.w != null && r.u === from ? { ...r, u: to } : r)) } : cfg)
+  const session = s => (Array.isArray(s?.entries)
+    ? { ...s, entries: s.entries.map(e => (e?.target || e?.planned ? { ...e, ...(e.target ? { target: named(e.target) } : {}), ...(e.planned ? { planned: named(e.planned) } : {}) } : e)) } : s)
+  const { workouts, active } = basesInUnit({ ...basesInUnit(S), unit: to, unitSet: { convert: false } })
+  return {
+    ...S, unit: to,
+    ...(Array.isArray(S.routines) ? { routines: S.routines.map(r => (Array.isArray(r?.ex) ? { ...r, ex: r.ex.map(named) } : r)) } : {}),
+    ...(workouts ? { workouts: Array.isArray(workouts) ? workouts.map(session) : workouts } : {}), ...(active ? { active: session(active) } : {}),
+  }
+}
+
 /** A new state object with every weight expressed in `to`, and `unit` set to it. */
 export function convertStateUnit(S, to) {
   const from = S.unit || 'kg'
   if (from === to) return S
-  const grid = v => convertWeight(v, from, to)
-  // A pinned exercise (#657) converts exactly, so its own unit still reads the numbers it showed:
-  // a 35 kg dumbbell on a profile switched to lb is 77.1618, not 77 (which reads 34.9 kg). One
-  // pinned to the unit the profile is switching to lands back on that unit's own numbers.
-  const convOf = id => {
-    const pin = exUnitPin(S, id)
-    return pin ? v => convertExact(v, from, to, pin === to ? EXACT_VIEW : EXACT_STORE) : grid
-  }
+  if (S.unitSet?.convert === false) S = basesInUnit(S)   // a base an older app left under the old label
+  const convOf = convertersOf(S, from, to)
   // A step is not a load on the bar: its usual counterpart, else exact to the hundredth. The plate
   // grid made a 0.1 kg step 0 lb (and so the default again) and a 2.5 kg one 5.5 lb.
   const incOf = id => (exUnitPin(S, id) ? v => convertStep(v, from, to) : v => convertStep(v, from, to, 2))
-  const convEntry = e => mapEntryWeights(e, convOf(e?.id), null, incOf(e?.id))
-  const convTarget = cfg => mapTargetWeights(cfg, convOf(cfg?.id), null, incOf(cfg?.id))
+  // An exact warm-up row (lib/warmup-ramp.js) is not converted: it carries the unit it was given in
+  // and is read from it. One kept from a session has none and is in the profile's, so it is named now.
+  const named = cfg => (Array.isArray(cfg?.warmupRows)
+    ? { ...cfg, warmupRows: cfg.warmupRows.map(r => (r && r.w != null && r.u == null ? { ...r, u: from } : r)) } : cfg)
+  const stampIn = (was, id) => { const { loadBase, loadUnit } = convBase(S, was, id, from, to); return { loadBase, loadUnit } }
+  const convEntry = e => {
+    const out = mapEntryWeights(e, convOf(e?.id), null, incOf(e?.id))
+    if (!out || typeof out !== 'object') return out
+    const target = (cfg, was) => named(was?.loadBase == null ? convBase(S, cfg, e.id, from, to) : { ...cfg, ...stampIn(was, e.id) })
+    return { ...out, ...(out.target ? { target: target(out.target, e.target) } : {}), ...(out.planned ? { planned: target(out.planned, e.planned) } : {}) }
+  }
+  const convTarget = cfg => named(mapTargetWeights(cfg, convOf(cfg?.id), null, incOf(cfg?.id)))
   const bw = v => convertBodyWeight(v, from, to)
   // A session carries its body weight of the day and a cached total volume; History rows, the
   // detail header, the month calendar and the heatmap tooltips read those rather than summing
@@ -164,7 +236,7 @@ export function convertStateUnit(S, to) {
   // rows load from the new unit's own list, or the standard set until you count yours, and
   // switching back finds the old list as you left it. The dumbbell list (S.dumbbells) and your
   // bars (S.barDefaults) are kept per unit the same way. The load kinds (S.loadKind) and what a
-  // dumbbell weight means (S.dbLoad) hold no weight.
+  // dumbbell weight means (S.dbLoad), or any other (S.loadType), hold no weight.
   if (Array.isArray(S.routines)) out.routines = S.routines.map(r => ({ ...r, ex: (r.ex || []).map(convTarget) }))
   if (Array.isArray(S.workouts)) out.workouts = S.workouts.map(convSession)
   if (S.active) out.active = convSession(S.active)

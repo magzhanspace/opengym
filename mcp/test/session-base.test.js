@@ -212,3 +212,11 @@ describe('the phone, given what this side saw', () => {
     expect(run({ weight: 22, allow_done: true }).status).toBe('applied')
   })
 })
+
+test('the machine an older app left in the unit before the switch is told in the unit of the sets', () => {
+  const s = { ...session(), unit: 'lb', entries: [{ eid: 'e1', id: '1463', target: { id: '1463', loadType: 'per_side', loadBase: 45, loadUnit: 'kg' }, sets: [{ sid: 'a', w: 44, r: 10 }] }] }
+  const base = (convert, unit = 'lb') => sessionView(s, { ...S, unit, unitSet: { at: 1, convert } }).exercises[0].base_weight
+  expect([base(true), base(false)]).toEqual([99, 45])
+  // The phone switched and the profile here has not heard yet: nothing to tell it by.
+  expect(base(true, 'kg')).toBe(45)
+})

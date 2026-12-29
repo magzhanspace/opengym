@@ -23,7 +23,8 @@
 // The run is a list of steps (get ready, work, rest), each fixed in length or open (until Done).
 // A step that ends by the clock hands over at its end time, never at the tick that noticed it, so
 // a phone that was locked for three minutes wakes up exactly where the clock is.
-import { isWarmupRow } from './workout-model.js'
+import { isWarmupRow, isSideSet, makeSideSet, syncSideAggregate, hasCompletedWork } from './workout-model.js'
+import { staysPut } from './no-progress.js'
 
 export const CIRCUIT_MODES = ['circuit', 'amrap', 'emom', 'intervals']
 export const PREP_SEC = 10
@@ -163,50 +164,98 @@ export function stationsOf(entries, unit, modeOf) {
       // Rows already ticked before the clock started (by hand, or a run before this one): the
       // run's rounds are written after them, never over them.
       base: rows.filter(s => s.done).length,
+      ...sideStation(target, mode, rows, first),
     }
   })
 }
 
-/** How many steps the run has (Infinity for AMRAP, which ends on its cap). */
-export function stepCount(cfg, n) {
-  if (!cfg || !n) return 0
+// What a per-side station adds. `side`: it is done left, then right, and its round counts once both
+// are; `reps` is then one side's, the number you count to. `sw` the exercise's own break between
+// the sides (0 for none; absent: legsOf decides). `open` which rows were still owed on each side
+// when the clock started and `rows` how many there were, so a side ticked by hand before stays as
+// it was logged. A hold keeps a row per side, reps one row with two sides (history.js buildWorkSets).
+function sideStation(target, mode, rows, first) {
+  if (target.side !== true || (mode !== 'reps' && mode !== 'time')) return null
+  const own = Math.round(Number(target.sideRestSec)) || 0
+  const listOf = side => (mode === 'time' ? rows.filter(s => s.side === side) : rows)
+  const openOf = side => listOf(side).map((s, i) => ((isSideSet(s) ? s.sides[side].done : s.done) ? -1 : i)).filter(i => i >= 0)
+  const total = Math.max(0, Math.round(Number(first.r ?? target.reps) || 0))
+  const next = isSideSet(first) ? (!first.sides.L.done ? first.sides.L : first.sides.R) : null
+  return {
+    side: true,
+    ...(mode === 'reps' ? { reps: next ? Math.max(0, Math.round(Number(next.r) || 0)) : Math.ceil(total / 2) } : {}),
+    ...(target.sideRestOff === true ? { sw: 0 } : own > 0 ? { sw: own } : {}),
+    open: { L: openOf('L'), R: openOf('R') },
+    rows: { L: listOf('L').length, R: listOf('R').length },
+  }
+}
+
+// A hold's break between the sides when nothing says otherwise, as outside a circuit
+// (lib/supersetFlow.js sideRestFor): ten seconds, never longer than the change of station.
+const SWITCH_SEC = 10
+
+/**
+ * One round of a circuit or an AMRAP as its steps, in order: every station's work (`sec` null for
+ * an open one), a per-side station's left and right with the break between them, and the gap
+ * before the next station.
+ */
+function roundOf(cfg, stations) {
+  const out = []
+  stations.forEach((s, m) => {
+    const sec = s.mode === 'time' && s.sec > 0 ? s.sec : null
+    if (m > 0 && cfg.gap > 0) out.push({ k: 'rest', m, sec: cfg.gap })
+    if (!s.side) { out.push({ k: 'work', m, sec }); return }
+    const sw = s.sw ?? (s.mode === 'time' ? Math.min(SWITCH_SEC, cfg.gap || 0) : 0)
+    out.push({ k: 'work', m, sec, side: 'L' })
+    if (sw > 0) out.push({ k: 'rest', m, sec: sw, side: 'R', switch: true })
+    out.push({ k: 'work', m, sec, side: 'R' })
+  })
+  return out
+}
+const inRounds = cfg => cfg.mode === 'circuit' || cfg.mode === 'amrap'
+// How many work steps make a round whole.
+const legsPerRound = (cfg, stations) => stations.length + (inRounds(cfg) ? stations.filter(s => s.side).length : 0)
+
+/** How many steps the run has (Infinity for AMRAP, which ends on its cap). `stations` from
+ *  stationsOf, or just how many there are when none is per side. */
+export function stepCount(cfg, stations) {
+  const list = Array.isArray(stations) ? stations : Array(Math.max(0, stations || 0)).fill({})
+  if (!cfg || !list.length) return 0
   if (cfg.mode === 'amrap') return Infinity
-  return 1 + bodyCount(cfg, n)
+  return 1 + bodyCount(cfg, list)
 }
 const warmOf = cfg => (cfg.program === 'runwalk' ? RUNWALK_WARM : 0)
-function bodyCount(cfg, n) {
+function bodyCount(cfg, stations) {
+  const n = stations.length
   if (cfg.mode === 'emom') return cfg.count
-  if (cfg.mode === 'circuit') return cfg.rounds * n + (cfg.gap > 0 ? cfg.rounds * (n - 1) : 0) + Math.max(0, cfg.rounds - 1) * (cfg.roundRest > 0 ? 1 : 0)
+  if (cfg.mode === 'circuit') return cfg.rounds * roundOf(cfg, stations).length + Math.max(0, cfg.rounds - 1) * (cfg.roundRest > 0 ? 1 : 0)
   // intervals: work and rest after every work but the last; the warm-up walk first
   return (warmOf(cfg) ? 1 : 0) + cfg.rounds * n + (cfg.rest > 0 ? cfg.rounds * n - 1 : 0)
 }
 
 /**
  * Step `i` of the run: { k: 'prep' | 'work' | 'rest', m (station), r (round), sec (null: open),
- * round (a rest between rounds), warm (the run/walk warm-up) }. `stations` from stationsOf;
+ * round (a rest between rounds), warm (the run/walk warm-up), side ('L' | 'R', a per-side station
+ * of a circuit or AMRAP), switch (the break between its sides) }. `stations` from stationsOf;
  * `cfg.roundRest` the group's rest between rounds. Null past the end.
  */
 export function stepAt(cfg, stations, i) {
   const n = stations?.length || 0
-  if (!cfg || !n || i < 0 || i >= stepCount(cfg, n)) return null
+  if (!cfg || !n || i < 0 || i >= stepCount(cfg, stations)) return null
   if (i === 0) return { k: 'prep', m: 0, r: 0, sec: PREP_SEC }
   let j = i - 1
-  const own = m => { const s = stations[m]; return s && (s.mode === 'time' && s.sec > 0) ? s.sec : null }
   if (cfg.mode === 'amrap') {
-    const m = j % n
-    return { k: 'work', m, r: Math.floor(j / n), sec: own(m) }
+    const round = roundOf(cfg, stations)
+    return { ...round[j % round.length], r: Math.floor(j / round.length) }
   }
   if (cfg.mode === 'emom') return { k: 'work', m: j % n, r: Math.floor(j / n), sec: cfg.every, emom: true }
   if (cfg.mode === 'circuit') {
-    const gap = cfg.gap > 0
-    const rr = cfg.roundRest > 0
-    const perRound = n + (gap ? n - 1 : 0)
-    const block = perRound + (rr ? 1 : 0)
+    const round = roundOf(cfg, stations)
+    const block = round.length + (cfg.roundRest > 0 ? 1 : 0)
     const r = Math.floor(j / block)
     const p = j % block
-    if (p === perRound) return { k: 'rest', m: 0, r: r + 1, sec: cfg.roundRest, round: true }
-    if (!gap) return { k: 'work', m: p, r, sec: own(p) }
-    return p % 2 === 0 ? { k: 'work', m: p / 2, r, sec: own(p / 2) } : { k: 'rest', m: (p + 1) / 2, r, sec: cfg.gap }
+    if (p === round.length) return { k: 'rest', m: 0, r: r + 1, sec: cfg.roundRest, round: true }
+    return { ...round[p], r }
   }
   // intervals
   const warm = warmOf(cfg)
@@ -236,7 +285,7 @@ export function nextWorkAfter(cfg, stations, i) {
 export function plannedLength(cfg, stations) {
   if (!cfg) return null
   if (cfg.mode === 'amrap') return cfg.cap
-  const total = stepCount(cfg, stations.length)
+  const total = stepCount(cfg, stations)
   let sec = 0
   for (let i = 1; i < total; i++) { const s = stepAt(cfg, stations, i); if (s.sec == null) return null; sec += s.sec }
   return sec
@@ -298,7 +347,7 @@ function closeWork(run, at, events, { skipped = false } = {}) {
   // EMOM: the work ended at Done (the split), the rest of the minute was rest.
   const to = step.emom && run.split ? run.split : at
   const now = stationNow(run, step.m) || {}
-  const entry = { i: run.i, m: step.m, r: step.r, from, to, reps: now.reps || 0, ...(now.w ? { w: now.w } : {}), ...(skipped ? { skipped: true } : {}) }
+  const entry = { i: run.i, m: step.m, r: step.r, ...(step.side ? { side: step.side } : {}), from, to, reps: now.reps || 0, ...(now.w ? { w: now.w } : {}), ...(skipped ? { skipped: true } : {}) }
   run.log.push(entry)
   events.push({ type: skipped ? 'skip' : 'work', ...entry, sec: Math.max(1, Math.round((to - from) / 1000)) })
 }
@@ -318,7 +367,7 @@ export function tickRun(prev, now = Date.now()) {
       // Time: an open station is the partial one (its reps are asked for afterwards).
       const step = runStep(run)
       run.ended = 'cap'; run.endedAt = cap
-      run.partial = step?.k === 'work' ? { m: step.m, r: step.r } : null
+      run.partial = step?.k === 'work' ? { m: step.m, r: step.r, ...(step.side ? { side: step.side } : {}) } : null
       events.push({ type: 'end', reason: 'cap', at: cap })
       break
     }
@@ -387,7 +436,7 @@ export function stopRun(prev, now = Date.now()) {
   if (!run.ended) {
     const step = runStep(run)
     run.ended = 'stopped'; run.endedAt = t
-    run.partial = step?.k === 'work' && !step.emom ? { m: step.m, r: step.r } : null
+    run.partial = step?.k === 'work' && !step.emom ? { m: step.m, r: step.r, ...(step.side ? { side: step.side } : {}) } : null
     // An EMOM interval you finished before stopping counts.
     if (step?.k === 'work' && step.emom && run.split) closeWork(run, t, events)
     events.push({ type: 'end', reason: 'stopped', at: t })
@@ -409,24 +458,34 @@ export function stationNow(run, m) {
  * Logs one finished station into the session entries (a draft): the r-th work row of the
  * station's exercise is ticked with the reps and weight it was done at, a timed one with the
  * seconds it ran, cardio with its minutes. Rows are added when the plan had fewer (AMRAP, and a
- * routine whose set count did not match the rounds).
+ * routine whose set count did not match the rounds). A step of one side (`side`) ticks that side
+ * only; the other keeps whatever it had.
  */
-export function logStation(entries, station, r, { reps, w, sec, at }) {
+export function logStation(entries, station, r, { reps, w, sec, at, side }) {
   const e = entries?.[station.idx]
   if (!e) return
   if (!Array.isArray(e.sets)) e.sets = []
+  if (side && station.side) { logSide(e, station, r, { reps, w, sec, at, side }); return }
   const workIdx = () => e.sets.map((s, i) => (isWarmupRow(s) ? -1 : i)).filter(i => i >= 0)
   const at0 = (Number(station.base) || 0) + r
   let rows = workIdx()
   while (rows.length <= at0) {
     const last = rows.length ? e.sets[rows[rows.length - 1]] : {}
     const { done: _d, at: _a, rpe: _r, note: _n, ...shape } = last || {}
-    e.sets.push({ ...shape, done: false })
+    e.sets.push(isSideSet(shape) ? { ...makeSideSet(shape), done: false } : { ...shape, done: false })
     rows = workIdx()
   }
   const row = e.sets[rows[at0]]
   row.done = true
   row.at = at
+  // Both sides in one step (an interval, an EMOM minute): the reps are one side's when the station
+  // says so, else the set's, shared out.
+  if (isSideSet(row) && station.mode === 'reps') {
+    const n = Math.max(0, Math.round(reps))
+    const of = { L: station.side ? n : Math.ceil(n / 2), R: station.side ? n : Math.floor(n / 2) }
+    for (const k of ['L', 'R']) setSide(row, k, { r: of[k], w })
+    return
+  }
   if (station.mode === 'time') row.sec = Math.max(1, Math.round(sec))
   else if (station.mode === 'cardio') row.min = Math.max(0.1, Math.round(sec / 6) / 10)
   else if (station.mode === 'distance') { if (station.m > 0 && !(row.m > 0)) row.m = station.m }
@@ -434,12 +493,41 @@ export function logStation(entries, station, r, { reps, w, sec, at }) {
   if (station.mode !== 'cardio' && w != null) row.w = w
 }
 
-/** The work rows a finished run left unticked go: the circuit is over, nothing is owed. */
+// One side of a per-side row, ticked, on the row itself (a draft). A side already ticked stays.
+function setSide(row, side, { r, w }) {
+  if (row.sides[side].done) return
+  const next = { ...row.sides[side], r, ...(w != null ? { w } : {}), done: true }
+  Object.assign(row, syncSideAggregate({ ...row, sides: { ...row.sides, [side]: next } }))
+}
+function logSide(e, station, r, { reps, w, sec, at, side }) {
+  const timed = station.mode === 'time'
+  const list = () => e.sets.filter(s => !isWarmupRow(s) && (!timed || s.side === side))
+  const open = station.open?.[side] || []
+  const n = open[r] ?? (station.rows?.[side] || 0) + r - open.length
+  while (list().length <= n) {
+    const { done: _d, at: _a, rpe: _e, rir: _i, note: _n, ...shape } = e.sets.filter(s => !isWarmupRow(s)).at(-1) || {}
+    if (timed) for (const k of ['L', 'R']) e.sets.push({ ...shape, side: k, done: false })
+    else e.sets.push(makeSideSet({ ...shape, r: station.reps * 2, done: false }))
+  }
+  const row = list()[n]
+  if (timed) {
+    if (row.done) return
+    Object.assign(row, { done: true, at, sec: Math.max(1, Math.round(sec)) })
+    if (w != null) row.w = w
+    return
+  }
+  if (!isSideSet(row)) Object.assign(row, makeSideSet({ ...row, r: station.reps * 2 }))
+  setSide(row, side, { r: Math.max(0, Math.round(reps)), w })
+  row.at = at
+}
+
+/** The work rows a finished run left unticked go: the circuit is over, nothing is owed. A row with
+ *  one side done is work that was done, so it stays. */
 export function trimUnlogged(entries, unit) {
   for (const idx of unit || []) {
     const e = entries?.[idx]
     if (!e || !Array.isArray(e.sets)) continue
-    e.sets = e.sets.filter(s => isWarmupRow(s) || s.done)
+    e.sets = e.sets.filter(s => isWarmupRow(s) || s.done || hasCompletedWork(s))
   }
 }
 
@@ -453,19 +541,20 @@ export function trimUnlogged(entries, unit) {
  * "how many did you get" for the station the cap caught you in.
  */
 export function runResult(run, { partialReps = 0, name = '' } = {}) {
-  const n = run.stations.length
+  // A per-side station is done once both its sides are, so the round counts once.
+  const legs = legsPerRound(run.cfg, run.stations)
   const work = run.log.filter(x => !x.skipped)
   const byRound = new Map()
   for (const x of work) { const g = byRound.get(x.r) || []; g.push(x); byRound.set(x.r, g) }
   let rounds = 0
   const roundTimes = []
-  for (let r = 0; byRound.has(r) && new Set(byRound.get(r).map(x => x.m)).size === n; r++) {
+  for (let r = 0; byRound.has(r) && new Set(byRound.get(r).map(x => x.m + (x.side || ''))).size === legs; r++) {
     rounds++
     const g = byRound.get(r)
     roundTimes.push(Math.max(1, Math.round((Math.max(...g.map(x => x.to)) - Math.min(...g.map(x => x.from))) / 1000)))
   }
   let extra = 0
-  for (const x of byRound.get(rounds) || []) if (run.stations[x.m]?.mode === 'reps') extra += Math.max(0, Math.round(x.reps || 0))
+  for (const x of byRound.get(rounds) || []) if (run.stations[x.m]?.mode === 'reps') extra += Math.max(0, Math.round(x.reps || 0)) * (run.stations[x.m].side && !x.side ? 2 : 1)
   extra += Math.max(0, Math.round(Number(partialReps) || 0))
   const from = run.workFrom ?? run.startedAt
   const sec = Math.max(0, Math.round(((run.endedAt ?? from) - from) / 1000))
@@ -474,8 +563,15 @@ export function runResult(run, { partialReps = 0, name = '' } = {}) {
   return {
     sg: run.sg, mode: run.cfg.mode, ids: run.stations.map(s => s.id), rounds, extra, roundTimes, sec, cfg,
     ended: run.ended || 'stopped', ...(clean ? { name: clean } : {}),
-    stations: run.stations.map((s, m) => ({ id: s.id, done: work.filter(x => x.m === m).length })),
+    stations: run.stations.map((s, m) => ({ id: s.id, done: stationRounds(work.filter(x => x.m === m), s.side && inRounds(run.cfg)) })),
   }
+}
+
+// How many rounds a station was done in: of a per-side one, those with both sides.
+function stationRounds(logged, bySide) {
+  if (!bySide) return logged.length
+  const right = new Set(logged.filter(x => x.side === 'R').map(x => x.r))
+  return logged.filter(x => x.side === 'L' && right.has(x.r)).length
 }
 
 /** True when a run/walk session was finished as planned (every step, not stopped early). */
@@ -570,7 +666,10 @@ export function compareResult(today, last) {
  * Next time, per station (the simple part of progression): a bodyweight or unloaded reps station
  * that hit its reps in every round it was done gets one more rep, a timed station of a circuit or
  * AMRAP five more seconds. Loaded stations are left to the progression engine, which already
- * moves their weight from these same sets. `[{ idx, id, field: 'reps' | 'sec', from, to }]`.
+ * moves their weight from these same sets. An exercise that is meant to stay as planned (its rule is
+ * off, or it is yoga, a stretch or mobility without a rule) gets none.
+ * `[{ idx, id, field: 'reps' | 'sec', from, to, value }]`: from and to as counted (one side's on a
+ * per-side station), `value` what the routine stores where that is another number.
  */
 export function stationSuggestions(run, entries) {
   const out = []
@@ -579,7 +678,10 @@ export function stationSuggestions(run, entries) {
   run.stations.forEach((s, m) => {
     const rows = (entries?.[s.idx]?.sets || []).filter(x => !isWarmupRow(x) && x.done)
     if (!rows.length) return
-    if (s.mode === 'reps' && !(s.w > 0) && s.reps > 0 && rows.every(x => (Number(x.r) || 0) >= s.reps)) out.push({ idx: s.idx, id: s.id, field: 'reps', from: s.reps, to: s.reps + 1 })
+    const rule = entries[s.idx].target?.prog
+    if (rule === 'off' || (!rule && staysPut(s.id))) return
+    const sides = s.side ? 2 : 1
+    if (s.mode === 'reps' && !(s.w > 0) && s.reps > 0 && rows.every(x => (Number(x.r) || 0) >= s.reps * sides)) out.push({ idx: s.idx, id: s.id, field: 'reps', from: s.reps, to: s.reps + 1, ...(s.side ? { value: (s.reps + 1) * 2 } : {}) })
     else if (s.mode === 'time' && s.sec > 0 && ['circuit', 'amrap'].includes(run.cfg.mode) && rows.every(x => (Number(x.sec) || 0) >= s.sec)) out.push({ idx: s.idx, id: s.id, field: 'sec', from: s.sec, to: s.sec + 5 })
   })
   return out

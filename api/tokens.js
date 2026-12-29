@@ -15,9 +15,9 @@
  * session. It never stands in for a session: readSession() does not know it, so no route but the
  * token routes in server.js answers to it, and none of those is an admin, trainer or account route.
  *
- * Scopes use the categories of trainer sharing (trainers/scopes.js) and two more, the workout in
- * progress (`session`) and taking entries out (`delete`), each `off`, `view` or `apply`
- * (no `suggest`: a program has nobody to ask). What a category covers in the document is
+ * Scopes use the categories of trainer sharing (trainers/scopes.js) and three more, the workout in
+ * progress (`session`), exercise settings and gyms (`setup`) and taking entries out (`delete`),
+ * each `off`, `view` or `apply` (no `suggest`: a program has nobody to ask). What a category covers in the document is
  * KEY_CATEGORY below; a key no category names is a setting, readable by any token that reads
  * anything (SEEN_BY narrows that) and writable by none, and the keys in NEVER are not handed to any token at all. */
 import crypto from 'node:crypto';
@@ -34,12 +34,19 @@ export const TOKEN_CATEGORIES = [
   { id: 'notes', max: 'view' },
   // The workout in progress (active-session.js): nothing of the document.
   { id: 'session', max: 'apply' },
+  // The settings of an exercise and the gyms (SETUP_KEYS): on or off, since whoever reads anything
+  // reads them already. Apart from plans, so no token from before it could write them got the right.
+  { id: 'setup', max: 'apply', levels: ['off', 'apply'] },
   // Taking an entry out of the profile for good (DELETE_GUARDED), on top of the right to change
   // its category. On or off: there is nothing to see.
   { id: 'delete', max: 'apply', levels: ['off', 'apply'] },
 ];
 export const TOKEN_CATEGORY_IDS = TOKEN_CATEGORIES.map(c => c.id);
-const SEEING_IDS = TOKEN_CATEGORY_IDS.filter(id => id !== 'delete');
+const SEEING_IDS = TOKEN_CATEGORY_IDS.filter(id => id !== 'delete' && id !== 'setup');
+/** What `setup` writes: how a weight is counted, the bar, names and favourites, and the gyms with
+ *  what each has (frontend lib/load-type.js, lib/gym-inventory.js). */
+export const SETUP_KEYS = ['loadType', 'dbLoad', 'barWeights', 'exAliases', 'exShownName', 'favEx',
+  'equipProfiles', 'activeEquipId', 'invGym', 'plates', 'dumbbells', 'barDefaults', 'stackWeights'];
 /** The lists whose entries only a token with `delete` may take out. */
 export const DELETE_GUARDED = new Set(['workouts', 'routines', 'customEx', 'bodyweight', 'measurements']);
 export const TOKENS_MAX = 10;
@@ -62,15 +69,22 @@ export const KEY_CATEGORY = {
   // Body facts the Tools page and the strength levels read (v1.4.5): personal, so not a setting
   // that rides along with a plans-only token.
   heightCm: ['bodyweight', 'measurements'], birthYear: ['bodyweight', 'measurements'], sex: ['bodyweight', 'measurements'],
+  ...Object.fromEntries(SETUP_KEYS.map(k => [k, ['setup']])),
 };
 // Never in a token's read, whatever it holds: pictures and videos (their own category, not
 // offered), the Coach's conversation, the live workout, linked services, and the server's notes.
 // Your own sounds (`sounds`, v1.4.5) are recordings of yours like the photos.
 const NEVER = new Set(['dayPhotos', 'exMedia', 'dayForm', 'avatar', 'sounds', 'active', 'coach', 'integrations', '_unstamped', '_prior', 'deleted', 'edited', 'undone']);
 const NEVER_RE = /photo|avatar|video|secret|token|password|integration/i;
-// Settings only some tokens read, and none writes: the device's time zone, by which a reader of
-// anything dated knows which day is today. A notes-only token has no day to work out.
-const SEEN_BY = { tz: ['plans', 'session', 'workouts', 'bodyweight', 'measurements'] };
+// Keys read by other tokens than the categories above say. The device's time zone, which none
+// writes: by it a reader of anything dated knows which day is today, and a notes-only token has no
+// day to work out. The settings `setup` writes stay readable by any token that reads anything, as they
+// were before one could write them; how a weight is counted, by whoever sees weights or sets it.
+const SEEN_BY = {
+  tz: ['plans', 'session', 'workouts', 'bodyweight', 'measurements'],
+  ...Object.fromEntries(SETUP_KEYS.map(k => [k, SEEING_IDS])),
+  loadType: ['plans', 'session', 'workouts', 'setup'],
+};
 // What the server keeps itself and the token reads along with the document, never writes.
 const BOOK = new Set(['_rev', '_wid', '_wids', '_ts']);
 

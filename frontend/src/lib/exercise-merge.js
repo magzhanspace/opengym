@@ -10,7 +10,7 @@
 //   - the kept working weight (the better of the two), the standing note (both, joined), the
 //     aliases (both, plus the source's own name, so a search for it still finds the target), the
 //     favourite star, and the per-exercise settings the target has none of yet: bar weight, plate
-//     loading, what a dumbbell weight means, the machine's stack, its own weight unit
+//     loading, what its weight means, the machine's stack, its own weight unit
 //   - Structural Balance's role overrides that picked it
 // Then the source goes: a custom exercise is removed (its photo or video moves to the target when
 // the target is your own exercise and has none). A catalogue exercise cannot be removed, so it is
@@ -34,7 +34,7 @@ const list = v => (Array.isArray(v) ? v : [])
 const clone = v => (v === undefined ? v : JSON.parse(JSON.stringify(v)))
 
 // Per-exercise settings maps: the target keeps its own, the source's moves only where it has none.
-const MOVE_MAPS = ['barWeights', 'loadKind', 'dbLoad', 'stackWeights', 'exUnit']
+const MOVE_MAPS = ['barWeights', 'loadKind', 'dbLoad', 'loadType', 'stackWeights', 'exUnit']
 // What an Undo puts back whole.
 const RESTORE = ['routines', 'programmes', 'customEx', 'exWeights', 'exNotes', 'exAliases', 'exShownName', 'favEx', 'balanceOverrides', ...MOVE_MAPS]
 
@@ -237,9 +237,16 @@ export function mergeExercise(S, fromId, toId, { now = Date.now(), names = [] } 
 export function undoMerge(S, undo, { now = Date.now() } = {}) {
   if (!undo?.before) return
   const { before, fromId } = undo
+  const types = isMap(S.loadType) ? S.loadType : {}
   for (const f of RESTORE) {
     if (before[f] === undefined) delete S[f]
     else S[f] = clone(before[f])
+  }
+  // How a weight is counted merges per exercise by its own stamp: what the merge moved to the target
+  // is taken back as a later choice of none, and the source's own is a later one too.
+  for (const k of new Set([...Object.keys(types), ...Object.keys(isMap(S.loadType) ? S.loadType : {})])) {
+    const own = S.loadType?.[k]
+    if (JSON.stringify(own) !== JSON.stringify(types[k])) S.loadType = { ...S.loadType, [k]: { mode: own?.mode ?? null, _ts: now } }
   }
   const keyOf = w => (w?.id != null ? w.id : `${w?.d}|${w?.start}`)
   const back = new Map(list(before.workouts).map(w => [keyOf(w), w]))

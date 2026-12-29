@@ -242,6 +242,30 @@ describe('found in review', () => {
     expect(api.doc.workouts[0].vol).toBe(200)
   })
 
+  test('a machine logged per side says so in the answer, and keeps the choice read first after a conflict', async () => {
+    api.doc = { ...DOC(), loadType: { 1463: { mode: 'per_side', _ts: 1 } }, barWeights: { 1463: 45 } }
+    api.script.put = [(send, s) => {
+      s.doc = { ...s.doc, loadType: { 1463: { mode: 'total', _ts: 2 } }, _wid: 'w-total' }
+      s.rev = 8
+      send(409, { error: 'conflict', rev: s.rev, state: s.doc })
+    }]
+    const r = await call({ exercises: [{ exercise: '1463', sets: [{ reps: 10, weight: 20 }] }] })
+    expect(r.exercises[0]).toMatchObject({ load_type: 'per_side', base_weight: 45 })
+    expect(api.doc.workouts[0].entries[0].target).toMatchObject({ loadType: 'per_side', loadBase: 45 })
+    expect(api.doc.workouts[0].vol).toBe(850)
+  })
+
+  test('every weight in the answer says what it counts: nobody said, an own machine, a new exercise; cardio has none', async () => {
+    const own = { id: 'c-sled', n: 'My sled', custom: true, eq: 'leverage machine', bp: 'upper legs', tg: '', desc: '' }
+    api.doc = { ...DOC(), customEx: [own], loadType: { 'c-sled': { mode: 'per_side', _ts: 1 } }, barWeights: { 'c-sled': 45 }, dbLoad: { '0294': { mode: 'each', _ts: 1 } } }
+    const r = await call({ exercises: [
+      { exercise: '0025', sets: [{ reps: 5, weight: 60 }] }, { exercise: 'c-sled', sets: [{ reps: 5, weight: 20 }] }, { exercise: '0294', sets: [{ reps: 5, weight: 10 }] },
+      { exercise: '0463', sets: [{ seconds: 30 }] }, { exercise: 'Zorbl', create_custom: true, body_part: 'chest', sets: [{ reps: 5, weight: 10 }] }, { exercise: '0684', sets: [{ minutes: 20 }] },
+    ] })
+    expect(r.logged).toBe(true)
+    expect(r.exercises.map(e => [e.load_type, e.base_weight])).toEqual([['unknown', undefined], ['per_side', 45], ['per_hand', undefined], ['bodyweight_plus', undefined], ['unknown', undefined], [undefined, undefined]])
+  })
+
   test('a custom assisted machine folds towards less help: more help is not a new confirmed weight', async () => {
     const own = { id: 'c-dip', n: 'Assisted Dip (mine)', custom: true, eq: 'custom', bp: 'chest', assisted: true, tg: '', desc: '' }
     api.doc = { ...DOC(), customEx: [own], exWeights: { 'c-dip': { w: 20, d: '2026-10-01' } } }

@@ -1,8 +1,8 @@
-import { metricEntriesForExercise, metricRowsForEntry, bestWeightForEntry, completedRepsOf, modeOf, workoutAt, countsWarmups } from './history.js'
-import { completedVolumeOf, isWarmupRow } from './workout-model.js'
+import { metricEntriesForExercise, metricRowsForEntry, bestWeightForEntry, completedRepsOf, modeOf, workoutAt, workoutVolume, countsWarmups } from './history.js'
+import { isWarmupRow } from './workout-model.js'
 import { bestSetOf } from './onerm.js'
 import { beatsWeight } from './exercises.js'
-import { currentDbLoad, historyAs, volumeFactor, workoutAs } from './dumbbells.js'
+import { currentDbLoad, historyAs, readingOf, workoutAs } from './dumbbells.js'
 
 // One exercise's past, read back for the history sheet (issue #43): a chart series and the
 // last few sessions, derived in a single pass over the log so the sheet can memoise the
@@ -25,8 +25,8 @@ export const HISTORY_SESSIONS = 10
 
 // Volume of the exercise in one session: main set plus its drops/bursts, reps mode only —
 // there is no honest tonnage for a hold or a run.
-// A dumbbell entry logged per bell counts both bells (lib/dumbbells.js volumeFactor).
-const entryVolume = (rows, en) => rows.reduce((v, s) => v + completedVolumeOf(s), 0) * volumeFactor(en)
+// Counted as the workout counts it: both bells, both sides and the base (history.js workoutVolume).
+const entryVolume = (rows, en) => workoutVolume({ entries: [{ ...en, sets: rows }] }, { warmups: true })
 
 export function exerciseHistory(S, exId, { limit = HISTORY_SESSIONS } = {}) {
   // Dumbbell weights are read in the exercise's current meaning (lib/dumbbells.js), so the curve,
@@ -125,8 +125,9 @@ export function bestSetFor(S, exId, mode = modeOf({ id: exId }), as) {
   // until it is filed again), so a tie is settled by the start time, not by which came first
   // in the array; within one session the set logged first keeps it.
   let best = null
+  const reading = as ? readingOf(S, exId, as) : null
   for (const stored of S?.workouts || []) {
-    const w = as ? workoutAs(stored, exId, as) : stored
+    const w = reading ? workoutAs(stored, exId, reading) : stored
     let t = null
     for (const en of w.entries || []) {
       if (en.id !== exId) continue

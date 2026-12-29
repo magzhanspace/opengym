@@ -9,14 +9,14 @@
 // Named as Settings names them (frontend/src/lib/scope-labels.js), so the person finds the row.
 export const CATEGORY_LABEL = {
   workouts: 'Workouts', plans: 'Plans & routines', bodyweight: 'Body weight', measurements: 'Body measurements',
-  notes: 'Notes', session: 'Workout in progress', delete: 'Delete entries',
+  notes: 'Notes', session: 'Workout in progress', setup: 'Exercise settings & gyms', delete: 'Delete entries',
 }
 export const LEVEL_LABEL = { view: 'See', apply: 'Change directly' }
 
 const all = (...needs) => needs
 const any = (...needs) => ({ any: needs })
 const W = ['workouts', 'view'], W2 = ['workouts', 'apply'], P = ['plans', 'view'], P2 = ['plans', 'apply']
-const L = ['session', 'view'], L2 = ['session', 'apply'], D = ['delete', 'apply']
+const L = ['session', 'view'], L2 = ['session', 'apply'], D = ['delete', 'apply'], E2 = ['setup', 'apply']
 
 // A list is everything the tool needs; { any } is met by one of its own.
 export const TOOL_NEEDS = {
@@ -24,14 +24,16 @@ export const TOOL_NEEDS = {
   list_workouts: all(W), get_workout: all(W), estimate_1rm: all(W), muscle_balance: all(W),
   get_bodyweight: all(['bodyweight', 'view']),
   // The library is not the user's data: any token that may see workouts or plans gets it.
-  search_exercises: all(any(W, P)),
+  search_exercises: all(any(W, P)), get_exercise: all(any(W, P)),
+  get_exercise_history: all(W),
   log_workout: all(W2), update_workout: all(W2), replace_exercise: all(W2), restore_workout: all(W2),
   delete_workout: all(W2, D),
   create_routine: all(P2), update_routine: all(P2), delete_routine: all(P2, D),
   set_day_plan: all(P2), pin_session: all(P2), skip_session: all(P2), move_day_plan: all(P2), update_week_plan: all(P2),
+  set_exercise_settings: all(E2),
   // The server shows only the changes of the categories the token reads, and undoes only what it may write.
   list_changes: all(any(W, P, ['bodyweight', 'view'], ['measurements', 'view'], L)),
-  undo_last_change: all(any(W2, P2, ['bodyweight', 'apply'], ['measurements', 'apply'], L2)),
+  undo_last_change: all(any(W2, P2, ['bodyweight', 'apply'], ['measurements', 'apply'], L2, E2)),
   get_active_session: all(L),
   update_active_session: all(L2), start_session: all(L2), finish_session: all(L2), discard_session: all(L2),
 }
@@ -62,8 +64,8 @@ export function toolAllowed(name, scopes) {
   return !!TOOL_NEEDS[name] && !missingOf(TOOL_NEEDS[name], scopes).length
 }
 
-// Deleting is on or off there: Settings shows "Allowed", not a level.
-const say = ([cat, lv]) => `${CATEGORY_LABEL[cat] || cat} at "${cat === 'delete' ? 'Allowed' : LEVEL_LABEL[lv] || lv}"`
+// Deleting, and exercise settings and gyms, are on or off there: Settings shows "Allowed", not a level.
+const say = ([cat, lv]) => `${CATEGORY_LABEL[cat] || cat} at "${cat === 'delete' || cat === 'setup' ? 'Allowed' : LEVEL_LABEL[lv] || lv}"`
 const WHERE = 'openGym → Settings → Integrations → API tokens, on the token or connection this assistant uses'
 
 /** The error of a call a token does not cover. `needs`: [[category, level]]. */
@@ -103,11 +105,13 @@ const GROUPS = [
   ['change the workout in progress on the phone: get_active_session first, then update_active_session; start_session, finish_session, discard_session', 'update_active_session'],
   ['see the workout in progress: get_active_session', 'get_active_session'],
   ['change one day or the week without touching the templates: set_day_plan, pin_session, skip_session, move_day_plan, update_week_plan', 'set_day_plan'],
-  ['change the templates: create_routine, update_routine', 'update_routine'],
+  ['change the templates: create_routine, update_routine, with every setting of an exercise in one call (warm-ups with exact weights, a target per set, per side, supersets and circuits, target RIR or RPE, tempo, how it progresses)', 'update_routine'],
   ['delete a routine: delete_routine', 'delete_routine'],
+  ['say how the weight of an exercise is counted, its other names and favourites: set_exercise_settings', 'set_exercise_settings'],
   ['see what was changed: list_changes', 'list_changes'],
   ['take a change back: undo_last_change', 'undo_last_change'],
-  ['read training: list_workouts, get_workout, estimate_1rm, muscle_balance', 'list_workouts'],
+  ['read training: list_workouts, get_workout, get_exercise_history, estimate_1rm, muscle_balance', 'list_workouts'],
+  ['look up exercises: search_exercises, get_exercise', 'search_exercises'],
   ['read the plan: list_routines, get_routine, preview_session, get_week_plan, get_programme', 'list_routines'],
   ['read body weight: get_bodyweight', 'get_bodyweight'],
 ]

@@ -1,6 +1,6 @@
 import { afterEach, expect, it } from 'vitest'
 import { normalizeAliases, registerExerciseAliases } from './exercise-aliases.js'
-import { CATALOGUE, searchExercises, searchScore } from './exercises.js'
+import { CATALOGUE, searchExercises } from './exercises.js'
 import { stampEdits, mergeStates, sinceReset } from './sync-merge.js'
 import { buildPlanBundle, parsePlan, mergePlan } from './plan-share.js'
 
@@ -18,7 +18,6 @@ it('updates cached built-in search immediately, clears aliases and isolates prof
   expect(searchExercises([ex], 'my special lift')).toEqual([])
   registerExerciseAliases({ [ex.id]: ['my special lift'] })
   expect(searchExercises([ex], 'my special lift')).toEqual([ex])
-  expect(searchScore(ex, 'my special lift')).toBeGreaterThan(0)
   registerExerciseAliases({ [ex.id]: [] })
   expect(searchExercises([ex], 'my special lift')).toEqual([])
   registerExerciseAliases(null)
@@ -27,7 +26,6 @@ it('updates cached built-in search immediately, clears aliases and isolates prof
 it('finds custom aliases without changing the primary name or identity', () => {
   const ex = { id: 'c1', n: 'My press', aliases: ['Viking lift'], custom: true }
   expect(searchExercises([ex], 'Viking lift')).toEqual([ex])
-  expect(searchScore(ex, 'Viking lift')).toBeGreaterThan(0)
 })
 it('merges different exercise edits and preserves an explicit clear against stale devices', () => {
   const before = { _ts: 1, exAliases: { a: ['Old'] } }

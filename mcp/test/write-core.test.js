@@ -1,6 +1,7 @@
 // What every write tool shares (write-core.js), against a stand-in api that keeps a journal the way
 // the server does: dry runs, revisions, idempotency keys, budgets and what a token lacks.
 import { describe, test, expect, beforeEach, afterEach } from 'vitest'
+import fs from 'node:fs'
 import http from 'node:http'
 import { writeProfile, idemOf, _resetWriteWindow } from '../src/write-core.js'
 import { updateRoutineTool, createRoutineTool, deleteRoutineTool, routineChanges } from '../src/routine-tools.js'
@@ -55,6 +56,20 @@ describe('one path for every write', () => {
     expect(r.changed).toEqual([{ what: 'barbell bench press', before: '3 × 5 · 100 kg', after: '5 × 5 · 90 kg' }])
     expect(api.puts[0].change).toMatchObject({ via: 'mcp', tool: 'update_routine', summary: 'Changed the routine "Push"' })
     expect(api.puts[0].change.idem).toBeUndefined()
+  })
+
+  test('the bar an older app left in the other unit is read right, and goes back as it was', async () => {
+    const e = w => ({ id: '1463', topW: w, target: { id: '1463', mode: 'reps', loadType: 'per_side', loadBase: 45, loadUnit: 'kg' }, sets: [{ w, r: 10, done: true }] })
+    const was = { workouts: [{ id: 'w1', d: '2026-10-11', vol: 440, entries: [e(44)] }, { id: 'w2', d: '2026-10-12', vol: 550, entries: [e(55)] }], active: { id: 'a1', d: '2026-10-20', entries: [e(44)] } }
+    Object.assign(api.doc, structuredClone(was), { unit: 'lb', unitSet: { at: 1, convert: true } })
+    await update({ name: 'Press' })
+    expect({ workouts: api.puts[0].state.workouts, active: api.puts[0].state.active }).toEqual(was)
+    // One the change is about goes whole, in one unit, and the other stays.
+    let seen
+    await writeProfile({ tool: 't', env: api.env, change: S => { seen = S.active.entries[0].target; S.workouts[0].name = 'Legs'; return { summary: 's', changed: [{ what: 'name' }] } } })
+    expect(seen).toMatchObject({ loadBase: 99, loadUnit: 'lb' })
+    expect(api.puts[1].state.workouts).toEqual([expect.objectContaining({ name: 'Legs', vol: 1870, entries: [expect.objectContaining({ target: expect.objectContaining({ loadBase: 99, loadUnit: 'lb' }) })] }), was.workouts[1]])
+    expect(api.puts[1].state.active).toEqual(was.active)
   })
 
   test('dry_run gives the same changes and sends nothing', async () => {
@@ -157,7 +172,9 @@ describe('one path for every write', () => {
         expect(await why([set()], {}, { hr: { avg: 120 }, circuits: [{ rounds: 3 }] })).toEqual(['heart rate', 'circuits'])
         expect(await why([set({ r: 5.5 })])).toEqual([expect.stringMatching(/reps/)])
         expect(await why([set()], { note: 'n'.repeat(281) })).toEqual(['the note of an exercise'])
-        expect(await why([set()], { target: { id: '0025', dbLoad: 'each' } })).toEqual(['what a dumbbell weight means'])
+        expect(await why([set()], { target: { id: '0025', dbLoad: 'each' } })).toEqual(['what a weight counts'])
+        // Said then and not now: the same numbers would count as another weight.
+        expect(await why([set()], { target: { id: '0025', loadType: 'per_side', loadBase: 20 } })).toEqual(['what a weight counts'])
         expect(await why([set()], {}, { end: undefined })).toEqual(['when it was and how long it took'])
         expect(await why([set()], {}, { gym: { id: 'gone', name: 'Old gym' } })).toEqual([expect.stringMatching(/gym/)])
       })
@@ -323,6 +340,21 @@ describe('what a token lacks', () => {
       expect(said, t.name).toBeTruthy()
       // Only what the tool takes.
       for (const [, k] of said.slice(1, -1).replace(/\[[^\]]*\]|\{.*\}/g, '').matchAll(/(?:^|, )([a-z_]+)/g)) expect(Object.keys(t.schema), t.name).toContain(k)
+    }
+  })
+  test('a tool named anywhere exists, and every tool is in the instructions, the README and docs/MCP_REMOTE.md', () => {
+    const names = new Set(ALL_TOOLS.map(t => t.name))
+    const verbs = /\b(?:get|list|set_day|set_exercise|create|update|delete|restore|replace|undo|finish|discard|pin|skip|search|log|preview|estimate)_[a-z0-9_]+\b/g
+    const fields = new Set(ALL_TOOLS.flatMap(t => Object.keys(t.schema)))
+    const said = instructionsFor(null)
+    for (const [where, text] of [['instructions', said], ...ALL_TOOLS.map(t => [t.name, t.description])]) {
+      for (const [w] of text.matchAll(verbs)) if (w !== 'create_custom' && !fields.has(w)) expect(names.has(w), `${where} names ${w}`).toBe(true)
+    }
+    const rows = f => fs.readFileSync(new URL(f, import.meta.url), 'utf8').split('\n').filter(l => l.startsWith('|')).join('\n')
+    const readme = rows('../README.md'), docs = rows('../../docs/MCP_REMOTE.md')
+    for (const n of names) {
+      const word = new RegExp(`\\b${n}\\b`)
+      expect([n, word.test(said), word.test(readme), word.test(docs)]).toEqual([n, true, true, true])
     }
   })
   test('the instructions follow the scopes', () => {
