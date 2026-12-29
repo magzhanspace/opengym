@@ -110,7 +110,7 @@ describe.skipIf(!HAVE_SERVERS)('the acceptance criteria, app and assistant toget
     const best = async id => (await ai('estimate_1rm', { exercise_id: id })).best
     expect([await best(ROW), await best(PLATE_ROW)]).toMatchObject([{ w: 50, r: 5, date: day(-14) }, { w: 55, r: 8, date: day(-7) }])
     const next = Object.fromEntries((await ai('preview_session', { routine_id: 'pull' })).exercises.map(e => [e.id, e.prescription]))
-    expect(next[ROW]).toMatchObject({ kind: 'up', weight: 55 })            // 50 went well two weeks ago
+    expect(next[ROW]).toMatchObject({ kind: 'comeback', weight: 45 })      // 50 went well, but two weeks ago: 10 % less (lib/layoff.js)
     expect(next[PLATE_ROW]).toMatchObject({ kind: 'hold', weight: 55 })    // 55 x 4 fell short of 5
     // The muscles were trained as before: both are rows.
     expect(JSON.stringify(await ai('muscle_balance', { period: 'all' }))).toMatch(/back|lats/i)

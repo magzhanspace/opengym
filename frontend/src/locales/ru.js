@@ -5477,4 +5477,16 @@ export default {
   "Assistant: {0}, set {1} is now {2}.": "Ассистент: {0}, подход {1} теперь {2}.",
   "Assistant changed {0}.": "Ассистент изменил: {0}.",
   "Assistant changed the workout while you were away.": "Пока тебя не было, ассистент изменил тренировку.",
+  // fork: back after a break (lib/layoff.js)
+  "Back after a break": "После перерыва",
+  "Days since last time: {0}. It was {1} {2}, start at {3} {2} (about {4} % less).": "Дней с прошлого раза: {0}. Было {1} {2}, начни с {3} {2} (примерно на {4} % меньше).",
+  "Days since last time: {0}. The plan sets the weight, so it stays. Consider {1} {2} (about {3} % less).": "Дней с прошлого раза: {0}. Вес задан планом и остаётся прежним. Можно взять {1} {2} (примерно на {3} % меньше).",
+  "Days since last time: {0}. It was {1} {2} of help, start with {3} {2} (about {4} % more).": "Дней с прошлого раза: {0}. Помощь была {1} {2}, начни с {3} {2} (примерно на {4} % больше).",
+  "Days since last time: {0}. The plan sets the help, so it stays. Consider {1} {2} (about {3} % more).": "Дней с прошлого раза: {0}. Помощь задана планом и остаётся прежней. Можно поставить {1} {2} (примерно на {3} % больше).",
+  "Days since last time: {0}. It was {1} reps, aim for {2} (about {3} % less).": "Дней с прошлого раза: {0}. Повторов было {1}, цель {2} (примерно на {3} % меньше).",
+  "Days since last time: {0}. The plan sets the reps, so they stay. Consider {1} (about {2} % less).": "Дней с прошлого раза: {0}. Повторы заданы планом и остаются прежними. Можно сделать {1} (примерно на {2} % меньше).",
+  "Days since last time: {0}. It was {1}s, aim for {2}s (about {3} % less).": "Дней с прошлого раза: {0}. Было {1} с, цель {2} с (примерно на {3} % меньше).",
+  "Days since last time: {0}. The plan sets the time, so it stays. Consider {1}s (about {2} % less).": "Дней с прошлого раза: {0}. Время задано планом и остаётся прежним. Можно держать {1} с (примерно на {2} % меньше).",
+  "Days since last time: {0}. The plan sets every weight, so they stay. Consider about {1} % less.": "Дней с прошлого раза: {0}. Все веса заданы планом и остаются прежними. Можно взять примерно на {1} % меньше.",
+  "Days since last time: {0}. There is nothing lighter to load than {1} {2}, so take it easy.": "Дней с прошлого раза: {0}. Легче, чем {1} {2}, поставить нечего, поэтому работай без спешки.",
 }

@@ -1,7 +1,11 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, afterAll, beforeAll, vi } from 'vitest'
 import { buildSessionEntries, plannedConfigOf, builtOutOfProgression } from './session-start.js'
 import { readSession } from './progression.js'
 import { isWarmupRow } from './workout-model.js'
+
+// A break is counted from today (lib/layoff.js), so today is the week of the sessions below.
+beforeAll(() => { vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 0, 10, 12) }) })
+afterAll(() => { vi.useRealTimers() })
 
 // The session builder used by the live start and by "log a past workout".
 describe('buildSessionEntries', () => {

@@ -1,8 +1,12 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, afterAll, beforeAll, vi } from 'vitest'
 import { buildCombinedEntries, deriveSessionName } from './session-merge.js'
 import { buildSessionEntries } from './session-start.js'
 import { buildCompletedWorkout } from './finish-workout.js'
 import { isWarmupRow } from './workout-model.js'
+
+// A break is counted from today (lib/layoff.js), so today is the week of the sessions below.
+beforeAll(() => { vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 7, 5, 12) }) })
+afterAll(() => { vi.useRealTimers() })
 
 const st = {
   unit: 'kg', workouts: [], exWeights: {},

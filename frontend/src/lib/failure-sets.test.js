@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, afterAll, beforeAll, vi } from 'vitest'
 import { isFailureSet, toggleFailure, makeSideSet } from './workout-model.js'
 import { rirOf, effortSummary, effortHistogram, isHardSet, hasEffort } from './effort.js'
 import { resolveSetRir, anchorsByWorkout } from './recovery.js'
@@ -8,6 +8,10 @@ import { readSession, nextPrescription } from './progression.js'
 import { workoutText } from './workout-text.js'
 import { finishCompare } from './finish-compare.js'
 import { buildPlanBundle, parsePlan, planPrintHTML } from './plan-share.js'
+
+// A break is counted from today (lib/layoff.js), so today is the week of the sessions below.
+beforeAll(() => { vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 9, 3, 12) }) })
+afterAll(() => { vi.useRealTimers() })
 
 // Sets to failure (Discord request, roadmap v1.4.2 "a universal AMRAP / to failure flag"): an
 // optional `failure: true` on a row, and `lastToFailure: true` on a planned exercise.

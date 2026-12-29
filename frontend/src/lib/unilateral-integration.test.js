@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, afterAll, beforeAll, vi } from 'vitest'
 import { makeSideSet, setSideField, toggleSide, addSideDrop, setSideDropAt, isSideSet } from './workout-model.js'
 import { applyPrescription } from './progression.js'
 import { buildSessionEntries } from './session-start.js'
@@ -6,6 +6,10 @@ import { workoutVolume, applyIntensifierPlan, setLabel, setsDone } from './histo
 import { convertStateUnit } from './units.js'
 import { buildCompletedWorkout } from './finish-workout.js'
 import { exerciseHistory } from './exercise-history.js'
+
+// A break is counted from today (lib/layoff.js), so today is the week of the sessions below.
+beforeAll(() => { vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 8, 5, 12) }) })
+afterAll(() => { vi.useRealTimers() })
 
 const row = () => makeSideSet({ w: 20, r: 16 })
 const done = s => toggleSide(toggleSide(s, 'L'), 'R')

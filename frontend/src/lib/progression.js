@@ -25,6 +25,7 @@ import { gymSplitView } from './gym-split.js'
 import { isPyramid } from './pyramid.js'
 import { backoffAt } from './backoff.js'
 import { ownedWeightsFor, ownedKindFor, ownedUp, ownedDeload, ownedAround } from './dumbbells.js'
+import { withLayoff } from './layoff.js'
 
 export const POLICIES = ['off', 'linear', 'greyskull', 'double', 'steady', 'triple', 'undulating', 'density', 'ladder', 'time']
 
@@ -450,6 +451,8 @@ export function stallCount(sessions, policy) {
   let n = 0
   for (let i = sessions.length - 1; i >= 0; i--) {
     if (sessions[i].ok) break
+    // Falling short on the first day back after a break is no stall (lib/layoff.js).
+    if (sessions[i].target?.comeback) break
       if (i < sessions.length -1 && sessions[i].weight !== sessions[i+1].weight) break
     // So does an edit of the plan (issue #275): misses against the old sets × reps say nothing
     // about the new ones. Only sessions that both carry their plan can show one.
@@ -534,7 +537,7 @@ export function densityRestOf(S, cfg) {
  * The next prescription for one exercise.
  *
  * Returns `{ weight, reps, sec, why, kind }` — `kind` being one of
- * first | up | hold | deload | off, and `why` a translatable template + args so the app can
+ * first | up | hold | deload | comeback | off, and `why` a translatable template + args so the app can
  * always answer "why this number?". A field the policy has no opinion on comes back
  * undefined and the caller keeps whatever the plan said — for reps, unless the profile starts
  * planned sessions from the last session, in which case the rows keep last time's (see
@@ -544,7 +547,15 @@ export function densityRestOf(S, cfg) {
 // that kept only the date.
 const sessionTime = s => (Number(s?.at) > 0 ? Number(s.at) : (s?.d ? new Date(s.d + 'T23:59:59').getTime() || 0 : 0))
 
-export function nextPrescription(S, cfg, routine) {
+// `on` is the day of the session. Without one it is only the rule that is asked for, whatever the date;
+// every session is built with it (session-start.js), so a break before it counts (lib/layoff.js).
+export function nextPrescription(S, cfg, routine, on = null) {
+  const plan = rulePrescription(S, cfg, routine)
+  return on ? withLayoff(S, cfg, routine, plan, on, { sessionsFor, weightIncrement, deloadTo, addStep, snapWeight, sessionTime }) : plan
+}
+
+// What the exercise's rule comes to, before a break is looked at (lib/layoff.js).
+function rulePrescription(S, cfg, routine) {
   // An exercise kept per gym (#988, lib/gym-split.js) progresses from this gym's (or brand's)
   // sessions only: 15 kg on one cable stack says nothing about the next weight on another.
   S = gymSplitView(S, cfg?.id)
@@ -972,7 +983,8 @@ function undulatingPrescription(S, cfg, { policy, inc, unit, owned, assisted }) 
   const day = dupDayIndex(all)
   const reps = dupReps(cfg, DUP_DAYS[day])
   const perSide = isPerSide(cfg)
-  const max = recentEstimatedMax(all, perSide)
+  // From the last session back after a break on: the estimates from before it are no guide now.
+  const max = recentEstimatedMax(all.slice(Math.max(0, all.findLastIndex(s => s.target?.comeback))), perSide)
   if (!(max > 0)) {
     const lastW = all.length ? all[all.length - 1].weight : 0
     if (all.length && !(lastW > 0)) return null

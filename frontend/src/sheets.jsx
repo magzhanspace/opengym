@@ -4291,7 +4291,8 @@ function beginBackfill({ iso, time, durationMin, routineIds, replaceId }) {
   const st = S()
   const start = backfillStart(iso, time)
   const past = historyAsOf(st, { d: iso, start, replaceId })
-  const { entries, routineIds: rids, routines } = buildCombinedEntries(past, routineIds || [])
+  // The day itself is what a break, a deload week and a programme's week count to, as in a live one.
+  const { entries, routineIds: rids, routines } = buildCombinedEntries({ ...past, active: { d: iso } }, routineIds || [])
   update(s => {
     s.active = {
       id: uid(), d: iso, start,

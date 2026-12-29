@@ -1,6 +1,6 @@
 // The dumbbells you own (issue #376): a per-unit list that progression, deloads, warm-ups, drops
 // and the stepper of dumbbell lifts snap to. Without one, everything stays on the increment.
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, afterAll, beforeAll, vi } from 'vitest'
 import {
   presetWeights, cleanWeights, dumbbellsOf, ownsDumbbells, withDumbbells, ownedWeightsFor,
   ownedUp, ownedDown, ownedFloor, stepOwned, ownedDeload, ownedAround, withDbLoad,
@@ -11,6 +11,10 @@ import { dropGrid } from './plates.js'
 import { nextDropWeight } from './workout-model.js'
 import { mergeStates } from './sync-merge.js'
 import { EXIDX } from './exercises.js'
+
+// A break is counted from today (lib/layoff.js), so today is the week of the sessions below.
+beforeAll(() => { vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 9, 7, 12) }) })
+afterAll(() => { vi.useRealTimers() })
 
 const CURL = '0294'      // dumbbell biceps curl
 const BENCH = '0289'     // dumbbell bench press

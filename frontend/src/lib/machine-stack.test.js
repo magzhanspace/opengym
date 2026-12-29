@@ -1,7 +1,7 @@
 // A machine's own weight stack (issue #688): the weights a LifeFitness fly really has (5, 11.3,
 // 18.1 …), listed on the exercise. Progression, deloads, the Epley target, warm-ups, drops and the
 // + and − buttons land on them, the same way the dumbbell inventory (#376) works for dumbbells.
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, afterAll, beforeAll, vi } from 'vitest'
 import {
   stackOf, withStack, canHaveStack, ownedWeightsFor, ownedKindFor, stackFromStep, cleanWeights,
 } from './dumbbells.js'
@@ -12,6 +12,10 @@ import { nextDropWeight } from './workout-model.js'
 import { mergeStates, STAMPED_MAPS } from './sync-merge.js'
 import { STAMPED_MAPS as API_STAMPED_MAPS } from '../../../api/sync-stamps.js'
 import { EXIDX } from './exercises.js'
+
+// A break is counted from today (lib/layoff.js), so today is the week of the sessions below.
+beforeAll(() => { vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 9, 7, 12) }) })
+afterAll(() => { vi.useRealTimers() })
 
 const FLY = '0596'       // lever seated fly
 const PUSHDOWN = '0201'  // cable pushdown

@@ -1,7 +1,7 @@
 // What a dumbbell weight means (issue #474): as entered by default, counted once exactly as every
 // set before the setting was; per bell (both bells counted, one-arm work once) or both together
 // when an exercise says so; stamped on the session it was logged in; compared like with like.
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, afterAll, beforeAll, vi } from 'vitest'
 import {
   dbLoadOf, dbLoadFor, withDbLoad, isBellEx, isOneArm, bellsIn, entryDbLoad, volumeFactor,
   meaningFactor, entryAs, historyAs, currentDbLoad, withMeaning,
@@ -13,6 +13,10 @@ import { buildPlannedEntry } from './session-start.js'
 import { mergeStates, stampChange } from './sync-merge.js'
 import { buildPlanBundle, parsePlan } from './plan-share.js'
 import { EXIDX } from './exercises.js'
+
+// A break is counted from today (lib/layoff.js), so today is the week of the sessions below.
+beforeAll(() => { vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 9, 9, 12) }) })
+afterAll(() => { vi.useRealTimers() })
 
 const BENCH = '0289'     // dumbbell bench press: two bells
 const ROW = '0292'       // dumbbell one arm bent-over row: one bell

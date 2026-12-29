@@ -157,7 +157,7 @@ function workout(entries, cur = 0, overrides = {}) {
   return {
     unit: 'kg', restSec: 90, sound: false, effort: 'none', gifSize: 'full',
     workouts: [], exWeights: {}, routines: [],
-    active: { id: 'active', name: 'Test workout', start: Date.now(), cur, entries, ...activeOverrides },
+    active: { id: 'active', d: '2026-09-01', name: 'Test workout', start: Date.now(), cur, entries, ...activeOverrides },
     ...stateOverrides,
   }
 }
@@ -1308,6 +1308,8 @@ describe('saving progression settings unchanged', () => {
   const rows = entry => entry.sets.filter(s => !isWarmupRow(s)).map(s => [s.w, s.r])
   // Start the routine for real, tick every row and log it the way finishing a workout does.
   let day = 1
+  beforeEach(() => { day = 1; vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 7, 5, 12) }) })
+  afterEach(() => { vi.useRealTimers() })
   const trainOnce = st => {
     const entries = buildCombinedEntries(st, ['A']).entries.map(e => ({ ...e, sets: e.sets.map(x => ({ ...x, done: true })) }))
     const active = { id: 'w' + day, d: `2026-08-${String(day).padStart(2, '0')}`, start: day * 1000, routineIds: ['A'], name: 'A', entries }
@@ -1326,7 +1328,7 @@ describe('saving progression settings unchanged', () => {
   }
   const saveUnchanged = async st => {
     const built = buildCombinedEntries(st, ['A']).entries
-    await mount(built, 0, { routines: st.routines, workouts: st.workouts })
+    await mount(built, 0, { routines: st.routines, workouts: st.workouts, active: { d: '2026-08-05' } })
     const before = structuredClone(mocks.S.active.entries[0])
     await pressProgression()
     const [, opened, save] = mocks.exConfigSheet.mock.calls.at(-1)
@@ -1337,7 +1339,7 @@ describe('saving progression settings unchanged', () => {
   const next = st => {
     const active = structuredClone(mocks.S.active)
     active.entries.forEach(e => e.sets.forEach(x => { x.done = true }))
-    st.workouts.push(buildCompletedWorkout({ ...active, d: '2026-09-01', routineIds: ['A'] }, { end: Date.now() }))
+    st.workouts.push(buildCompletedWorkout({ ...active, d: '2026-08-05', routineIds: ['A'] }, { end: Date.now() }))
     return buildCombinedEntries(st, ['A']).entries[0]
   }
 
@@ -1381,7 +1383,7 @@ describe('saving progression settings unchanged', () => {
 
   it('keeps the plan\'s weight when only the reps are edited, so the restart holds what was lifted', async () => {
     const st = history({ id: BENCH, sets: 3, reps: 12, repsMin: 8, weight: 40, prog: 'double' }, 1)
-    await mount(buildCombinedEntries(st, ['A']).entries, 0, { routines: st.routines, workouts: st.workouts })
+    await mount(buildCombinedEntries(st, ['A']).entries, 0, { routines: st.routines, workouts: st.workouts, active: { d: '2026-08-05' } })
     await pressProgression()
     const [, opened, save] = mocks.exConfigSheet.mock.calls.at(-1)
     expect(opened.weight).toBe(42.5)          // today's, the one on the bar
