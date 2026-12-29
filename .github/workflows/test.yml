@@ -17,6 +17,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # The mixed-version tests unpack the old app and server from this commit, and skip without it.
+      # A silent skip would look like a pass, so its absence fails the job.
+      - run: git cat-file -e "933fb38f9b8a1b20cef65d7aa3107ac5d772e3b9^{commit}"
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -30,10 +35,12 @@ jobs:
   frontend:
     runs-on: ubuntu-latest
     steps:
-      # The mixed-version tests unpack the old app from its commit; without the history they skip.
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      # The mixed-version tests unpack the old app and server from this commit, and skip without it.
+      # A silent skip would look like a pass, so its absence fails the job.
+      - run: git cat-file -e "933fb38f9b8a1b20cef65d7aa3107ac5d772e3b9^{commit}"
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -59,6 +66,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # The mixed-version tests unpack the old app and server from this commit, and skip without it.
+      # A silent skip would look like a pass, so its absence fails the job.
+      - run: git cat-file -e "933fb38f9b8a1b20cef65d7aa3107ac5d772e3b9^{commit}"
       - uses: actions/setup-node@v4
         with:
           node-version: 22
