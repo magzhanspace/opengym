@@ -6,7 +6,7 @@ import { EXIDX } from './lib/exercises.js'
 import { useStore } from './store/useStore.js'
 import { useUI } from './store/useUI.js'
 import { exConfigSheet } from './sheets.jsx'
-import { targetEffort, effortChoices, withEffort } from './lib/target-effort.js'
+import { targetEffort, effortChoices, effortFields, withEffort } from './lib/target-effort.js'
 
 // The settings an assistant can write (routine-write.js) that the editor has to keep: opening an
 // exercise and saving it changes nothing it does not show.
@@ -60,6 +60,9 @@ describe('target effort', () => {
   it('offers the scale the profile rates in, the slot\'s own value among them', () => {
     expect(effortChoices({}, 'rpe')[0].label).toBe('RPE 6')
     expect(effortChoices({}, 'none')[0].label).toBe('RIR 0')
+    // Both set: a server from before the exercise fields put the replaced one back, behind the new one.
+    expect([{ rpeMin: 8, tRir: 2 }, { tRir: 2, rpeMin: 8, rpeMax: 9 }, { tRir: null, rpeMin: 8 }].map(targetEffort)).toEqual(['RPE 8', 'RIR 2', 'RPE 8'])
+    expect([{ rpeMin: 8, tRir: 2 }, { tRir: 2, rpeMin: 8 }].map(effortFields)).toEqual([{ rpeMin: 8 }, { tRir: 2 }])
     expect(effortChoices({ tRir: 7 }, 'rpe')[0]).toEqual({ value: 'rir:7', label: 'RIR 7' })
     expect(withEffort({ tRir: 2, reps: 8 }, 'rpe:7-8')).toEqual({ reps: 8, rpeMin: 7, rpeMax: 8 })
     expect(withEffort({ rpeMin: 7, rpeMax: 8, reps: 8 }, '')).toEqual({ reps: 8 })

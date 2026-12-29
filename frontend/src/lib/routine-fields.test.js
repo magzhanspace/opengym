@@ -5,6 +5,8 @@ import { describe, test, expect } from 'vitest'
 import { createRoutine, updateRoutine, slotFields } from './routine-write.js'
 import { buildSessionEntries } from './session-start.js'
 import { nextPrescription } from './progression.js'
+import { exLine } from './history.js'
+import { buildPlanBundle } from './plan-share.js'
 import { EXIDX, isOneLimb } from './exercises.js'
 
 const SQUAT = '0043', BENCH = '0025', PLANK = '0463', RUN = '3666', CAT_COW = '4580'
@@ -22,8 +24,8 @@ describe('warm-ups', () => {
     expect(ok(make([{ exercise: SQUAT, warmup_sets: 0 }]))[0].warmup).toBe('none')
     expect(ok(make([{ exercise: SQUAT, warmup_sets: 'auto' }]))[0].warmup).toBe('auto')
     const S = state([squat({ warmup: 'own', warmupRows: [{ wp: 50, r: 5 }] })])
-    expect(ok(editAt(S, { position: 1, warmup_sets: 0 }))[0]).toEqual(squat({ warmup: 'none' }))
-    expect(ok(editAt(S, { position: 1, warmup_sets: null }))[0]).toEqual(squat())
+    expect(ok(editAt(S, { position: 1, warmup_sets: 0 }))[0]).toEqual(squat({ warmup: 'none', warmupRows: null }))
+    expect(ok(editAt(S, { position: 1, warmup_sets: null }))[0]).toEqual(squat({ warmup: null, warmupRows: null }))
   })
   test('exact weights open exactly, and stay when the work weight moves', () => {
     const S = state()
@@ -59,7 +61,7 @@ describe('a target for every set', () => {
   })
   test('taken off again, and what cannot stand beside it', () => {
     const S = state([squat({ pyramid: [10, 8], pyramidWeight: [30, 40], sets: 2, reps: 10 })])
-    expect(ok(editAt(S, { position: 1, set_targets: null, reps: 6 }))[0]).toEqual(squat({ sets: 2, reps: 6 }))
+    expect(ok(editAt(S, { position: 1, set_targets: null, reps: 6 }))[0]).toEqual(squat({ sets: 2, reps: 6, pyramid: null, pyramidWeight: null }))
     const T = () => state([squat({ pyramid: [10, 8], sets: 2, reps: 10 })])
     expect(fail(editAt(T(), { position: 1, reps: 6 }))[0].field).toBe('edit_exercises[0].set_targets')
     expect(fail(editAt(T(), { position: 1, policy: 'linear' }))[0].field).toBe('edit_exercises[0].policy')
@@ -110,8 +112,11 @@ describe('groups', () => {
     const S = state([squat({ sg: 'sgA' }), { ...squat(), id: BENCH, sg: 'sgA' }, squat({ id: PLANK, reps: undefined, mode: 'time', sec: 30 })])
     const ex = ok(editAt(S, { position: 1, group: { id: 'sgA', rest_sec: 90 } }))
     expect(ex.map(e => [e.sg, e.sgRest])).toEqual([['sgA', 90], ['sgA', 90], [undefined, undefined]])
+    ex.forEach(e => { if (e.sg) Object.assign(e, { sgName: 'Pair' }) })
+    const off = ok(editAt(state(ex), { position: 2, group: null }))
+    expect(off.map(e => [e.sg, e.sgRest, e.sgName])).toEqual([[undefined, null, null], [undefined, null, null], [undefined, undefined, undefined]])
     const apart = ok(editAt(S, { position: 2, group: null }))
-    expect(apart.map(e => [e.sg, e.sgRest])).toEqual([[undefined, undefined], [undefined, undefined], [undefined, undefined]])
+    expect(apart.map(e => [e.sg, e.sgRest])).toEqual([[undefined, null], [undefined, null], [undefined, undefined]])
   })
   test('members apart, a superset of one, two answers for one group', () => {
     const g = { id: 'a', type: 'superset' }
@@ -127,16 +132,58 @@ describe('the rest', () => {
     expect(slot).toMatchObject({ reps: 12, repsMin: 8, tRir: 2, tempo: '3-1-1-0', prog: 'double', inc: 5 })
     const S = state([slot])
     const bare = ok(editAt(S, { position: 1, reps_min: null, target_rir: null, tempo: null, policy: null, increment: null }))[0]
-    for (const k of ['repsMin', 'tRir', 'tempo', 'prog', 'inc']) expect(bare).not.toHaveProperty(k)
+    for (const k of ['repsMin', 'prog', 'inc']) expect(bare).not.toHaveProperty(k)
+    expect(bare).toMatchObject({ tRir: null, tempo: null })
     const rpe = ok(editAt(state([slot]), { position: 1, target_rpe: 8 }))[0]
-    expect(rpe.rpeMin).toBe(8)
-    expect(rpe).not.toHaveProperty('tRir')
+    expect(rpe).toMatchObject({ rpeMin: 8, tRir: null })
+    const back = ok(editAt(state([{ ...rpe, rpeMax: 9 }]), { position: 1, target_rir: 1 }))[0]
+    expect(back).toMatchObject({ tRir: 1, rpeMin: null, rpeMax: null })
+    expect(slotFields(S, back)).toMatchObject({ target_rir: 1 })
+    expect(slotFields(S, back)).not.toHaveProperty('target_rpe')
+  })
+  test('a null reads as nothing set: the same line, session, next target and shared plan', () => {
+    const NULLS = Object.fromEntries(['tRir', 'rpeMin', 'rpeMax', 'warmup', 'warmupRows', 'pyramid', 'pyramidWeight', 'pyramidRest', 'setsMax', 'backoff', 'lastToFailure', 'tempo', 'incline', 'level', 'restOff', 'wAt', 'sgName', 'sgRest', 'sgCircuit'].map(k => [k, null]))
+    for (const plain of [squat({ prog: 'triple' }), squat({ sg: 'a' }), { id: PLANK, sets: 3, sec: 30, mode: 'time', sg: 'a' }, { id: RUN, sets: 1, min: 20, speed: 8, mode: 'cardio' }]) {
+      const read = slot => {
+        const S = state([slot, { ...squat(), id: BENCH, sg: slot.sg }]), r = S.routines[0]
+        return JSON.parse(JSON.stringify([exLine(slot, 'kg'), buildSessionEntries(S, r), nextPrescription(S, slot, r), slotFields(S, slot, r.ex), buildPlanBundle(S, 'x').routines], (k, v) => (v === null ? undefined : v)))
+      }
+      expect(read({ ...plain, ...NULLS })).toEqual(read(plain))
+    }
+  })
+  test('a range per side: read for one side too, and either pair read goes back', () => {
+    const S = state(ok(make([{ exercise: SQUAT, side: true, reps: 12, reps_min: 8, policy: 'double' }])))
+    const slot = S.routines[0].ex[0], read = slotFields(S, slot)
+    expect([slot.reps, slot.repsMin]).toEqual([24, 16])
+    expect(read).toMatchObject({ reps_per_side: 12, reps_min: 16, reps_min_per_side: 8 })
+    const { reps_per_side, reps_min, reps_min_per_side } = read
+    for (const pair of [{ reps_per_side, reps_min_per_side }, { reps_per_side, reps_min }, { reps_per_side, reps_min, reps_min_per_side }, { reps: 24, reps_min, reps_per_side }, { reps_min, reps_min_per_side }, { reps_min_per_side }]) {
+      expect(ok(editAt(S, { position: 1, ...pair }))[0], JSON.stringify(pair)).toEqual(slot)
+      expect(ok(updateRoutine(state([slot]), 'r1', { exercises: [{ id: SQUAT, ...pair }] }))[0], JSON.stringify(pair)).toEqual(slot)
+    }
+    const to = fields => { const x = ok(editAt(state([slot]), { position: 1, ...fields }))[0]; return [x.reps, x.repsMin] }
+    expect(to({ reps_per_side: 10, reps_min_per_side: 6 })).toEqual([20, 12])
+    expect(to({ reps_min_per_side: 10 })).toEqual([24, 20])
+    expect(to({ reps_min_per_side: null })).toEqual([24, undefined])
+    expect(fail(editAt(state([slot]), { position: 1, reps_min_per_side: 12 }))[0].field).toBe('edit_exercises[0].reps_min_per_side')
+    expect(fail(editAt(S, { position: 1, reps_min: 7, reps_min_per_side: 8 }))[0].problem).toMatch(/disagree/)
+  })
+  // A server from before these fields puts back a key that is missing, never one that is null.
+  test('whatever a write takes off is said with null, where the slot had it', () => {
+    const gone = (slot, fields) => { const S = state([squat(slot)]), out = ok(editAt(S, { position: 1, ...fields }))[0]; return Object.keys(out).filter(k => out[k] === null).sort() }
+    expect(gone({}, { target_rpe: 8, warmup_sets: 2, tempo: null, set_targets: null })).toEqual([])
+    expect(gone({ warmup: 'own', warmupRows: [{ wp: 40, r: 10 }] }, { warmup_sets: 2 })).toEqual(['warmup', 'warmupRows'])
+    expect(gone({ warmup: 'own', warmupRows: [{ wp: 40, r: 10 }] }, { warmup_sets: 'auto' })).toEqual(['warmupRows'])
+    expect(gone({ pyramid: [10, 8], pyramidWeight: [50, 60], pyramidRest: [60, 0] }, { set_targets: null })).toEqual(['pyramid', 'pyramidRest', 'pyramidWeight'])
+    expect(gone({ pyramid: [10, 8], pyramidWeight: [50, 60] }, { set_targets: [{ reps: 5 }] })).toEqual(['pyramidWeight'])
+    expect(gone({ setsMax: 5, backoff: true, lastToFailure: true, repsMin: 5 }, { set_targets: [{ reps: 5 }] })).toEqual(['backoff', 'lastToFailure', 'setsMax'])
+    expect(gone({ restOff: true }, { rest_sec: 90 })).toEqual(['restOff'])
   })
   test('cardio in the profile\'s speed unit', () => {
     expect(ok(make([{ exercise: RUN, minutes: 25, speed: 9.5, incline: 2, level: 4 }]))[0]).toMatchObject({ min: 25, speed: 9.5, incline: 2, level: 4 })
     expect(ok(make([{ exercise: RUN, speed: 6 }], state([], { unit: 'lb' })))[0].speed).toBe(9.66)
     const S = state([{ id: RUN, sets: 1, min: 20, speed: 8, incline: 3 }])
-    expect(ok(editAt(S, { position: 1, incline: null }))[0]).toEqual({ id: RUN, sets: 1, min: 20, speed: 8 })
+    expect(ok(editAt(S, { position: 1, incline: null }))[0]).toEqual({ id: RUN, sets: 1, min: 20, speed: 8, incline: null })
   })
   test('a field for the other kind of exercise is refused, not swallowed', () => {
     expect(fail(make([{ exercise: SQUAT, minutes: 5 }]))[0].field).toBe('exercises[0].minutes')
