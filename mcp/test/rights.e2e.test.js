@@ -21,6 +21,9 @@ const ARGS = rev => ({
   set_day_plan: { date: '2099-01-01', rest: true }, pin_session: { routine_id: 'r1', date: '2099-01-02' }, skip_session: { routine_id: 'r1' }, move_day_plan: { from: '2099-01-01', to: '2099-01-03' }, update_week_plan: { days: { friday: ['r1'] } },
   undo_last_change: { confirm: true }, start_session: { routine_ids: ['r1'] }, finish_session: { confirm: true }, discard_session: { confirm: true },
   update_active_session: { operations: [{ op: 'exercise_remove', eid: 'e1' }] },
+  log_bodyweight: { date: '2026-10-14', weight: 80.4 }, delete_bodyweight: { date: '2026-10-13', confirm: true },
+  log_measurements: { date: '2026-10-14', values: { waist: 84 } }, delete_measurements: { date: '2026-10-14', confirm: true },
+  create_exercise: { name: 'Rights sled', body_part: 'upper legs', equipment: 'barbell' }, update_exercise: { exercise: 'Rights sled', description: 'x' },
 })
 const BELOW = { apply: 'view', view: 'off' }
 
