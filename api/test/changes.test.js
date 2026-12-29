@@ -44,9 +44,9 @@ function setup(t) {
       return noted?.id ?? null;
     },
     undo(id) {
-      const { entry, refuse } = h.j.target('u', h.S, { id });
+      const { entry, since, refuse } = h.j.target('u', h.S, { id });
       if (refuse) return refuse.body;
-      const r = undoState(h.S, entry, clock.t + 1);
+      const r = undoState(h.S, entry, clock.t + 1, since);
       if (r.conflicts) return r;
       return { id: h.write(MCP, () => r.next, { undoes: entry.id }) };
     },
@@ -175,6 +175,37 @@ test('a working weight read again from the changed workout is no later change; a
     const [x] = after(kept);
     assert.deepEqual(x.undo().conflicts?.map(c => [c.key, c.id]), [['exWeights', '1']], JSON.stringify(kept));
   }
+});
+
+// Review P0: the undone change's weight was the better one and hid what the rest of the training made
+// of the working weight meanwhile.
+test('an undo gives back the working weight the rest of the training makes', t => {
+  const log = (id, d, w, ex = '1') => S => { S.workouts.push({ id, d, start: 9, end: 10, entries: [{ id: ex, sets: [{ w, r: 5, done: true }] }] }); };
+  const both = (...fs) => S => { for (const f of fs) f(S); };
+  const fix = w => S => { S.workouts[0].entries[0].sets[0].w = w; };
+  const keep = (w, d, ex = '1') => S => { S.exWeights[ex] = { w, d }; };
+  const to70 = both(fix(70), keep(70, '2026-12-01'));
+  const after = (first, ...then) => { const h = setup(t); const id = h.write(MCP, first); for (const f of then) h.write(APP, f); assert.ok(h.undo(id).id); return h; };
+  const kept = (...writes) => after(...writes).S.exWeights[1];
+  assert.deepEqual(kept(to70, log('n', '2026-12-10', 65)), { w: 65, d: '2026-12-10' });
+  assert.deepEqual(kept(to70, log('n', '2026-12-10', 65), log('m', '2026-12-11', 60)), { w: 65, d: '2026-12-10' }, 'the best of them');
+  assert.deepEqual(kept(to70, log('n', '2026-12-10', 65), S => { S.workouts.at(-1).entries[0].sets[0].w = 57.5; }), { w: 57.5, d: '2026-12-10' }, 'as it is now');
+  assert.deepEqual(kept(to70, log('n', '2026-12-10', 65), S => { S.workouts.pop(); }), { w: 50, d: '2026-12-01' }, 'and only while it is there');
+  assert.deepEqual(kept(to70, log('n', '2026-12-10', 45)), { w: 50, d: '2026-12-01' });
+  // An assistance machine: less help is the better set.
+  const machine = both(log('x', '2026-12-05', 20, '0017'), keep(20, '2026-12-05', '0017'));
+  assert.deepEqual(after(machine, log('n', '2026-12-10', 30, '0017')).S.exWeights['0017'], { w: 30, d: '2026-12-10' });
+  // The workout the weight came from, edited or deleted meanwhile.
+  const heavy = both(log('x', '2026-12-05', 70), keep(70, '2026-12-05'));
+  assert.deepEqual(kept(heavy, fix(60)), { w: 60, d: '2026-12-01' });
+  assert.deepEqual(kept(heavy, fix(40)), { w: 40, d: '2026-12-01' });
+  assert.equal(kept(heavy, S => { S.workouts.shift(); }), undefined);
+  // A weight that came from no workout stays what it was.
+  assert.deepEqual(kept(S => { fix(70)(S); keep(70, '2026-12-01')(S); }, S => { S.workouts[1].name = 'Row day'; }), { w: 50, d: '2026-12-01' });
+  // A later change that was undone itself counts for nothing.
+  const h = setup(t), first = h.write(MCP, to70), second = h.write(MCP, log('n', '2026-12-10', 65));
+  h.undo(second); h.undo(first);
+  assert.deepEqual(says(h.S), says(DOC()));
 });
 
 test('a deleted workout keeps the working weights its deletion changed', t => {

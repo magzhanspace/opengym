@@ -1355,7 +1355,7 @@ const undoChange = who => async (req, res) => {
   if (body.expectedRev != null && body.expectedRev !== rev) {
     return json(res, 409, { error: 'conflict', code: 'conflict', rev, state: w.scopes ? scopedState(cur, w.scopes) : forClient(cur) });
   }
-  const { entry } = found;
+  const { entry, since } = found;
   const by = { kind: change?.via === 'mcp' ? 'mcp' : w.kind, name: w.name, id: w.id };
   const said = { ...change, summary: change?.summary || ('undo: ' + entry.summary).slice(0, 300) };
   const unit = cur?.unit === 'lb' ? 'lb' : 'kg';
@@ -1372,7 +1372,7 @@ const undoChange = who => async (req, res) => {
     });
     return json(res, r.status, r.status === 202 ? { ...r.body, queued: true, undoes: entry.id } : r.body);
   }
-  const { next, conflicts } = undoState(cur, entry, Math.max(Date.now(), highestStamp(cur) + 1));
+  const { next, conflicts } = undoState(cur, entry, Math.max(Date.now(), highestStamp(cur) + 1), since);
   if (conflicts) return json(res, 409, { error: 'some of it was changed again since', code: 'undo-conflict', change_id: entry.id, rev, conflicts });
   const wait = w.spend();
   if (wait) return tooMany(res, wait);
