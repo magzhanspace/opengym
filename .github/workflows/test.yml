@@ -68,5 +68,8 @@ jobs:
         working-directory: api
       - run: npm ci --no-audit --no-fund
         working-directory: mcp
+      # vitest loads Vite-only modules that plain node, which runs the server, does not.
+      - run: npm run check:node-loadable
+        working-directory: mcp
       - run: npm test
         working-directory: mcp
