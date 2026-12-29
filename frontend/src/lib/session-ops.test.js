@@ -46,7 +46,10 @@ describe('what leaves the phone', () => {
     S.active.entries[0].target.token = 'x'
     Object.assign(sets(S)[0], { media: [{ hash: 'b'.repeat(64), kind: 'video' }], hr: 150, restHr: 90, voice: 'x' })
     const snap = sessionSnapshot(S), text = JSON.stringify(snap)
-    expect(text).not.toMatch(/media|hash|"hr"|restHr|voice|token|applied/)
+    expect(text).not.toMatch(/hash|kind|"hr"|restHr|voice|token|applied/)
+    // Only that there is something: a set with a video is the person's work, and not to be taken out unasked.
+    expect([snap.entries[0].media, snap.entries[0].sets[0].media, snap.entries[1].media, snap.entries[1].sets[0].media]).toEqual([true, true, undefined, undefined])
+    delete snap.entries[0].sets[0].media
     expect(snap).toMatchObject({ id: 'live1', unit: 'kg', note: 'felt good', cur: 0 })
     expect(snap.entries[0].sets[0]).toEqual({ sid: 's~0.0', w: 60, r: 8, done: true, at: 5 })
   })
@@ -288,9 +291,9 @@ describe('the list of exercises', () => {
       if (extra.done && make === sided) continue
       const S = make({ ...marks, ...extra, media: video })
       const op = { op: 'set_update', eid: 'e~0', sid, type, weight: 5, allow_done: true }
-      const res = run(S, op), was = make({ ...marks, ...extra })
+      const res = run(S, op), was = make({ ...marks, ...extra, media: video })
       expect(res.status).toBe('applied')
-      expect(JSON.stringify(res.inverse)).not.toMatch(/media|video/)
+      expect(JSON.stringify(res.inverse)).not.toMatch(/hash|mime|"kind"/)
       const back = run(S, res.inverse)
       expect([sid, type, back.parts.filter(p => p.status !== 'applied')]).toEqual([sid, type, []])
       expect(sessionSnapshot(S).entries[0].sets).toEqual(sessionSnapshot(was).entries[0].sets)
@@ -408,7 +411,7 @@ describe('a way back that takes something out or puts it as it was', () => {
   it.each(cases)('%s stays once the person put in: %s', (_name, _what, make, op, touch) => {
     const S = make(), { status, inverse } = run(S, op)
     expect(status).toBe('applied')
-    expect(JSON.stringify(inverse)).not.toMatch(/media|video/)
+    expect(JSON.stringify(inverse)).not.toMatch(/hash|mime|"kind"/)
     touch(S)
     const was = JSON.stringify(S.active)
     expect(run(S, inverse).parts.map(p => p.reason)).toEqual(inverse.map(() => KEPT))
@@ -455,6 +458,75 @@ describe('a way back that takes something out or puts it as it was', () => {
     Object.assign(S.active, { cur: 1, workoutView: 'focus', applied: [{ id: 'b_1' }], pausedMs: 5000, start: 6000 })
     expect(run(S, back, { focus: [{ eid: 'e~0', sid: 's~0.1' }] }).parts[0].reason).toBe(KEPT)
     expect(run(S, back)).toMatchObject({ status: 'applied', effects: { discard: true } })
+  })
+})
+
+describe('a photo or a video', () => {
+  const VIDEO = [{ hash: 'c'.repeat(64), mime: 'video/mp4', kind: 'video' }], PHOTO = [{ hash: 'd'.repeat(64), mime: 'image/webp', kind: 'image' }]
+  const onSet = (e, s) => () => { const S = two(); sets(S, e)[s].media = VIDEO; return S }
+  const onEntry = e => () => { const S = two(); S.active.entries[e].media = PHOTO; return S }
+  const CASES = {
+    'set_remove': [onSet(0, 2), { op: 'set_remove', eid: 'e~0', sid: 's~0.2' }],
+    'set_remove of a done set': [onSet(0, 0), { op: 'set_remove', eid: 'e~0', sid: 's~0.0' }],
+    'set_count': [onSet(0, 2), { op: 'set_count', eid: 'e~0', count: 2 }],
+    'exercise_remove, on a set': [onSet(1, 1), { op: 'exercise_remove', eid: 'e~1' }],
+    'exercise_remove, on the exercise': [onEntry(1), { op: 'exercise_remove', eid: 'e~1' }],
+    'exercise_replace, on a set': [onSet(1, 0), { op: 'exercise_replace', eid: 'e~1', exercise: CURL }],
+  }
+  it.each(Object.entries(CASES))('%s: stays without a yes, and with one it is said that it is gone', (_name, [make, op]) => {
+    // Asked of the phone, and of the snapshot, which only tells that there is one (a dry run).
+    for (const S of [make(), (() => { const x = make(); return { ...x, active: sessionSnapshot(x) } })()]) {
+      const was = JSON.stringify(S.active)
+      expect(run(S, op).parts[0]).toMatchObject({ status: 'skipped', reason: 'has_media', problem: expect.any(String) })
+      expect(JSON.stringify(S.active)).toBe(was)
+      const res = run(S, { ...op, allow_done: true })
+      expect(res.parts[0]).toMatchObject({ status: 'applied', media_lost: true })
+      expect(JSON.stringify(res)).not.toMatch(/hash|mime/)
+      // What comes back has none, and does not say it has.
+      expect(run(S, res.inverse).status).toBe('applied')
+      expect(JSON.stringify(S.active)).not.toMatch(/"media"/)
+    }
+  })
+  it('the other row of a hold counts too', () => {
+    const S = state([{ id: PLANK, target: { mode: 'time', sets: 2, sec: 30, perSide: true }, sets: ['L', 'R', 'L', 'R'].map(side => ({ sec: 30, w: 0, done: false, side })) }])
+    sets(S)[3].media = VIDEO
+    for (const op of [{ op: 'set_remove', eid: 'e~0', sid: 's~0.2' }, { op: 'set_count', eid: 'e~0', count: 1 }]) expect(run(S, op).parts[0].reason).toBe('has_media')
+  })
+  it('of an exercise is asked about in a swap, and stays with it after a yes', () => {
+    const S = onEntry(1)(), op = { op: 'exercise_replace', eid: 'e~1', exercise: CURL }
+    expect(run(S, op).parts[0].reason).toBe('has_media')
+    const res = run(S, { ...op, allow_done: true })
+    expect(res.parts[0]).not.toHaveProperty('media_lost')
+    expect(S.active.entries[1]).toMatchObject({ id: CURL, media: PHOTO })
+  })
+  it('goes nowhere when the exercise stays or its sets go over, so nothing is asked or lost', () => {
+    const S = onSet(0, 0)()
+    const res = run(S, { op: 'exercise_replace', eid: 'e~0', exercise: CURL })
+    expect(res.parts[0]).toMatchObject({ status: 'applied' })
+    expect([S.active.entries.map(e => e.id), sets(S)[0].media]).toEqual([[BENCH, CURL, PRESS], VIDEO])
+    const T = onSet(0, 0)(), over = run(T, { op: 'exercise_replace', eid: 'e~0', exercise: CURL, allow_done: true })
+    expect(over.parts[0]).not.toHaveProperty('media_lost')
+    expect(sets(T)[0].media).toEqual(VIDEO)
+    for (const op of [{ op: 'set_update', eid: 'e~0', sid: 's~0.0', weight: 50, allow_done: true }, { op: 'set_move', eid: 'e~0', sid: 's~0.0', to: 1, allow_done: true }, { op: 'exercise_move', eid: 'e~0', to: 1 }]) {
+      expect(run(onSet(0, 0)(), op).parts[0]).toMatchObject({ status: 'applied' })
+    }
+  })
+  it('that came after the sets were read keeps them, with a yes too', () => {
+    for (const [name, [make, op]] of Object.entries(CASES)) {
+      const S = make(), done = name.includes('done')
+      const base = { ...(op.op.startsWith('exercise') ? { media: null } : {}), sets: [{ sid: op.sid, media: null }] }
+      if (op.op === 'exercise_remove' || op.op === 'exercise_replace') base.sets = sets(S, 1).map(s => ({ sid: s.sid, media: null }))
+      if (op.op === 'set_count') base.sets = [{ sid: 's~0.2', media: null }]
+      expect([name, done, run(S, { ...op, allow_done: true, base }).parts[0].reason]).toEqual([name, done, KEPT])
+    }
+  })
+  it('is not made up when a discarded workout comes back from its snapshot', () => {
+    const S = onSet(0, 0)()
+    S.active.entries[1].media = PHOTO
+    const { inverse } = run(S, { op: 'discard' })
+    const { effects } = run({ ...S, active: null }, inverse)
+    expect(effects.restore.entries).toHaveLength(2)
+    expect(JSON.stringify(effects.restore)).not.toContain('media')
   })
 })
 

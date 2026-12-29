@@ -56,6 +56,7 @@ const ID_RE = /^[A-Za-z0-9._:|~-]{1,80}$/;
 // notes that belong to an exercise, a gym or a day are the profile's, behind their own right.
 // What was typed about this workout (its `note`, an entry's or a set's, pinned or not) stays, as it
 // does in a finished one.
+// `media: true` is no picture, only word that there is one on the phone.
 const PRIVATE_RE = /^media$|^(ex|gym|day)Notes$|photo|video|avatar|voice|audio|clip|secret|token|password/i;
 
 const isMap = v => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -259,7 +260,7 @@ export function createActiveStore({ fileOf, write, onResult = () => {}, eraOf = 
     if (acks != null && !Array.isArray(acks)) return refuse(400, 'acks', 'acks has to be a list');
     let text = null;
     if (says && body.session) {
-      try { text = JSON.stringify(body.session, (k, v) => (PRIVATE_RE.test(k) ? undefined : v)); }
+      try { text = JSON.stringify(body.session, (k, v) => (PRIVATE_RE.test(k) && !(k === 'media' && v === true) ? undefined : v)); }
       catch { return refuse(400, 'session', 'invalid session'); }
       if (Buffer.byteLength(text) > MAX_SESSION) return refuse(413, 'too-large', 'session too large');
     }
