@@ -73,6 +73,16 @@ describe('applying changes to the workout in progress', () => {
     expect(next.rid).toBe('push')
   })
 
+  it('a swap keeps a set with one side done, and its exercise with it', () => {
+    const S = session()
+    const half = { sides: { L: { w: 14, r: 5, done: true }, R: { w: 14, r: 5, done: false } }, w: 14, r: 10, done: false }
+    S.active.entries[1].sets = [half, row(14, 10)]
+    const p = proposal([{ type: 'swap', entry: 1, exId: CURL, to: DBPRESS }])
+    applyAdapt(S, p, ids(p))
+    expect(S.active.entries.map(e => e.id)).toEqual([BENCH, CURL, DBPRESS, SQUAT])
+    expect(S.active.entries[1].sets).toEqual([half])
+  })
+
   it('a swap of an exercise not started replaces it in place', () => {
     const S = session()
     const p = proposal([{ type: 'swap', entry: 2, exId: SQUAT, to: ROW, reps: 8 }])

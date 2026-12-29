@@ -67,7 +67,7 @@ import { bindWatchActions, markDiscarded, watchTickRest, applyRestStep, restAtFo
 import { bestSetFor } from '../lib/exercise-history.js'
 import { bindLiveActions } from '../lib/live-activity.js'
 import { bindWidgetActions } from '../lib/widget-logger.js'
-import { isWarmupRow, isFailureSet, toggleFailure, isDropSet, isRestPauseSet, isClusterSet, dropsOf, clustersOf, addDrop, addCluster, removeDropAt, removeClusterAt, setDropAt, setClusterAt, nextDropWeight, nextBurstReps, isSideSet, makeSideSet, setSideField, toggleSide, addSideDrop, removeSideDropAt, setSideDropAt, addSideCluster, removeSideClusterAt, setSideClusterAt, WEIGHT_ORIGIN_MANUAL, markWarmupEdited } from '../lib/workout-model.js'
+import { hasCompletedWork, isWarmupRow, isFailureSet, toggleFailure, isDropSet, isRestPauseSet, isClusterSet, dropsOf, clustersOf, addDrop, addCluster, removeDropAt, removeClusterAt, setDropAt, setClusterAt, nextDropWeight, nextBurstReps, isSideSet, makeSideSet, setSideField, toggleSide, addSideDrop, removeSideDropAt, setSideDropAt, addSideCluster, removeSideClusterAt, setSideClusterAt, WEIGHT_ORIGIN_MANUAL, markWarmupEdited } from '../lib/workout-model.js'
 import { canMoveActiveWorkoutUnit, moveActiveWorkoutUnit, canMoveActiveWorkoutEntry, moveActiveWorkoutEntry } from '../lib/active-workout-order.js'
 import { nextOpenSet, workoutKeyAction } from '../lib/workout-keys.js'
 import { MUSCLE_NAME } from '../lib/muscles.js'
@@ -1343,7 +1343,7 @@ function ActiveWorkout() {
     if (!live || live.editingWorkoutId || live.backfill || circuitAutoOpened.has(live.id)) return
     const us = supersetUnits(live.entries || [])
     if (us.length !== 1 || !circuitOf(live.entries, us[0], { onTarget: true })) return
-    if (live.entries.some(e => e.sets?.some(x => x.done))) return
+    if (live.entries.some(e => e.sets?.some(hasCompletedWork))) return
     circuitAutoOpened.add(live.id)
     if (!useCircuit.getState().run) useCircuit.getState().openAt(us[0][0])
   }, [A.id])
@@ -2106,7 +2106,7 @@ function ActiveWorkout() {
   const confirmRemoveExercise = idx => {
     const e = A.entries[idx]
     if (!e) return
-    const hasDone = (e.sets || []).some(s => s.done)
+    const hasDone = (e.sets || []).some(hasCompletedWork)
     confirmSheet({
       title: t('Remove {0}?', exerciseNameText(exOr(e.id))),
       message: hasDone

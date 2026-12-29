@@ -2265,7 +2265,7 @@ function commitActiveSwap(index, ex, cfg) {
       }
     }
   }
-  const logged = (current.sets || []).some(set => set.done === true)
+  const logged = (current.sets || []).some(hasCompletedWork)
   if (!logged) { apply(); return }
 
   if (current.sg) {
@@ -4890,7 +4890,7 @@ function doFinishWorkout({ end: endAt, auto } = {}) {
   const autoEnd = !past && auto && Number(endAt) > 0 ? Math.max(Number(A.start) || 0, Math.min(Date.now(), Number(endAt))) : null
   // Finish tapped on a watch at `endAt` and heard of later (no `auto`): the workout ended as if
   // Finish had been tapped here at that moment, never before its last set.
-  const lastTick = Math.max(0, ...(A.entries || []).flatMap(e => e.sets || []).map(x => (x && x.done && Number.isFinite(x.at) ? x.at : 0)))
+  const lastTick = Math.max(0, ...(A.entries || []).flatMap(e => e.sets || []).map(x => (hasCompletedWork(x) && Number.isFinite(x.at) ? x.at : 0)))
   const tappedAt = !past && !auto && Number(endAt) > 0 ? Math.max(Number(A.start) || 0, lastTick, Math.min(Date.now(), Number(endAt))) : null
   const w = buildCompletedWorkout(A, {
     end: past ? backfillEnd(A) : autoEnd || (tappedAt ? sessionEnd(A, tappedAt) : sessionEnd(A)),

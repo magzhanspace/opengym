@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createRoot } from 'react-dom/client'
 import { DEF, useStore } from './store/useStore.js'
 import { useUI } from './store/useUI.js'
-import { finishWorkout, finishWorkoutSheet } from './sheets.jsx'
+import { finishWorkout, finishWorkoutNow, finishWorkoutSheet } from './sheets.jsx'
 import { EXDB } from './lib/exercises-data.js'
 
 const clone = v => JSON.parse(JSON.stringify(v))
@@ -52,6 +52,17 @@ afterEach(() => {
   document.body.innerHTML = ''
   useUI.getState().stopWork()
   vi.useRealTimers()
+})
+
+describe('finishing at a moment that came from a watch', () => {
+  it('never ends the workout before a side that was done after it', () => {
+    const side = done => ({ w: 20, r: 5, done })
+    const at = Date.now() - 2 * 60000
+    install([{ w: 20, r: 10, done: false, at, sides: { L: side(true), R: side(false) } }])
+    act(() => { finishWorkoutNow({ end: at - 5 * 60000 }) })
+    expect(S().active).toBe(null)
+    expect(S().workouts.at(-1).end).toBeGreaterThanOrEqual(at)
+  })
 })
 
 describe('finishing while a timed hold runs', () => {

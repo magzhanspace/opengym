@@ -1,7 +1,9 @@
 import { supersetUnits, unitOf } from './history.js'
+import { hasCompletedWork } from './workout-model.js'
 
+// One side done of a set per side is logged work too, though the row itself is not done yet.
 function hasLoggedSet(entry) {
-  return Array.isArray(entry?.sets) && entry.sets.some(set => set?.done === true)
+  return Array.isArray(entry?.sets) && entry.sets.some(hasCompletedWork)
 }
 
 /**
