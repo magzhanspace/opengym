@@ -14,7 +14,7 @@ import { insertChronological } from './backfill.js'
 import { zoneOf, wallOf, momentOf } from './wall-clock.js'
 import { EXIDX, beatsWeight } from './exercises.js'
 import { NOTE_MAX, bestWeightForEntry } from './history.js'
-import { stampWorkout } from './sync-merge.js'
+import { stampWorkout, inUnitOf } from './sync-merge.js'
 
 export const PATCH_FIELDS = ['date', 'start', 'duration_min', 'name', 'note', 'bodyweight', 'gym', 'operations']
 const NAME_MAX = 80
@@ -215,10 +215,17 @@ export function removeWorkout(S, ref, { now = Date.now() } = {}) {
  * Puts a removed workout back where it was in the log. Its records come back where they still hold,
  * and a record set meanwhile that it beats goes. `exWeights` are the ones removeWorkout returned;
  * without them, an exercise the workout is a record of gets its best set back. A kept weight that is
- * better by now stays. Returns { workout }, the one on file when it is there already.
+ * better by now stays. `unit` is the one the profile was in when it was removed: where that changed
+ * since, the numbers follow it as the rest of the history did (sync-merge.js inUnitOf); without it
+ * they are taken as they are. Returns { workout }, the one on file when it is there already.
  */
-export function putWorkoutBack(S, workout, { exWeights, now = Date.now() } = {}) {
+export function putWorkoutBack(S, workout, { exWeights, unit, now = Date.now() } = {}) {
   if (!workout || typeof workout !== 'object' || !Array.isArray(workout.entries)) return { problems: [{ code: 'invalid', field: 'workout', problem: 'not a workout' }] }
+  if (unit === 'kg' || unit === 'lb') {
+    const then = inUnitOf({ unit, exUnit: S.exUnit, workouts: [workout], ...(exWeights ? { exWeights } : {}) }, S)
+    workout = then.workouts[0]
+    exWeights = then.exWeights
+  }
   const key = keyOf(workout)
   const there = findWorkout(S, key)
   if (there) return { workout: there }

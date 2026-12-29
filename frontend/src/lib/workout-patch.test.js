@@ -10,6 +10,7 @@ import { best1RM } from './onerm.js'
 import { muscleBalanceWindow, loadOfWorkouts } from './muscles.js'
 import { EXIDX } from './exercises.js'
 import { makeSideSet } from './workout-model.js'
+import { convertStateUnit } from './units.js'
 
 const V2 = '2265', PLATED = '2664', BENCH = '0025'   // two seated rows that are easy to mix up
 const clone = v => JSON.parse(JSON.stringify(v))
@@ -285,6 +286,29 @@ describe('delete and put back', () => {
     putWorkoutBack(S, gone.workout, { now: NOW })
     expect(S.workouts).toHaveLength(3)
     expect(removeWorkout(S, 'x').problems[0].code).toBe('not-found')
+  })
+  it('comes back in the unit the profile has by then, kept weights too', () => {
+    const LB = v => Math.round(v * 2.20462 * 2) / 2
+    for (const given of [true, false]) {
+      const S = profile(), gone = removeWorkout(S, 'w3', { now: NOW })
+      const lb = convertStateUnit(S, 'lb')
+      lb.unitSet = { at: NOW, convert: true }
+      const { workout: w } = putWorkoutBack(lb, gone.workout, { ...(given ? { exWeights: gone.exWeights } : {}), unit: 'kg', now: NOW })
+      expect(w.entries[1].sets.map(s => s.w)).toEqual([LB(55), LB(55), LB(55)])
+      expect(w.entries[1].topW).toBe(LB(55))
+      expect(w.vol).toBe(workoutVolume(w))
+      expect(w.bw).toBeCloseTo(176.4, 1)
+      expect(lb.exWeights[V2]).toEqual({ w: LB(55), d: '2026-12-18' })
+      expect(gone.workout.entries[1].sets[0].w).toBe(55)
+    }
+  })
+  it('keeps its numbers where the switch of the unit kept them, or the unit is the same', () => {
+    const S = profile(), gone = removeWorkout(S, 'w3', { now: NOW })
+    const relabelled = { ...clone(S), unit: 'lb', unitSet: { at: NOW, convert: false } }
+    for (const T of [S, relabelled]) {
+      expect(putWorkoutBack(T, gone.workout, { exWeights: gone.exWeights, unit: 'kg', now: NOW }).workout.entries[1].sets[0].w).toBe(55)
+      expect(T.exWeights[V2].w).toBe(55)
+    }
   })
   // A session whose records changed says when, for the other devices.
   const unstamped = ({ _ts, ...w }) => w
