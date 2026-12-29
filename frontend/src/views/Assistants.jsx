@@ -13,11 +13,11 @@ import { t } from '../lib/i18n.js'
 import { MOBILE } from '../lib/mobile.js'
 import { copyText } from '../lib/clipboard.js'
 import { fmtAgo } from '../lib/format.js'
-import { listTokens, revokeToken, mcpAddress, tokenLine } from '../lib/api-tokens.js'
+import { listTokens, mcpAddress, tokenLine } from '../lib/api-tokens.js'
 import { ASSISTANTS, assistantById, connectorsOf, connectionOf, reachability, SELF_HOSTING_DOCS, MCP_REMOTE_DOCS } from '../lib/assistants.js'
-import { confirmSheet } from '../sheets.jsx'
 import Icon from '../components/Icon.jsx'
 import { Section, Row, Button } from '../components/ui.jsx'
+import { TokenDetail } from './ApiTokens.jsx'
 
 const open = url => window.open(url, '_blank', 'noopener')
 const POLL_MS = 5000
@@ -28,7 +28,9 @@ export default function Assistants() {
   const config = useStore(s => s.config)
   const refreshConfig = useStore(s => s.refreshConfig)
   const toast = useUI(s => s.toast)
+  const openSheet = useUI(s => s.openSheet)
   const [tokens, setTokens] = useState(null)
+  const [categories, setCategories] = useState(null)
   const [pick, setPick] = useState(null)
   const [qr, setQr] = useState(false)
   const [checking, setChecking] = useState(false)
@@ -38,7 +40,7 @@ export default function Assistants() {
   const reach = reachability(address)
 
   useEffect(() => { if (user) refreshConfig?.() }, [user])
-  const load = useCallback(() => listTokens().then(d => { setTokens(d.tokens || []); return d.tokens || [] }).catch(() => null), [])
+  const load = useCallback(() => listTokens().then(d => { setTokens(d.tokens || []); setCategories(d.categories || null); return d.tokens || [] }).catch(() => null), [])
   useEffect(() => { if (mcp) load() }, [mcp, load])
 
   // While a card is open and that assistant has not called yet, look again every few seconds: the
@@ -63,12 +65,10 @@ export default function Assistants() {
     if (!c) toast(t('Not connected yet. Finish the steps above, then try again.'))
     else if (!c.used) toast(t('Signed in, but {0} hasn’t called yet. Ask it something about your training.', picked.name))
   }
-  const revoke = tok => confirmSheet({
-    title: t('Disconnect {0}?', assistantById(tok.connector.assistant)?.name || tok.connector.client || t('this assistant')),
-    message: t('It loses access right away. You can connect it again any time.'),
-    confirmText: t('Disconnect'), danger: true,
-    onConfirm: () => revokeToken(tok.id).then(d => { setTokens(d.tokens || []); toast(t('Disconnected')) }).catch(e => toast(e?.message || t('Something went wrong'))),
-  })
+  const manage = tok => openSheet(close => <TokenDetail tok={tok} categories={categories} close={close}
+    name={assistantById(tok.connector.assistant)?.name || tok.connector.client || tok.name}
+    onChanged={d => { setTokens(d.tokens || []); toast(t('Saved. It counts right away.')) }}
+    onRevoked={d => { setTokens(d.tokens || []); toast(t('Disconnected')) }} />)
 
   const connected = connectorsOf(tokens)
 
@@ -128,12 +128,12 @@ export default function Assistants() {
           : <Button size="sm" icon="reset" disabled={checking} onClick={check}>{checking ? t('Checking…') : t('Test the connection')}</Button>}
       </div>}
 
-      <Section title={t('Connected assistants')} footer={connected.length ? t('Each one sees and changes only what you allowed when it signed in.') : t('None yet. The steps above take about a minute.')}>
+      <Section title={t('Connected assistants')} footer={connected.length ? t('Each one sees and changes only what you allowed. Tap one to change that or to disconnect it.') : t('None yet. The steps above take about a minute.')}>
         {connected.map(tok => {
           const a = assistantById(tok.connector.assistant)
           return <Row key={tok.id} icon="chat" iconTint={a?.tint || 'var(--grey)'} title={a?.name || tok.connector.client || tok.name}
             subtitle={[tokenLine(tok.scopes), tok.used ? t('Used {0}', fmtAgo(tok.used)) : t('Never used')].join(' · ')}
-            value={t('Disconnect')} accessory="none" onClick={() => revoke(tok)} />
+            accessory="chevron" onClick={() => manage(tok)} />
         })}
       </Section>
       <p className="sect-f">{t('How it works and what each app needs:')} <a href={MCP_REMOTE_DOCS} target="_blank" rel="noopener noreferrer">docs/MCP_REMOTE.md</a></p>

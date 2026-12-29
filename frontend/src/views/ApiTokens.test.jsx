@@ -15,7 +15,7 @@ vi.mock('../store/useStore.js', () => {
   return { useStore }
 })
 vi.mock('../store/useUI.js', () => {
-  const snap = () => ({ toast: m => mocks.toasts.push(m), openSheet: render => { mocks.sheets.push(render) } })
+  const snap = () => ({ toast: m => mocks.toasts.push(m), openSheet: render => { mocks.sheets.push(render); return { close: () => {} } } })
   const useUI = selector => (selector ? selector(snap()) : snap())
   useUI.getState = snap
   return { useUI }
@@ -34,7 +34,9 @@ vi.mock('../lib/clipboard.js', () => ({ copyText: vi.fn(async () => true) }))
 vi.mock('../sheets.jsx', () => ({ confirmSheet: o => { mocks.confirm = o } }))
 
 const { default: ApiTokensPage } = await import('./ApiTokens.jsx')
-const { tokenLine, mcpAddress } = await import('../lib/api-tokens.js')
+const { bindUI } = await import('../components/ui.jsx')
+bindUI((await import('../store/useUI.js')).useUI)
+const { tokenLine, mcpAddress, grantsNothing } = await import('../lib/api-tokens.js')
 
 let host, root
 const render = async el => { await act(async () => { root.render(el) }); await act(async () => {}) }
@@ -64,7 +66,7 @@ describe('API tokens page', () => {
     await click(byText(host, 'New token'))
     const sheet = await openSheet()
     await click(byText(sheet, 'Make token'))
-    expect(mocks.calls.at(-1)).toEqual(['/api/tokens', { name: 'API token', scopes: { workouts: 'view', plans: 'view', bodyweight: 'off', measurements: 'off', notes: 'off' }, days: 90 }])
+    expect(mocks.calls.at(-1)).toEqual(['/api/tokens', { name: 'API token', scopes: { workouts: 'view', plans: 'view', bodyweight: 'off', measurements: 'off', notes: 'off', session: 'off', delete: 'off' }, days: 90 }])
     expect(sheet.querySelector('.intg-secret').textContent).toBe('ogt_' + 'x'.repeat(43))
     expect(sheet.textContent).toContain('only time openGym shows it')
     expect(host.textContent).toContain('Claude')
@@ -87,9 +89,78 @@ describe('API tokens page', () => {
   })
 })
 
+// The server's own list, by which the page knows what it can offer.
+const NEW = ['workouts', 'plans', 'bodyweight', 'measurements', 'notes', 'session', 'delete'].map(id => ({ id }))
+const rowOf = (h, txt) => [...h.querySelectorAll('.lrow')].find(b => b.textContent.includes(txt))
+const pick = async (h, row, label) => {
+  await click(rowOf(h, row))
+  const s = await openSheet()
+  await click([...s.querySelectorAll('button, .lrow, [role=option], [role=radio]')].find(b => b.textContent.trim().startsWith(label)))
+}
+
+describe('changing what a token may do', () => {
+  const list = (tok, categories = NEW) => { mocks.answers['/api/tokens'] = { tokens: [tok], categories, mcp: false } }
+
+  it('saves only what was picked, and says when it counts', async () => {
+    list({ ...TOK, scopes: { ...TOK.scopes, session: 'off', delete: 'off' } })
+    mocks.answers['/api/tokens/scopes'] = b => ({ tokens: [{ ...TOK, scopes: b.scopes }] })
+    await render(<ApiTokensPage />)
+    await click(byText(host, 'Claude'))
+    const sheet = await openSheet()
+    expect(sheet.textContent).toContain('A change counts from its next request')
+    expect(byText(sheet, 'Save')).toBeUndefined()
+    await pick(sheet, 'Workout in progress', 'Change directly')
+    await click(byText(sheet, 'Save'))
+    expect(mocks.calls.at(-1)).toEqual(['/api/tokens/scopes', { id: 't_1', scopes: { workouts: 'view', plans: 'apply', bodyweight: 'off', measurements: 'off', notes: 'off', session: 'apply', delete: 'off' } }])
+    expect(host.textContent).toContain('May change: Plans & routines, Workout in progress')
+  })
+
+  it('leaves the deleting of an older token as it was until somebody picks', async () => {
+    list(TOK)
+    mocks.answers['/api/tokens/scopes'] = b => ({ tokens: [{ ...TOK, scopes: b.scopes }] })
+    await render(<ApiTokensPage />)
+    expect(host.textContent).toContain('May delete entries')
+    await click(byText(host, 'Claude'))
+    let sheet = await openSheet()
+    expect(rowOf(sheet, 'Delete entries').textContent).toContain('As before')
+    await pick(sheet, 'Workouts', 'Change directly')
+    await click(byText(sheet, 'Save'))
+    expect('delete' in mocks.calls.at(-1)[1].scopes).toBe(false)
+    await click(byText(host, 'Claude'))
+    sheet = await openSheet()
+    await pick(sheet, 'Delete entries', 'Off')
+    await click(byText(sheet, 'Save'))
+    expect(mocks.calls.at(-1)[1].scopes.delete).toBe('off')
+  })
+
+  it('tells a connected assistant apart: it may still go by its old rights', async () => {
+    list({ ...TOK, connector: { assistant: 'claude', client: 'Claude' } })
+    await render(<ApiTokensPage />)
+    await click(byText(host, 'Claude'))
+    const sheet = await openSheet()
+    expect(sheet.textContent).toContain('disconnect it and connect it again')
+    expect(sheet.textContent).not.toContain('The token itself stays the same')
+  })
+
+  it('offers an older server only the rights it knows', async () => {
+    list(TOK, NEW.slice(0, 5))
+    await render(<ApiTokensPage />)
+    await click(byText(host, 'Claude'))
+    const detail = await openSheet()
+    expect(rowOf(detail, 'Workouts')).toBeUndefined()
+    await click(byText(host, 'New token'))
+    const sheet = await openSheet()
+    expect(rowOf(sheet, 'Workouts')).toBeTruthy()
+    expect(rowOf(sheet, 'Delete entries')).toBeUndefined()
+  })
+})
+
 describe('helpers', () => {
   it('tokenLine and mcpAddress', () => {
     expect(tokenLine({ workouts: 'off' })).toBe('Sees nothing right now')
+    expect(tokenLine({ workouts: 'view', delete: 'apply' })).toBe('Sees: Workouts')
+    expect(tokenLine({ workouts: 'apply', delete: 'off' })).toBe('Sees: Workouts. May change: Workouts')
+    expect(grantsNothing({ delete: 'apply' })).toBe(true)
     expect(mcpAddress({ base: 'https://gym.example.com/' })).toBe('https://gym.example.com/mcp')
     expect(mcpAddress(null, { origin: 'https://g.example', pathname: '/' })).toBe('https://g.example/mcp')
   })

@@ -2,9 +2,8 @@ import { useEffect, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { api } from '../lib/api.js'
 import { t } from '../lib/i18n.js'
-import { TOKEN_CATEGORIES, TOKEN_DAYS } from '../lib/api-tokens.js'
-import { categoryLabel, levelLabel } from '../lib/scope-labels.js'
-import { ICON, TINT } from './ApiTokens.jsx'
+import { TOKEN_DAYS, categoriesFor, grantsNothing } from '../lib/api-tokens.js'
+import { ScopeRows } from './ApiTokens.jsx'
 import Icon from '../components/Icon.jsx'
 import { Section, SelectRow, Button } from '../components/ui.jsx'
 
@@ -26,12 +25,14 @@ export default function Connect() {
       setReq(r)
       // What the assistant asked for, else enough to read the training and plan it.
       const asked = r.scopes && Object.values(r.scopes).some(v => v !== 'off')
-      setScopes(asked ? r.scopes : { workouts: 'view', plans: 'apply', bodyweight: 'view', measurements: 'off', notes: 'off' })
+      // The workout in progress and deleting stay off unless it asked for them.
+      const off = Object.fromEntries(categoriesFor(r.categories).map(c => [c.id, 'off']))
+      setScopes({ ...off, ...(asked ? r.scopes : { workouts: 'view', plans: 'apply', bodyweight: 'view' }) })
     }).catch(() => setGone(true))
   }, [id])
 
   const answer = async yes => {
-    if (yes && TOKEN_CATEGORIES.every(c => scopes[c.id] === 'off')) { setProblem(t('Pick at least one thing it may see.')); return }
+    if (yes && grantsNothing(scopes)) { setProblem(t('Pick at least one thing it may see.')); return }
     setBusy(true); setProblem(null)
     try {
       const r = await api(yes ? '/api/oauth/approve' : '/api/oauth/deny', { method: 'POST', body: JSON.stringify(yes ? { id, scopes, days } : { id }) })
@@ -46,6 +47,7 @@ export default function Connect() {
   </div>
   if (!req || !scopes) return <div className="narrow connect"><p className="intg-lead">{t('Loading…')}</p></div>
 
+  const categories = categoriesFor(req.categories)
   return <div className="narrow connect">
     <div className="connect-head">
       <span className="connect-i"><Icon name="plug" /></span>
@@ -53,14 +55,8 @@ export default function Connect() {
       <p className="intg-lead">{t('After you say yes, it goes back to {0}. Only say yes if you just started this there.', req.redirectHost)}</p>
       {req.loopback && <p className="intg-problem" role="note">{t('This goes back to a program on this computer, not to a website. Only allow it if you started it there yourself just now.')}</p>}
     </div>
-    <Section title={t('It can')} footer={t('See reads. Change directly also writes, over the exact version it read.')}>
-      {TOKEN_CATEGORIES.map(c => {
-        const opts = c.max === 'apply' ? ['off', 'view', 'apply'] : ['off', 'view']
-        return <SelectRow key={c.id} icon={ICON[c.id]} iconTint={TINT[c.id]} title={categoryLabel(c.id)} value={scopes[c.id]}
-          options={opts.map(lv => ({ value: lv, label: levelLabel(lv) }))} onChange={v => { setScopes(s => ({ ...s, [c.id]: v })); setProblem(null) }} />
-      })}
-    </Section>
-    <Section footer={t('It shows up under Settings → API tokens, where you can revoke it any time.')}>
+    <ScopeRows categories={categories} scopes={scopes} onChange={(k, v) => { setScopes(s => ({ ...s, [k]: v })); setProblem(null) }} />
+    <Section footer={t('It shows up under Settings → API tokens, where you can change what it may do or revoke it any time.')}>
       <SelectRow icon="clock" iconTint="var(--grey)" title={t('Ends')} value={days}
         options={TOKEN_DAYS.map(d => ({ value: d, label: d === 365 ? t('After a year') : d ? t('After {0} days', d) : t('When you revoke it') }))} onChange={setDays} />
     </Section>

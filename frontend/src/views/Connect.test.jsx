@@ -10,6 +10,7 @@ vi.mock('../lib/api.js', () => ({
     calls.push({ path, body: init?.body ? JSON.parse(init.body) : null })
     if (path.startsWith('/api/oauth/request')) {
       if (path.includes('gone')) throw new Error('expired')
+      if (path.includes('bare')) return { id: 'bare', client: 'Claude', redirectHost: 'claude.ai', scopes: { workouts: 'off' } }
       return { id: 'r1', client: 'Claude', redirectHost: 'claude.ai', scopes: { workouts: 'view', plans: 'off', bodyweight: 'off', measurements: 'off', notes: 'off' } }
     }
     return { redirect: 'https://claude.ai/api/mcp/auth_callback?code=c&state=s' }
@@ -31,10 +32,17 @@ describe('the connector consent screen', () => {
     await mount('r1')
     expect(host.textContent).toContain('Claude wants to use your openGym')
     expect(host.textContent).toContain('claude.ai')
+    // Not asked for, so shown and off.
+    for (const row of ['Workout in progress', 'Delete entries']) expect([...host.querySelectorAll('.lrow')].find(r => r.textContent.includes(row)).textContent).toContain('Off')
     await act(async () => { btn('Allow').click() })
     const approve = calls.find(c => c.path === '/api/oauth/approve')
-    expect(approve.body).toEqual({ id: 'r1', scopes: { workouts: 'view', plans: 'off', bodyweight: 'off', measurements: 'off', notes: 'off' }, days: 90 })
+    expect(approve.body).toEqual({ id: 'r1', scopes: { workouts: 'view', plans: 'off', bodyweight: 'off', measurements: 'off', notes: 'off', session: 'off', delete: 'off' }, days: 90 })
     expect(assign).toHaveBeenCalledWith('https://claude.ai/api/mcp/auth_callback?code=c&state=s')
+  })
+  it('an assistant that asked for nothing gets neither the workout in progress nor deleting', async () => {
+    await mount('bare')
+    await act(async () => { btn('Allow').click() })
+    expect(calls.find(c => c.path === '/api/oauth/approve').body.scopes).toEqual({ workouts: 'view', plans: 'apply', bodyweight: 'view', measurements: 'off', notes: 'off', session: 'off', delete: 'off' })
   })
   it('an expired request says so and makes nothing', async () => {
     await mount('gone')
