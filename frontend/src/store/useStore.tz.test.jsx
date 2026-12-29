@@ -73,6 +73,18 @@ describe('the profile\'s time zone', () => {
     expect(S().tz).toBe('Europe/London')
     expect(puts()).toHaveLength(0)
   })
+  it('a change of the running workout alone does not write it, and it is never counted as a change of its own', async () => {
+    install()
+    api.mockImplementation(async (_p, o) => (o?.method === 'PUT' ? { ok: true, rev: 2 } : { state: { ...clone(DEF), _ts: 100, _rev: 1 }, rev: 1 }))
+    await useStore.getState().pullState()
+    useStore.getState().update(s => { s.active = { id: 'run', start: 5, entries: [] } })
+    expect(S().tz).toBeUndefined()
+    await vi.advanceTimersByTimeAsync(5000)
+    api.mockRejectedValue(new Error('offline'))
+    useStore.getState().update(s => { s.workouts = [{ id: 'w1', d: '2026-12-29', start: 1, entries: [] }] })
+    expect(S().tz).toBe('Asia/Almaty')
+    expect(useStore.getState().unsyncedChanges()).toEqual({ owed: true, count: 1 })
+  })
   it('a change that is not to be sent does not write it', () => {
     install()
     useStore.getState().update(s => { s.restSec = 75 }, false)

@@ -291,6 +291,9 @@ export const DEF = {
   balanceTemplate: DEFAULT_TEMPLATE_ID, balanceOverrides: {},
 }
 const clone = o => JSON.parse(JSON.stringify(o))
+// What the count of changes still owed to the server looks at (lib/sync-changes.js): not the time
+// zone, which goes along with a change (update() below) and is never one the user made.
+const ownChanges = S => { const { tz: _tz, ...rest } = S; return rest }
 
 // The draft an update() hands its producer: a copy of the state in which each top-level field is
 // copied (deep, as clone does) the first time the producer reads or writes it, and every field it
@@ -552,7 +555,7 @@ export const useStore = create((set, get) => {
     const at = Date.now()
     try {
       localStorage.setItem(SYNCED_AT_KEY, String(at))
-      if (fpOf !== S) { localStorage.setItem(SYNCED_FP_KEY, JSON.stringify(syncFingerprint(S))); fpOf = S }
+      if (fpOf !== S) { localStorage.setItem(SYNCED_FP_KEY, JSON.stringify(syncFingerprint(ownChanges(S)))); fpOf = S }
     } catch { /* storage refused — only the count is lost */ }
     reached({ pending: false, lastSynced: at })
   }
@@ -1553,9 +1556,10 @@ export const useStore = create((set, get) => {
       // Every exercise and set of the running session has an id of its own from its first moment on.
       settleActiveIds(prev, S)
       // Which zone this device keeps its days in, for a reader with no clock of its own here (the
-      // MCP server's "today"). It only ever rides along with a change that goes to the server
-      // anyway: two devices in two zones never answer each other, the one changed last says it.
-      if (push) { const tz = localTZ(); if (S.tz !== tz) S.tz = tz }
+      // MCP server's "today"). It only ever rides along with a change of the profile that goes to
+      // the server anyway (the running workout alone does not): two devices in two zones never
+      // answer each other, the one that changed something last says it.
+      if (push && Object.keys(S).some(k => k !== 'active' && k !== '_ts' && S[k] !== prev[k])) { const tz = localTZ(); if (S.tz !== tz) S.tz = tz }
       // The stamps below write the change's records into these two maps in place (stampDeletions,
       // stampEdits); a draft that never touched them still shares them with the previous state.
       for (const k of ['deleted', 'edited']) if (S[k] && typeof S[k] === 'object' && S[k] === prev[k]) S[k] = clone(S[k])
@@ -1945,7 +1949,7 @@ export const useStore = create((set, get) => {
       const media = pendingRefCount(get().S)
       const withMedia = media ? { media } : {}
       if (!owes()) return { owed: media > 0, count: 0, ...withMedia }
-      const count = countChanges(get().S, readFingerprint())
+      const count = countChanges(ownChanges(get().S), readFingerprint())
       return { owed: count !== 0 || media > 0, count, ...withMedia }
     },
 
