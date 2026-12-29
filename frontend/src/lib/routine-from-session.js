@@ -8,7 +8,7 @@
 // is never approximated: "the third set at 50" does not make the plan 50 for every set.
 import { updateRoutine } from './routine-write.js'
 import { resolveExercise } from './log-workout.js'
-import { pickedExerciseConfig } from './history.js'
+import { cleanupSg, pickedExerciseConfig } from './history.js'
 import { isCardio } from './exercises.js'
 import { isPyramid } from './pyramid.js'
 import { isWarmupRow } from './workout-model.js'
@@ -21,6 +21,9 @@ function slotOf(session, entry, slots) {
   const nth = session.entries.filter(e => e.rid === entry.rid && e.id === entry.id).indexOf(entry)
   return slots.filter(s => s.id === entry.id)[nth] || null
 }
+
+// The superset of a slot, or its circuit: updateRoutine takes a swapped slot out of it, and its partner too.
+const groupOf = slot => Object.fromEntries(Object.entries(slot).filter(([k]) => k.startsWith('sg')))
 
 // What a replaced slot keeps: how much of it is done, not how heavy, which is another exercise's.
 function keptFor(S, slot, ref) {
@@ -112,8 +115,9 @@ export function sessionOpsToRoutines(S, session, ops) {
       ...(added.length ? { add_exercises: added.map(i => i.patch) } : {}),
     })
     if (r.problems) { problems.push(...r.problems); continue }
-    const built = new Map([...kept, ...added].map((i, n) => [i, i.replaced && i.slot?.sg ? { ...r.routine.ex[n], sg: i.slot.sg } : r.routine.ex[n]]))
+    const built = new Map([...kept, ...added].map((i, n) => [i, { ...r.routine.ex[n], ...(i.slot?.sg ? groupOf(i.slot) : {}) }]))
     const next = { ...r.routine, ex: order.filter(i => !i.gone).map(i => built.get(i)) }
+    cleanupSg(next.ex)   // a superset of two that lost one, or was pulled apart
     draft.routines = draft.routines.map(x => (x?.id === rid ? next : x))
     routines.push({ id: rid, name: next.name })
   }

@@ -42,6 +42,7 @@ describe('a change of the workout in progress, in the routine too', () => {
     sessionOpsToRoutines(S, session, [{ op: 'exercise_replace', eid: 'e1', exercise: '0289' }])
     expect(ex().map(s => s.id)).toEqual(['0289', '0294'])
     expect(ex()[0]).toMatchObject({ sets: 3, reps: 5, restSec: 180, sg: 'a' })
+    expect(ex()[1].sg).toBe('a')
     expect(ex()[0].weight || 0).toBe(0)
   })
 
@@ -54,6 +55,16 @@ describe('a change of the workout in progress, in the routine too', () => {
     sessionOpsToRoutines(two.S, two.session, [{ op: 'exercise_remove', eid: 'e2' }, { op: 'exercise_add', exercise: '0289', at: 0, sets: [{ weight: 30, reps: 10 }, { weight: 30, reps: 10 }] }])
     expect(two.ex().map(s => s.id)).toEqual(['0289', '0025'])
     expect(two.ex()[0]).toMatchObject({ sets: 2, reps: 10, weight: 30 })
+  })
+
+  test('a superset that loses one of its two is none any more', () => {
+    for (const eid of ['e1', 'e2']) {
+      const { S, session, ex } = setup(), other = structuredClone(S.routines[0].ex)
+      sessionOpsToRoutines(S, session, [{ op: 'exercise_remove', eid }])
+      expect(ex()).toHaveLength(1)
+      expect(ex()[0]).not.toHaveProperty('sg')
+      expect(setup().S.routines[0].ex).toEqual(other)
+    }
   })
 
   test('an exercise that is not in the routine is said, a wrong name changes nothing', () => {

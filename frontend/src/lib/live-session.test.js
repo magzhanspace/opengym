@@ -97,6 +97,20 @@ describe('telling the server', () => {
     await settle(1500)
     expect(view().state).toBe('none')
   })
+  it('says what the rest does: started, held, going on, changed and over, but not each second', async () => {
+    const a = app().start(), timer = async v => { a.useUI.setState({ timer: v }); await settle(1500); return view().session.timer }
+    await settle()
+    expect(view().session.timer).toBe(null)
+    const endsAt = Date.now() + 90000, tm = { left: 90, total: 90, endsAt, forIdx: 1 }
+    expect(await timer(tm)).toEqual({ eid: 'ep', running: true, ends_at: endsAt, total_sec: 90 })
+    const n = puts().length
+    for (let left = 88; left > 80; left--) await timer({ ...tm, left })
+    expect(puts()).toHaveLength(n)
+    expect(await timer({ ...tm, left: 80, paused: true })).toEqual({ eid: 'ep', running: false, remaining_sec: 80, total_sec: 90 })
+    expect(await timer({ ...tm, left: 80, endsAt: endsAt + 5000 })).toMatchObject({ running: true, ends_at: endsAt + 5000 })
+    expect(await timer({ ...tm, left: 95, total: 95, endsAt: endsAt + 20000 })).toMatchObject({ ends_at: endsAt + 20000, total_sec: 95 })
+    expect(await timer({ ...tm, left: 0, ready: true })).toBe(null)
+  })
   it('never sends the editor of a past workout, nor lets a change into it', async () => {
     const a = app({ active: session({ id: 'edit:w7', editingWorkoutId: 'w7' }) }).start()
     await settle()
