@@ -3,7 +3,13 @@ import { applySessionBatch, changesPlaces, lifecycleOf, remapPlaces, rowsOverCou
 import { ensureIds } from './session-ids.js'
 import { attachSetVideo } from './set-videos.js'
 import { EXIDX } from './exercises.js'
-import { makeSideSet } from './workout-model.js'
+import { isSideSet, isWarmupRow, makeSideSet } from './workout-model.js'
+import { cascadeWeight, liveReramp } from './history.js'
+import { liveHrPatches } from './phone-workout.js'
+import { patchSetIn } from './watch-sync.js'
+import { reRoundOpenSets, switchGym } from './gym-inventory.js'
+import { applyAdjust } from './live-activity.js'
+import { applyWidgetSet } from './widget-logger.js'
 
 const BENCH = '0025', PRESS = '0426', CURL = '0294'
 const PLANK = Object.values(EXIDX).find(e => e.hd).id
@@ -434,6 +440,118 @@ describe('a way back that takes something out or puts it as it was', () => {
     const res = run(S, [{ op: 'set_add', eid: 'e~0', done: true }, { op: 'exercise_remove', eid: 'e~0', allow_done: true }])
     expect(run(S, res.inverse).status).toBe('applied')
     expect(plan()).toEqual(before)
+  })
+  // The heart rate of every set done so far, as App.jsx writes it: nobody touched the phone.
+  const pulse = S => {
+    S.active.entries.flatMap(e => e.sets).filter(s => s.done).forEach((s, i) => { s.at = 21000 + i * 20000 })
+    const samples = Array.from({ length: 300 }, (_, i) => [1000 + i * 1000, 100 + (i % 40)])
+    const patches = liveHrPatches(S.active, samples, { rests: Object.fromEntries(S.active.entries.flatMap((e, i) => e.sets.map((s, j) => [`${i}:${j}`, { from: s.at, to: s.at + 10000 }]))), from: 1000 })
+    for (const { where, fields } of patches) expect(patchSetIn(S, where, fields)).toBe(true)
+    return patches.length
+  }
+  const side = () => state([{ id: CURL, target: { ...target(2, 16, 10), perSide: true }, sets: [makeSideSet(row(10, 16)), makeSideSet(row(10, 16))] }])
+  const MEASURED = {
+    ...Object.fromEntries(Object.entries(EDITS).filter(([, [, op]]) => op.done || op.sets || op.allow_done)),
+    'a done set that became a warm-up': [two, { op: 'set_update', eid: 'e~0', sid: 's~0.1', type: 'warmup', done: true }, S => findRow(S, 's~0.1')],
+    'a set per side added as done': [side, { op: 'set_add', eid: 'e~0', done: true }, last],
+  }
+  it.each(Object.entries(MEASURED))('%s is taken back after the phone measured the heart rate, and stays after what the person put in', (_name, [make, op, set]) => {
+    const { 'a smaller weight': _w, ...hung } = ON_SET, numbers = s => (isSideSet(s) ? s.sides.L : s)
+    for (const touch of [null, ...Object.values(hung), (_S, s) => { numbers(s).w += 0.25 }, (_S, s) => { s.type = 'drop' }]) {
+      const S = make(), before = sessionSnapshot(S), { status, inverse } = run(S, op, { now: 60000 })
+      expect(status).toBe('applied')
+      expect(pulse(S)).toBeGreaterThan(0)
+      expect(set(S).hr).toBeTruthy()
+      expect(set(S).restHr).toBeTruthy()
+      if (touch) touch(S, set(S))
+      const res = run(S, inverse)
+      expect(res.parts.map(p => p.reason)).toEqual(inverse.map(() => (touch ? KEPT : undefined)))
+      if (!touch) expect(sessionSnapshot(S).entries.map(e => [e.id, e.sets.map(s => [s.sid, s.w, s.done])])).toEqual(before.entries.map(e => [e.id, e.sets.map(s => [s.sid, s.w, s.done])]))
+    }
+  })
+  it('a heart rate on the side of a set, and on a started workout, is nobody\'s change either', () => {
+    const S = side(), { inverse } = run(S, { op: 'set_add', eid: 'e~0', done: true })
+    Object.assign(last(S).sides.L, { hr: { avg: 100, max: 120 } })
+    expect(run(S, inverse).status).toBe('applied')
+    const W = two()
+    const back = sessionBack(W.active)
+    expect(pulse(W)).toBe(1)
+    W.active.reopenedAt = 5
+    expect(run(W, back)).toMatchObject({ status: 'applied', effects: { discard: true } })
+  })
+  // The screen's own setter (Workout.jsx setField): a typed weight goes on to the open sets behind it.
+  const typeWeight = (S, i, w, sd) => {
+    const e = S.active.entries[0]
+    if (sd) { e.sets[i].sides[sd].w = w; e.sets[i].sides[sd].weightOrigin = 'manual' } else Object.assign(e.sets[i], { w, weightOrigin: 'manual' })
+    e.sets = cascadeWeight(e.sets, i, w, sd, e.target.backoffStep)
+  }
+  it('a weight that followed the one typed into an earlier set does not keep a set that was added', () => {
+    for (const [make, sd] of [[two], [side, 'L']]) for (const op of [{ op: 'set_add', eid: 'e~0' }, { op: 'set_count', eid: 'e~0', count: 5 }]) {
+      const S = make(), n = sets(S).length, { inverse } = run(S, op)
+      typeWeight(S, 1, 65, sd)
+      expect(sd ? last(S).sides[sd].w : last(S).w).toBe(65)
+      expect(run(S, inverse).status).toBe('applied')
+      expect(sets(S)).toHaveLength(n)
+      expect(sd ? sets(S)[1].sides[sd].w : sets(S)[1].w).toBe(65)
+    }
+    // With back-off sets each one follows a step lower.
+    const B = two()
+    B.active.entries[0].target.backoffStep = 2.5
+    const { inverse } = run(B, { op: 'set_add', eid: 'e~0' })
+    typeWeight(B, 1, 65)
+    expect(last(B).w).toBeLessThan(65)
+    expect(run(B, inverse).status).toBe('applied')
+  })
+  it('a weight the person gave that set stays: typed, stepped on the Lock Screen, or logged from the widget', () => {
+    const touches = {
+      typed: S => { typeWeight(S, 1, 65); typeWeight(S, 3, 65) },
+      'stepped on the Lock Screen': S => { expect(applyAdjust(S, 0, 3, 'w', 62.5)).toBe(true) },
+      'stepped after it followed': S => { typeWeight(S, 1, 65); applyAdjust(S, 0, 3, 'w', 67.5) },
+      'its reps': S => { typeWeight(S, 1, 65); applyAdjust(S, 0, 3, 'r', 6) },
+      'logged from the widget': S => { typeWeight(S, 1, 65); expect(applyWidgetSet(S, { wid: 'live1', entryIdx: 0, exId: BENCH, setIdx: 3, w: 65, r: 8, at: 9000 })).toBe(true) },
+    }
+    for (const [what, fn] of Object.entries(touches)) {
+      const S = two(), { inverse } = run(S, { op: 'set_add', eid: 'e~0' })
+      fn(S)
+      expect([what, run(S, inverse).parts[0].reason]).toEqual([what, KEPT])
+      expect(sets(S)).toHaveLength(4)
+    }
+  })
+  it('a warm-up of the ramp that followed the working weight goes too, one that was typed stays', () => {
+    const ramp = () => state([{ id: BENCH, target: target(2, 8, 60), sets: [row(30, 8, false, { phase: 'warmup', warmup: true }), row(60, 8), row(60, 8)] }])
+    const follow = S => { typeWeight(S, 2, 100); sets(S)[2].w = 100; S.active.entries[0].sets = liveReramp(sets(S), 2.5, 20) }
+    for (const [own, reason] of [[() => {}, undefined], [S => { sets(S)[1].w += 5 }, KEPT]]) {
+      const S = ramp(), { inverse } = run(S, { op: 'set_add', eid: 'e~0', type: 'warmup' })
+      const was = sets(S)[1].w
+      expect(isWarmupRow(sets(S)[1])).toBe(true)
+      follow(S)
+      expect(sets(S)[1].w).toBeGreaterThan(was)
+      own(S)
+      expect(run(S, inverse).parts[0].reason).toBe(reason)
+    }
+  })
+  // The phone is at a place linked to another gym (lib/gym-auto.js applyAutoGym): the open sets move onto what that one has.
+  const PLATES = { home: { kg: { 20: 4, 10: 2, 5: 2, 2.5: 2, 1.25: 2 } }, away: { kg: { 20: 4, 10: 2 } } }
+  const gyms = () => state([{ id: BENCH, target: target(2, 8, 65), sets: [row(65, 8), row(65, 8)] }], {
+    active: { gym: { id: 'home', name: 'Home' } }, activeEquipId: 'home', invGym: 'home',
+    equipProfiles: Object.keys(PLATES).map(id => ({ id, name: id, plates: PLATES[id] })), plates: PLATES.home,
+  })
+  const arrive = S => { expect(switchGym(S, 'away')).toBe(true); expect(reRoundOpenSets(S)).toBeGreaterThan(0) }
+  it('weights that moved onto the plates of the gym the phone found itself in are not the person\'s', () => {
+    for (const op of [{ op: 'set_add', eid: 'e~0', weight: 65 }, { op: 'exercise_add', exercise: PRESS, sets: [{ weight: 65, reps: 5 }] }, { op: 'set_update', eid: 'e~0', sid: 's~0.1', type: 'warmup' }, { op: 'set_update', eid: 'e~0', sid: 's~0.1', weight: 75 }, null]) {
+      const back = S => (op ? run(S, op).inverse : [sessionBack(S.active)])
+      const S = gyms(), inverse = back(S)
+      arrive(S)
+      expect([op, run(S, inverse).parts.map(p => p.reason)]).toEqual([op, inverse.map(() => undefined)])
+      const mine = gyms(), kept = back(mine)
+      arrive(mine)
+      for (const e of mine.active.entries) for (const s of e.sets) s.w += 2.5
+      expect([op, run(mine, kept).parts.map(p => p.reason)]).toEqual([op, kept.map(() => KEPT)])
+      // The same weight in the same gym was put there by hand.
+      const same = gyms(), stays = back(same)
+      for (const e of same.active.entries) for (const s of e.sets) s.w = 60
+      expect([op, run(same, stays).parts.map(p => p.reason)]).toEqual([op, stays.map(() => KEPT)])
+    }
   })
   it('gives the videos back to the done sets that went over to the other exercise', () => {
     const S = two()
