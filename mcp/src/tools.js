@@ -29,6 +29,7 @@ import { readingsOf, dailyModeOf } from '../../frontend/src/lib/weigh-ins.js'
 import { setVideosOf, setVideoCount } from '../../frontend/src/lib/set-videos.js'
 import { withIds } from '../../frontend/src/lib/session-ids.js'
 import { syncKeyOf } from '../../frontend/src/lib/workout-date.js'
+import { workoutsNamed } from '../../frontend/src/lib/workout-patch.js'
 
 /* ---------- helpers ---------- */
 
@@ -374,6 +375,13 @@ export function workoutView(stored, S) {
   }
 }
 
+// Workouts from before ids with the same day and start: no id tells them apart, so all are shown.
+const twinsAnswer = (hits, S) => ({
+  ambiguous: true,
+  message: `${hits.length} workouts from before workouts had ids share this day and start, so one workout_id names them all. Here they are; they cannot be corrected or deleted from here.`,
+  workouts: hits.map(w => workoutView(w, S)),
+})
+
 /** get_workout — full entry/set breakdown for one date. */
 export const getWorkout = {
   name: 'get_workout',
@@ -388,7 +396,9 @@ export const getWorkout = {
     const workouts = S.workouts || []
     let w
     if (workout_id) {
-      w = workouts.find(x => syncKeyOf(x) === workout_id)
+      const hits = workoutsNamed(workouts, workout_id)
+      if (hits.length > 1) return twinsAnswer(hits, S)
+      w = hits[0]
       if (!w) { const e = new Error(`no workout with id ${workout_id}`); e.code = 'ENOENT'; throw e }
     } else if (date) {
       const sameDay = workouts.filter(x => x.d === date)
@@ -396,6 +406,8 @@ export const getWorkout = {
       // Answering with the first of two is how a question about the evening run gets the
       // morning's lifting numbers, stated with total confidence. Say there are two instead.
       if (sameDay.length > 1) {
+        // One id for all of them would only lead back here.
+        if (new Set(sameDay.map(syncKeyOf)).size === 1) return twinsAnswer(sameDay, S)
         return {
           ambiguous: true,
           date,
