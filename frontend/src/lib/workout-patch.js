@@ -15,6 +15,7 @@ import { zoneOf, wallOf, momentOf } from './wall-clock.js'
 import { EXIDX, beatsWeight } from './exercises.js'
 import { NOTE_MAX, bestWeightForEntry } from './history.js'
 import { stampWorkout, inUnitOf } from './sync-merge.js'
+import { basesInUnit } from './units.js'
 
 export const PATCH_FIELDS = ['date', 'start', 'duration_min', 'name', 'note', 'bodyweight', 'gym', 'operations']
 const NAME_MAX = 80
@@ -236,7 +237,9 @@ export function removeWorkout(S, ref, { now = Date.now() } = {}) {
 export function putWorkoutBack(S, workout, { exWeights, unit, now = Date.now() } = {}) {
   if (!workout || typeof workout !== 'object' || !Array.isArray(workout.entries)) return { problems: [{ code: 'invalid', field: 'workout', problem: 'not a workout' }] }
   if (unit === 'kg' || unit === 'lb') {
-    const then = inUnitOf({ unit, exUnit: S.exUnit, workouts: [workout], ...(exWeights ? { exWeights } : {}) }, S)
+    // The switch the profile is on is the one it was removed under, where the unit is the same.
+    const as = { unit, exUnit: S.exUnit, ...(unit === (S.unit === 'lb' ? 'lb' : 'kg') && S.unitSet ? { unitSet: S.unitSet } : {}), workouts: [workout], ...(exWeights ? { exWeights } : {}) }
+    const then = inUnitOf(basesInUnit(as), S)
     workout = then.workouts[0]
     exWeights = then.exWeights
   }

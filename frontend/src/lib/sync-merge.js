@@ -77,7 +77,7 @@
  */
 import { beatsWeight } from './exercises.js'
 import { bestWeightForEntry } from './history.js'
-import { convertStateUnit, convertBodyWeight } from './units.js'
+import { basesInUnit, convertStateUnit, convertBodyWeight, relabelStateUnit } from './units.js'
 import { sanitizeAccent } from './accent.js'
 import { readDayNote as readNote } from './day-notes.js'
 import { mergeAdvent } from './advent-merge.js'
@@ -493,7 +493,7 @@ const unitStamp = S => Number(S?.unitSet?.at) || 0
 export function inUnitOf(follow, lead) {
   const to = unitOf(lead)
   if (!follow || unitOf(follow) === to) return follow
-  if (lead?.unitSet?.convert === false) return { ...follow, unit: to }
+  if (lead?.unitSet?.convert === false) return relabelStateUnit({ ...follow, unit: unitOf(follow) }, to)
   return convertStateUnit({ ...follow, unit: unitOf(follow) }, to)
 }
 
@@ -855,7 +855,10 @@ export function mergeStates(a0, b0, { prefer } = {}) {
   const resetIds = prefer ? (prefer === 'a' ? a0 : b0).resetIds || null
     : ra === rb ? (a0.resetIds || b0.resetIds ? mergeResetIds(a0.resetIds, b0.resetIds) : null)
     : (ra > rb ? a0 : b0).resetIds || null
-  // One unit before anything is compared.
+  // One unit before anything is compared: first within each copy, by its own last switch (an app from
+  // before the load types leaves the machine a workout was done on behind), then of the two.
+  a = basesInUnit(a)
+  b = basesInUnit(b)
   let lead = null
   if (unitOf(a) !== unitOf(b)) {
     lead = prefer || unitStamp(a) === unitStamp(b) ? (side === 'a' ? a : b) : unitStamp(a) > unitStamp(b) ? a : b
