@@ -27,6 +27,7 @@ import { clampIncline, inclineFits } from './incline.js'
 import { gymsOf, gymLabel } from './gym-inventory.js'
 import { isGymSplit, brandAt } from './gym-split.js'
 import { withoutIds } from './session-ids.js'
+import { givenWeight } from './units.js'
 
 const LB_TO_KG = 0.45359237
 // The importer's bounds (import-csv.js MAX_KG / MAX_REPS): nobody lifts 2 t or does 1,000 reps.
@@ -94,15 +95,15 @@ export function resolveGym(S, ref) {
 
 // One described set as the row the app stores, or a reason it cannot be one. `mode` is the
 // exercise's: reps, seconds and metres are different exercises' worth of meaning, never one row.
-function rowOf(set, mode, toProfile) {
+function rowOf(set, mode, toProfile, exId) {
   const reps = num(set.reps), secs = num(set.seconds), weight = set.weight == null ? 0 : num(set.weight)
   if (weight == null || weight < 0) return { problem: 'weight must be a number of 0 or more' }
   const kg = toProfile.toKg(weight)
   if (kg > LOG_LIMITS.maxKg) return { problem: `weight over ${LOG_LIMITS.maxKg} kg` }
   const row = mode === 'time'
-    ? { sec: secs, w: toProfile.convert(weight), done: true }
-    : mode === 'distance' ? { m: num(set.metres), w: toProfile.convert(weight), done: true }
-    : { w: toProfile.convert(weight), r: reps, done: true }
+    ? { sec: secs, w: toProfile.convert(weight, exId), done: true }
+    : mode === 'distance' ? { m: num(set.metres), w: toProfile.convert(weight, exId), done: true }
+    : { w: toProfile.convert(weight, exId), r: reps, done: true }
   if (set.warmup === true) row.phase = 'warmup'
   if (set.failure === true) {
     if (set.warmup === true) return { problem: 'a warm-up set is not taken to failure' }
@@ -203,7 +204,7 @@ export function buildLoggedWorkout(S, input, { now = Date.now(), unit: fallbackU
   const toProfile = {
     toKg: w => (unit === 'lb' ? w * LB_TO_KG : w),
     // Converted only when the description is in the other unit, to the tenth the importer keeps.
-    convert: w => (unit === profileUnit ? w : Math.round((unit === 'lb' ? w * LB_TO_KG : w / LB_TO_KG) * 10) / 10),
+    convert: (w, exId) => givenWeight(S, exId, w, unit),
   }
   if (input?.bodyweight != null) {
     const problem = bodyweightProblem(input.bodyweight, unit)
@@ -285,7 +286,7 @@ export function buildLoggedWorkout(S, input, { now = Date.now(), unit: fallbackU
         problems.push({ field: where, problem: mode === 'time' ? `seconds must be 1–${LOG_LIMITS.maxSec}` : mode === 'distance' ? `metres must be 1–${LOG_LIMITS.maxMetres}` : `reps must be a whole number 1–${LOG_LIMITS.maxReps}` })
         return
       }
-      const { row, problem } = rowOf(s, mode, toProfile)
+      const { row, problem } = rowOf(s, mode, toProfile, hit.id)
       if (problem) problems.push({ field: where, problem })
       else rows.push(mode === 'time' ? { ...row, sec: Math.round(v) } : mode === 'distance' ? { ...row, m: Math.round(v) } : row)
     })

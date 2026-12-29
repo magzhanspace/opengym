@@ -132,6 +132,22 @@ describe.skipIf(!HAVE_API)('gyms', () => {
     } finally { await own.stop() }
   }, 30000)
 
+  test('45 lb told to the assistant is stored as the app stores it for an exercise in pounds, and fits', async () => {
+    const doc = { ...DOC(), exUnit: { '0289': { unit: 'lb', _ts: T } } }
+    doc.dumbbells = doc.equipProfiles[0].dumbbells = { kg: { weights: [10, 20], _ts: T }, lb: { weights: [40, 45, 50], _ts: T } }
+    const own = await startServer({ [UID]: doc })
+    try {
+      const it = await own.assistant((await own.token(UID, ALL)).token)
+      const last = () => own.stored(UID).workouts.at(-1)
+      expect((await it('log_workout', { date: '2026-12-05', unit: 'lb', exercises: [{ exercise: '0289', sets: [{ weight: 45, reps: 8 }] }] })).saved).toBe(true)
+      expect(last().entries[0].sets[0].w).toBe(20.4117)
+      expect((await it('find_substitutes', { exercise_id: '0289' })).exercise).toMatchObject({ working_weight: 20.4117, fits: true })
+      const w = await it('get_workout', { workout_id: last().id }), { eid, sets: [{ sid }] } = w.entries[0]
+      expect((await it('update_workout', { workout_id: last().id, unit: 'lb', operations: [{ op: 'set_update', eid, sid, weight: 50 }] })).saved).toBe(true)
+      expect(last().entries[0].sets[0].w).toBe(22.6796)
+    } finally { await own.stop() }
+  }, 30000)
+
   test('update_gym changes only what is named', async () => {
     const before = srv.stored(UID)
     const r = await ai('update_gym', { gym_id: home, patch: { dumbbells: { weights: [5, 10, 15, 20] }, add_equipment: ['kettlebell'] } })

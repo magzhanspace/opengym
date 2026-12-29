@@ -28,6 +28,7 @@ import { supersetMeta, setSupersetMeta, SG_NAME_MAX } from './superset-meta.js'
 import { circuitOf, setCircuit, defaultCircuit } from './circuit.js'
 import { isWarmupRow } from './workout-model.js'
 import { effortFields } from './target-effort.js'
+import { convertStep, exUnitPin, givenWeight } from './units.js'
 
 const LB_TO_KG = 0.45359237
 // `readSets` and `readReps` are the most the app itself stores (an EMOM's count, the editor's
@@ -77,8 +78,8 @@ function alike(a, b) {
   return keys.length === Object.keys(b).length && keys.every(k => k in b && alike(a[k], b[k]))
 }
 const profileUnitOf = S => (S.unit === 'lb' ? 'lb' : 'kg')
-// A load in the call's unit as the profile stores it.
-const toProfile = (S, w, unit) => (unit === profileUnitOf(S) ? w : Math.round((unit === 'lb' ? w * LB_TO_KG : w / LB_TO_KG) * 10) / 10)
+// A step in the call's unit as the profile stores it: for an exercise pinned to that unit as the app does.
+const stepToProfile = (S, id, inc, unit) => (unit === profileUnitOf(S) ? inc : exUnitPin(S, id) === unit ? convertStep(inc, unit, profileUnitOf(S)) : Math.round(toProfileExact(inc, unit) * 100) / 100)
 
 // What the exercise's work sets weigh: the plan's, its first set's own, else what was last lifted.
 function plannedLoad(S, slot) {
@@ -114,7 +115,7 @@ function setWarmups(S, slot, v, unit, at, put) {
     }
     const w = num(row?.weight)
     if (w == null || w < 0 || (unit === 'lb' ? w * LB_TO_KG : w) > ROUTINE_LIMITS.maxKg) { put(`${at}[${i}].weight`, `must be 0 to ${ROUTINE_LIMITS.maxKg} kg`); return null }
-    const own = toProfile(S, w, unit)
+    const own = givenWeight(S, slot.id, w, unit)
     return { wp: warmupPct(own, work), r, w: own, u: profile }
   })
   if (rows.some(x => !x)) return
@@ -151,13 +152,14 @@ function setTargets(S, slot, list, unit, at, put) {
     if (x?.weight == null) return 0
     const w = num(x.weight)
     if (w == null || w < 0 || (unit === 'lb' ? w * LB_TO_KG : w) > ROUTINE_LIMITS.maxKg) { bad(`[${i}].weight`, `must be 0 to ${ROUTINE_LIMITS.maxKg} kg`); return 0 }
-    return toProfile(S, w, unit)
+    return givenWeight(S, slot.id, w, unit)
   })
   if (weights.some(w => w > 0) && isBw(slot)) bad('', 'this is a bodyweight exercise: leave weight out of the sets (the exercise\'s own weight is the added load)')
   if (!ok) return
   const pyramid = normalizePyramid(reps, repStep(slot))
   Object.assign(slot, flatFromPyramid(pyramid), { pyramid })
-  const w = normalizePyramidWeight(weights, pyramid.length)
+  // Rounded to the hundredth, but not for an exercise in a unit of its own: 45 lb is 20.4117 kg.
+  const w = normalizePyramidWeight(weights, pyramid.length).map((x, i) => (x && exUnitPin(S, slot.id) ? weights[i] : x))
   if (w.length) slot.pyramidWeight = w; else delete slot.pyramidWeight
   const rest = normalizePyramidRest(rests, pyramid.length)
   if (rest.length) slot.pyramidRest = rest; else delete slot.pyramidRest
@@ -289,7 +291,7 @@ function slotOf(S, ex, base, unit, at, problems, { whole = false, groups = null 
     const kg = w == null ? null : unit === 'lb' ? w * LB_TO_KG : w
     if (w == null || w < 0 || kg > ROUTINE_LIMITS.maxKg) put(`${at}.weight`, `must be 0 to ${ROUTINE_LIMITS.maxKg} kg`)
     else {
-      slot.weight = toProfile(S, w, unit)
+      slot.weight = givenWeight(S, slot.id, w, unit)
       // When the plan's weight was set (this fork): newer than the last session, it is the weight
       // the next one opens at (progression.js nextPrescription). Re-sending the same weight keeps
       // the old stamp, so an edit of something else does not pull history back to the plan.
@@ -333,7 +335,7 @@ function slotOf(S, ex, base, unit, at, problems, { whole = false, groups = null 
     if (ex?.increment === null) delete slot.inc
     else if (ex?.increment != null && !(ex.increment === base?.inc && unit === profileUnitOf(S))) {
       const inc = mode === 'time' ? check('increment', ex.increment, 1, 600) : check('increment', ex.increment, 0.1, 100)
-      if (inc != null) slot.inc = mode === 'time' ? Math.round(inc) : unit === profileUnitOf(S) ? inc : Math.round(toProfileExact(inc, unit) * 100) / 100
+      if (inc != null) slot.inc = mode === 'time' ? Math.round(inc) : stepToProfile(S, slot.id, inc, unit)
     }
     // Read back as it stands, it stays, also where it could not be given anew: "auto" or weights on
     // a hold that was done in reps before.

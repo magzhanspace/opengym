@@ -222,6 +222,22 @@ describe('substitutes at a place', () => {
       expect(findSubstitutes(st, BENCH).exercise, w).toMatchObject({ fits: true })
     }
   })
+  it('45 lb once saved to the tenth of a kilo still fits, and nothing else does', () => {
+    const ask = (id, w, to = 'lb', extra = {}) => {
+      const st = S({ exUnit: { [id]: { unit: to, _ts: 1 } }, dumbbells: { kg: { weights: [20], _ts: 1 }, lb: { weights: [20, 25, 40, 45, 50], _ts: 1 } }, plates: { lb: { 45: 1, 25: 1, 20: 1, _ts: 1 } }, ...extra })
+      const target = extra.loadType ? { id, loadType: 'per_side', loadBase: 20.4117, loadUnit: 'kg' } : { id }
+      st.workouts = [{ id: 'w1', d: '2026-12-01', entries: [{ ...entry(id, w), target }] }]
+      const { fits, nearest = null, working_weight } = findSubstitutes(st, id).exercise
+      return [fits, nearest, working_weight]
+    }
+    expect(ask(DB_BENCH, 20.4)).toEqual([true, null, 20.4])   // 45 lb, rounded down
+    expect(ask(DB_BENCH, 9.1)).toEqual([true, null, 9.1])     // 20 lb, rounded up
+    expect(ask(DB_BENCH, 20.3)).toEqual([false, 18.1437, 20.3])
+    expect(ask(DB_BENCH, 20.5)).toEqual([false, 20.4117, 20.5])
+    expect(ask(BENCH, 20.4, 'lb', { loadType: { [BENCH]: { mode: 'per_side', _ts: 1 } } })).toEqual([true, null, 20.4])
+    // Not one pinned to pounds: 20.4 is no 20 kg dumbbell.
+    expect(ask(DB_BENCH, 20.4, null)).toEqual([false, 20, 20.4])
+  })
   it('each weight says what it counts, and the bar or machine when it is known', () => {
     const two = CATALOGUE.find(e => e.eq === 'leverage machine' && e.tg === 'pectorals' && !isAssisted(e.id)).id
     const r = findSubstitutes(S({ loadType: { [BENCH]: { mode: 'per_side', _ts: 1 }, [two]: { mode: 'per_side', _ts: 1 } }, dbLoad: { [DB_BENCH]: { mode: 'total', _ts: 1 } }, activeEquipId: null }), BENCH, { limit: 5000 })

@@ -19,7 +19,8 @@ import { openNotes } from './wellbeing.js'
 import { applySessionBatch, HAS_MEDIA, rowsOfSet, rowsOverCount, seenMedia, seenSet, seenSets, workSetCount } from '../../frontend/src/lib/session-ops.js'
 import { readSet } from '../../frontend/src/lib/entry-ops.js'
 import { isSideSet } from '../../frontend/src/lib/workout-model.js'
-import { basesInUnit } from '../../frontend/src/lib/units.js'
+import { basesInUnit, givenWeight } from '../../frontend/src/lib/units.js'
+import { resolveExercise } from '../../frontend/src/lib/log-workout.js'
 import { findEntry, findSet } from '../../frontend/src/lib/session-ids.js'
 import { ownExerciseRest } from '../../frontend/src/lib/supersetFlow.js'
 import { effectiveRoutineIds, doneUnits, setsDoneActive, setUnitsTotal } from '../../frontend/src/lib/history.js'
@@ -312,7 +313,7 @@ export const updateActiveSession = {
     const old = tooOld(seen.session, p.operations)
     if (old.length) return problemsAnswer(old)
     const S = doc(seen.session)
-    const ops = withBase(seen.session, p.unit && p.unit !== (S.unit || 'kg') ? p.operations.map(o => inProfileUnit(o, p.unit)) : p.operations, S)
+    const ops = withBase(seen.session, p.unit && p.unit !== (S.unit || 'kg') ? withCustomsIndexed(S, () => inProfileUnit(S, seen.session, p.operations, p.unit)) : p.operations, S)
     const tried = tryOut(seen.session, ops, S)
     if (tried.problems) return problemsAnswer(tried.problems)
     const what = tried.changed.length === 1 ? tried.changed[0].what : `${tried.changed.length} changes`
@@ -341,8 +342,17 @@ export const updateActiveSession = {
   },
 }
 
-const inProfileUnit = (o, unit) => {
-  const conv = w => (w == null ? w : Math.round((unit === 'lb' ? w * 0.45359237 : w / 0.45359237) * 10) / 10)
+// The weights of `ops` as the profile stores them: exactly for an exercise pinned to `unit`, which after
+// a swap earlier in the same call is the new one.
+const inProfileUnit = (S, session, ops, unit) => {
+  const ids = new Map((session.entries || []).map(e => [e.eid, e.id]))
+  return ops.map(o => {
+    const named = o.exercise == null ? null : resolveExercise(S, o.exercise).id
+    if (o.op === 'exercise_replace' && named) ids.set(o.eid, named)
+    return opInProfileUnit(o, w => givenWeight(S, o.op === 'exercise_add' ? named : ids.get(o.eid), w, unit))
+  })
+}
+const opInProfileUnit = (o, conv) => {
   return { ...o, ...(o.weight !== undefined ? { weight: conv(o.weight) } : {}), ...(o.sets ? { sets: o.sets.map(s => ({ ...s, ...(s.weight !== undefined ? { weight: conv(s.weight) } : {}) })) } : {}) }
 }
 

@@ -55,6 +55,26 @@ describe.skipIf(!HAVE_API)('the workout in progress, assistant to phone', () => 
     expect(srv.stored(UID).routines).toEqual(DOC().routines)
   })
 
+  test('pounds for an exercise pinned to them reach the phone and the routine exactly, others to the tenth', async () => {
+    const OTHER = 'u_lb', doc = { ...DOC(), exUnit: { '0294': { unit: 'lb', _ts: 1 }, '0289': { unit: 'lb', _ts: 1 } } }
+    const own = await startServer({ [OTHER]: doc }), it = await own.assistant((await own.token(OTHER, ALL)).token)
+    const p = phone(own, OTHER, { ...doc, active: session() }, { apply: applySessionBatch })
+    try {
+      await p.report()
+      p.run()
+      const r = await it('update_active_session', { unit: 'lb', save_to_routine: true, operations: [
+        { op: 'set_update', eid: 'e1', sid: 'a3', weight: 45 }, { op: 'set_update', eid: 'e2', sid: 'b1', weight: 45 }, { op: 'set_update', eid: 'e2', sid: 'b2', weight: 45 },
+        { op: 'exercise_add', exercise: '0289', sets: [{ weight: 50, reps: 8 }] },
+      ] })
+      expect(r).toMatchObject({ status: 'applied', routine: { saved: true } })
+      expect(p.S.active.entries.map(e => e.sets.at(-1).w)).toEqual([20.4, 20.4117, 22.6796])
+      expect(own.stored(OTHER).routines[0].ex.slice(1).map(x => x.weight)).toEqual([20.4117, 22.6796])
+      // After a swap in the same call the weight is the new exercise's.
+      await it('update_active_session', { unit: 'lb', operations: [{ op: 'exercise_replace', eid: 'e1', exercise: '0289', allow_done: true }, { op: 'set_add', eid: 'e1', weight: 45, reps: 5 }] })
+      expect(p.S.active.entries[0].sets.at(-1).w).toBe(20.4117)
+    } finally { p.stop(); await own.stop() }
+  }, 30000)
+
   test('undo of a change to the workout goes through the phone too', async () => {
     await ai('update_active_session', { operations: [{ op: 'set_update', eid: 'e1', sid: 'a3', weight: 85 }] })
     expect(sets('e1')[2].w).toBe(85)

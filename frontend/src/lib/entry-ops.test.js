@@ -27,6 +27,12 @@ describe('sets of a saved workout', () => {
     expect(w.entries[0].sets[0].w).toBe(61.2)
     expect(changes[0]).toMatchObject({ before: 132.3, after: 134.9 })
   })
+  it('keeps the exact weight of an exercise pinned to the unit it is given in', () => {
+    const S = S0({ exUnit: { [BENCH]: { unit: 'lb', _ts: 1 } } }), w = bench()
+    const { changes } = ok(run(w, [{ op: 'set_update', eid: 'e~0', sid: 's~0.0', weight: 45 }, { op: 'set_add', eid: 'e~0', weight: 50, reps: 5 }, { op: 'exercise_add', exercise: BENCH, sets: [{ weight: 45, reps: 5 }] }, { op: 'exercise_add', exercise: '0043', sets: [{ weight: 45, reps: 5 }] }], { unit: 'lb' }, S))
+    expect(w.entries.map(e => e.sets.map(s => s.w))).toEqual([[20.4117, 60, 60, 22.6796], [20.4117], [20.4]])
+    expect(changes[0]).toMatchObject({ after: 45 })
+  })
   it('adds a set like the last one, done, and takes one out', () => {
     const w = bench()
     w.entries[0].sets[2].rir = 1

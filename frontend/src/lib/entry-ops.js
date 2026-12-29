@@ -32,6 +32,7 @@ import { backupSlotConfig } from './routine-backups.js'
 import { joinSessionNoProg } from './session-noprog.js'
 import { defaultIncrement } from './progression.js'
 import { ensureIds, findEntry } from './session-ids.js'
+import { givenWeight } from './units.js'
 
 const LB_TO_KG = 0.45359237
 export const ENTRY_OPS = ['set_update', 'set_add', 'set_remove', 'set_move', 'exercise_replace', 'exercise_add', 'exercise_remove', 'exercise_move', 'exercise_update']
@@ -53,12 +54,13 @@ const exerciseOf = (S, id) => list(S?.customEx).find(c => c?.id === id) || EXIDX
 const nameOf = (S, id) => exerciseOf(S, id)?.n || String(id)
 const isCardioEx = (S, id) => isCardio(id) || exerciseOf(S, id)?.bp === 'cardio'
 
-/** Weights between the unit an edit is written in and the profile's, to the tenth log_workout keeps. */
+/** Weights between the unit an edit is written in and the profile's, to the tenth log_workout keeps;
+ *  `store` with the exercise keeps one pinned to the other unit exact (units.js givenWeight). */
 export function weightUnits(S, unit) {
   const own = profileUnit(S)
   const from = unit === 'lb' || unit === 'kg' ? unit : own
   const turn = (w, a, b) => (a === b ? w : Math.round((a === 'lb' ? w * LB_TO_KG : w / LB_TO_KG) * 10) / 10)
-  return { unit: from, store: w => turn(w, from, own), show: w => (w == null ? null : turn(Number(w) || 0, own, from)), kg: w => (from === 'lb' ? w * LB_TO_KG : w) }
+  return { unit: from, store: (w, exId) => givenWeight(S, exId, w, from), show: w => (w == null ? null : turn(Number(w) || 0, own, from)), kg: w => (from === 'lb' ? w * LB_TO_KG : w) }
 }
 
 /** The mode one row was logged in; the exercise's own for an entry without rows. */
@@ -190,7 +192,7 @@ function fieldsOf(env, op, mode, entry) {
     const v = num(op.weight)
     if (v == null || v < 0) bad('invalid', 'weight', 'must be a number of 0 or more', 'leave it out to keep it; 0 is no added weight')
     else if (env.U.kg(v) > LOG_LIMITS.maxKg) bad('invalid', 'weight', `over ${LOG_LIMITS.maxKg} kg`, 'check the number and the unit')
-    else out.w = env.U.store(v)
+    else out.w = env.U.store(v, entry.id)
   }
   if (has('reps')) {
     const v = num(op.reps)
