@@ -105,7 +105,7 @@ const GROUPS = [
   ['change the workout in progress on the phone: get_active_session first, then update_active_session; start_session, finish_session, discard_session', 'update_active_session'],
   ['see the workout in progress: get_active_session', 'get_active_session'],
   ['change one day or the week without touching the templates: set_day_plan, pin_session, skip_session, move_day_plan, update_week_plan', 'set_day_plan'],
-  ['change the templates: create_routine, update_routine', 'update_routine'],
+  ['change the templates: create_routine, update_routine, with every setting of an exercise in one call (warm-ups with exact weights, a target per set, per side, supersets and circuits, target RIR or RPE, tempo, how it progresses)', 'update_routine'],
   ['delete a routine: delete_routine', 'delete_routine'],
   ['say how the weight of an exercise is counted, its other names and favourites: set_exercise_settings', 'set_exercise_settings'],
   ['see what was changed: list_changes', 'list_changes'],

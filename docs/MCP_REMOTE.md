@@ -154,8 +154,8 @@ preview writes with `dry_run`, save after the user agrees.
 | Tool | Needs |
 |---|---|
 | list_routines, get_routine, preview_session, get_week_plan, get_programme | Plans: See |
-| list_workouts, get_workout, estimate_1rm, muscle_balance | Workouts: See |
-| search_exercises | Workouts or Plans: See (the library, not your data) |
+| list_workouts, get_workout, get_exercise_history, estimate_1rm, muscle_balance | Workouts: See |
+| search_exercises, get_exercise | Workouts or Plans: See (the library, not your data) |
 | get_bodyweight | Body weight: See |
 | log_workout, update_workout, replace_exercise, restore_workout | Workouts: Change directly |
 | delete_workout | Workouts: Change directly, and Delete entries |
@@ -196,8 +196,9 @@ A refused call says which category it needs. Allow it as described in
 | `MCP_PORT` | 3100 | port inside the container |
 | `OPENGYM_API_URL` | `http://api:3000` | the api inside the compose network |
 | `MCP_PATH` | `/mcp` | path it answers on |
+| `ORIGIN` | from `.env` | the address you open openGym at: the links `get_exercise` gives to pictures, and the one browser origin allowed. Without it the links are `null` |
 | `MCP_ALLOWED_ORIGINS` | `ORIGIN` | browser origins allowed, comma separated |
-| `BASE_PATH` | empty | the subpath prefix, for the sign-in pointer of the 401 |
+| `BASE_PATH` | empty | the subpath prefix, for the sign-in pointer of the 401 and the links to pictures |
 
 The web container reads `MCP_BACKEND` (`mcp`) and `MCP_PORT` (3100) to find it.
 

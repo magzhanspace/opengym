@@ -35,7 +35,7 @@ describe('get_routine', () => {
     for (const unit of ['kg', 'lb']) {
       const S = doc({ unit })
       S.routines[0].ex[0].warmupRows[0].u = unit
-      const list = read(S).exercises.map(({ policy, ...x }) => ({ ...x, exercise: x.id, ...(x.mode === 'cardio' ? {} : { policy }) }))
+      const list = read(S).exercises.map(x => ({ ...x, exercise: x.id }))
       const whole = structuredClone(S)
       expect(updateRoutine(whole, 'r1', { exercises: list }).problems).toBeUndefined()
       expect(whole.routines).toEqual(S.routines)

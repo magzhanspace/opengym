@@ -71,7 +71,7 @@ where to allow it, so the assistant can tell you instead of saying openGym canno
 | Tool | What it answers |
 |---|---|
 | `list_routines` | What routines are saved in my profile? (names + exercise counts) |
-| `get_routine` | What does the Push Day routine prescribe? (sets/reps/weight and rest per exercise) |
+| `get_routine` | What does the Push Day routine prescribe? Everything set on each exercise, under the names `update_routine` takes: sets, reps, weight, rest, warm-ups, a target per set, per side, superset or circuit, tempo, target RIR or RPE, the progression rule, and `load_type`: what its weight counts. |
 | `preview_session` | What will the app actually put on screen when I start this routine — after the progression policy and my history have overridden the plan? A day with several routines comes back as one session, each exercise with its `routine_id`. |
 | `get_week_plan` | What's planned when: the next seven days with their routines and how each was decided (coach week, a pinned or skipped session, an override, the weekday plan), the current coach week when one is running, and the weekday table. |
 | `list_workouts` | Recent sessions — newest first, with dates, sets done/planned, volume, duration, PRs. |
@@ -80,10 +80,12 @@ where to allow it, so the assistant can tell you instead of saying openGym canno
 | `estimate_1rm` | All-time best 1RM for an exercise + the trend, or a PR table across all exercises. |
 | `muscle_balance` | Which muscles I've trained this week/month/all-time, ranked + which I've neglected. |
 | `get_programme` | My programmes (routines as a block of weeks with %1RM / RPE targets), and which week of the running one I'm in. |
-| `search_exercises` | Which exercise ids match "romanian deadlift" or "rear delt, dumbbell"? The library (built in plus your own) with body part, target and equipment, so a routine the assistant writes uses the exact exercise. |
+| `search_exercises` | Which exercise ids match "romanian deadlift" or "rear delt, dumbbell"? The library (built in plus your own) with body part, target and equipment, so a routine the assistant writes uses the exact exercise. Russian names work too, and when nothing matches the nearest are offered. |
+| `get_exercise` | What is this exercise? Names, how it is done, muscles, equipment, when you last did it, your note, the routines that hold it, and links to its picture and clip on your own server ([where the links come from](#links-to-pictures)). |
+| `get_exercise_history` | How has this exercise gone? Its sets, workout by workout, with the estimated 1RM and the records of each day. |
 | `log_workout` | *Writes.* "I did dumbbell curls, 12 kg, 12/12/10" → a logged session in your history, on every device. Cardio too: "20 min treadmill at 3.5 mph, incline 7". Needs pairing or a token: [Logging workouts](#logging-workouts). |
-| `create_routine` | *Writes.* "Squat 5 × 5 at 100 kg, plank 3 × 60 s, Tuesdays and Fridays" → a routine in your plan. |
-| `update_routine` | *Writes.* Rename, replace or append exercises, move to other weekdays; every slot keeps the settings you did not mention. `expected_revision` makes it all-or-nothing against what you saw. |
+| `create_routine` | *Writes.* "Squat 5 × 5 at 100 kg, plank 3 × 60 s, Tuesdays and Fridays" → a routine in your plan. Everything the app's exercise settings hold goes in with it: [What a routine can hold](#what-a-routine-can-hold). |
+| `update_routine` | *Writes.* Change one setting of one exercise (`edit_exercises`), rename, replace or append exercises, move to other weekdays; every slot keeps the settings you did not mention. `expected_revision` makes it all-or-nothing against what you saw. |
 | `delete_routine` | *Writes.* Only with `confirm: true` and the `expected_revision` from `get_routine`. |
 | `update_workout` | *Writes.* Corrects a logged workout: date, start, length, name, note, body weight, gym, and any set or exercise. Records, volume and the next weights follow. |
 | `replace_exercise` | *Writes.* "That was the incline press, not the flat one": swaps the exercise in one workout, its sets stay as logged. |
@@ -98,7 +100,35 @@ where to allow it, so the assistant can tell you instead of saying openGym canno
 | `move_day_plan` | *Writes.* What is planned on one date, on another. |
 | `update_week_plan` | *Writes.* The days that repeat every week. |
 | `list_changes` | What was changed, when and by whom (the app or an assistant), and what was deleted and can come back. |
+| `set_exercise_settings` | *Writes.* What the weight of an exercise counts (total, per side, per hand…) and what the empty bar or machine weighs, its other names, favourite. Has a right of its own, Exercise settings & gyms. |
 | `undo_last_change` | *Writes.* Takes back the assistant's last change, or the one named. Only with `confirm: true`. |
+
+### What a routine can hold
+
+`create_routine` and `update_routine` take the same settings per exercise. Left out: as it was, or the
+app's default on a new one. `null` takes a setting off.
+
+| Setting | Example |
+|---|---|
+| Warm-ups with exact weights | `warmup_sets: [{ weight: 40, reps: 10 }, { percent: 70, reps: 3 }]`, a number of ramp sets, `0` for none, `"auto"` |
+| A target per set | `set_targets: [{ weight: 30, reps: 10 }, { weight: 50, reps: 10 }, { weight: 70, reps: "max" }]`. Does not progress on its own |
+| Per side | `side: true`; reps and seconds are then those of each side |
+| Rep range | `reps_min: 8, reps: 12` |
+| Superset or circuit | `group: { id: "a", type: "circuit", rounds: 3, rest_sec: 60, gap_sec: 15 }`, the same `id` on every member |
+| Effort to aim for | `target_rir: 2` or `target_rpe: 8` |
+| Tempo | `tempo: "3-1-1-0"` |
+| How it progresses | `policy: "off"`, `"linear"`, `"double"`…, and `increment` for the step. Yoga, stretching and mobility stay as planned unless you give a rule |
+| Cardio | `minutes`, `speed`, `incline`, `level` |
+
+An openGym app from before these settings keeps them when it saves the routine, and starts it with the
+warm-ups as close to the exact weights as it can.
+
+### Links to pictures
+
+`get_exercise` gives `image_url` and `clip_url` at the address you open openGym at: `ORIGIN` with
+`BASE_PATH` for the container (docker-compose.yml passes both from `.env`), `OPENGYM_URL` for a stdio
+server. Without either they are `null`. They are links only: the pictures are licensed and are not sent
+to the assistant.
 
 ### How the writing tools answer
 
