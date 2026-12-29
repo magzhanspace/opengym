@@ -62,6 +62,13 @@ describe('remote profile', () => {
     await t.me({ fresh: true })
     await t.refresh()
     expect(t.snapshot()).toMatchObject({ scopes: { workouts: 'view' }, state: { workouts: [{ id: 'w1' }] } })
+    // Narrower: nothing of what it no longer sees is left.
+    who.scopes = { workouts: 'view' }
+    const { routines, ...left } = who.doc
+    who.doc = left
+    await t.me({ fresh: true })
+    await t.refresh()
+    expect(t.snapshot().state).not.toHaveProperty('routines')
     // The same rights again: only the revision is asked.
     hits.length = 0
     await t.me({ fresh: true })

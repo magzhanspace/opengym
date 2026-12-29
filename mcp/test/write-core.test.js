@@ -8,6 +8,8 @@ import { logWorkout } from '../src/write-tools.js'
 import { restoreWorkout, deleteWorkout } from '../src/workout-tools.js'
 import { missingOf, toolAllowed, TOOL_NEEDS, instructionsFor, scopeAnswer, scopeError } from '../src/access.js'
 import { ALL_TOOLS } from '../src/server.js'
+import { TOOLS } from '../src/tools.js'
+import { SESSION_TOOLS } from '../src/session-tools.js'
 
 const DOC = () => ({
   unit: 'kg', workouts: [], customEx: [], exWeights: {}, week: { 1: ['r1'] }, dayPlan: {}, _wid: 'w-1', _ts: 1,
@@ -240,6 +242,23 @@ describe('what a token lacks', () => {
     const a = scopeAnswer(scopeError([['session', 'apply']]))
     expect(a).toMatchObject({ code: 'ESCOPE', needs: [{ category: 'session', level: 'apply' }] })
     expect(a.hint).toMatch(/Settings.*Workout in progress at "Change directly".*next call.*connect openGym again/)
+  })
+  test('a token that only reads is told it may see the changes, and that undoing is what is missing', () => {
+    const [may, not] = instructionsFor({ workouts: 'view', plans: 'view', delete: 'off' }).split('Not allowed yet:')
+    expect(may).toContain('list_changes')
+    expect(not).not.toContain('see what was changed')
+    expect(may).not.toContain('undo_last_change')
+    expect(not).toContain('take a change back')
+  })
+  test('every tool that changes something, or finds the change, shows a call', () => {
+    const OLD = ['log_workout', 'create_routine', 'update_routine', 'delete_routine']
+    for (const t of ALL_TOOLS) {
+      if (TOOLS.includes(t) || OLD.includes(t.name) || SESSION_TOOLS.includes(t)) continue
+      const said = /Example[^{]*(\{.*?\})\.(?: |$)/.exec(t.description)?.[1]
+      expect(said, t.name).toBeTruthy()
+      // Only what the tool takes.
+      for (const [, k] of said.slice(1, -1).replace(/\[[^\]]*\]|\{.*\}/g, '').matchAll(/(?:^|, )([a-z_]+)/g)) expect(Object.keys(t.schema), t.name).toContain(k)
+    }
   })
   test('the instructions follow the scopes', () => {
     const none = instructionsFor(null)

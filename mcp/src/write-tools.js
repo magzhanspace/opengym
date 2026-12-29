@@ -12,6 +12,7 @@ import { isoDate, entryView, withCustomsIndexed } from './tools.js'
 import { userToday, hhmm } from './clock.js'
 import { writeProfile, writeFields } from './write-core.js'
 import { buildLoggedWorkout, appendLoggedWorkout, findDuplicate, BODY_PARTS, LOG_LIMITS } from '../../frontend/src/lib/log-workout.js'
+import { syncKeyOf } from '../../frontend/src/lib/workout-date.js'
 import { friendlyDuration } from './labels.js'
 import { toSpeed, speedUnitOf, KMH_PER_MPH } from '../../frontend/src/lib/speed.js'
 
@@ -144,7 +145,7 @@ export const logWorkout = {
       tool: 'log_workout', params, env, fetchImpl,
       current: S => {
         const { today, tz } = userToday(S)
-        return { workouts: (S.workouts || []).filter(w => w?.d === (params.date || today)).map(w => ({ id: w.id, name: w.name, start: hhmm(w.start, tz) })) }
+        return { workouts: (S.workouts || []).filter(w => w?.d === (params.date || today)).map(w => ({ id: syncKeyOf(w), name: w.name, start: hhmm(w.start, tz) })) }
       },
       // The day, "just now", the start and the 18:00 of a past day are the user's clock, not the server's.
       change: (S, { now, dryRun }) => {
@@ -161,8 +162,8 @@ export const logWorkout = {
         const added = withCustomsIndexed({ customEx: [...(S.customEx || []), ...built.customEx] }, () =>
           appendLoggedWorkout(S, built, { now, allowDuplicate: params.allow_duplicate === true }))
         if (!added.added) {
-          if (!dryRun) return { answer: { logged: false, saved: false, duplicate: true, workout_id: added.workout.id, date: added.workout.d, message: 'This session is already in the history; nothing was added. If it really was a second session, call again with allow_duplicate: true and a different start or name.', ...note } }
-          return { answer: { logged: false, saved: false, dry_run: true, changed: [], would_log: viewOf(built.workout, before, built, su), duplicate_of: added.workout.id, ...note } }
+          if (!dryRun) return { answer: { logged: false, saved: false, duplicate: true, workout_id: syncKeyOf(added.workout), date: added.workout.d, message: 'This session is already in the history; nothing was added. If it really was a second session, call again with allow_duplicate: true and a different start or name.', ...note } }
+          return { answer: { logged: false, saved: false, dry_run: true, changed: [], would_log: viewOf(built.workout, before, built, su), duplicate_of: syncKeyOf(added.workout), ...note } }
         }
         const w = added.workout
         const sets = w.entries.reduce((n, e) => n + e.sets.length, 0)

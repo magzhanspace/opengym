@@ -45,7 +45,8 @@ export const setDayPlanTool = plan('set_day_plan', [
   'Set what one date holds: one or several routines, a rest day, or back to the weekly plan ("today legs instead of push", "make tomorrow a rest day").',
   NOT_TEMPLATES,
   'Pass exactly one of routine_ids (in the order they are done), rest: true or clear: true. A date in the past cannot be planned.',
-  'get_week_plan shows the result with planned_by for each day.',
+  'A session of the running coach week leaves the date it was pinned to before.',
+  'Example, "legs and core on Thursday": {date: "2026-10-15", routine_ids: ["r_legs", "r_core"]}. get_week_plan shows the result with planned_by for each day.',
 ].join(' '), {
   date: isoDate().describe('YYYY-MM-DD, today or later.'),
   routine_ids: z.array(routineId).min(1).max(10).optional(),
@@ -59,6 +60,7 @@ export const setDayPlanTool = plan('set_day_plan', [
 
 export const pinSessionTool = plan('pin_session', [
   'Pin a session of the running coach week to a date, so it is done that day whatever the order says; with unpin: true take the pin off a date.',
+  'Example, "do the second session on Friday": {routine_id: "r_pull", date: "2026-10-16"}.',
   'For a routine that is not part of a coach week use set_day_plan. ' + NOT_TEMPLATES,
 ].join(' '), {
   date: isoDate().describe('YYYY-MM-DD, today or later.'),
@@ -71,6 +73,7 @@ export const pinSessionTool = plan('pin_session', [
 
 export const skipSessionTool = plan('skip_session', [
   'Skip a session of the running coach week: it is marked skipped, not done, and the next one moves up. skip: false takes that back.',
+  'Example, "I leave out the leg day this week": {routine_id: "r_legs"}.',
   'Nothing is logged. To drop a single day of the weekly plan use set_day_plan with rest: true.',
 ].join(' '), {
   routine_id: routineId,
@@ -79,7 +82,7 @@ export const skipSessionTool = plan('skip_session', [
 (p, S) => `${p.skip === false ? 'No longer skipped' : 'Skipped'}: ${names(S, [p.routine_id])}`)
 
 export const moveDayPlanTool = plan('move_day_plan', [
-  'Move what is planned on one date to another ("Thursday\'s workout on Friday"): the first date becomes a rest day.',
+  'Move what is planned on one date to another : the first date becomes a rest day. Example, "Thursday\'s workout on Friday": {from: "2026-10-15", to: "2026-10-16"}.',
   NOT_TEMPLATES,
   'Look at the new days with dry_run when the other date already holds something.',
 ].join(' '), {
@@ -88,7 +91,7 @@ export const moveDayPlanTool = plan('move_day_plan', [
 }, (S, p, at) => moveDay(S, p.from, p.to, at), p => `Moved the plan of ${p.from} to ${p.to}`)
 
 export const updateWeekPlanTool = plan('update_week_plan', [
-  'Change the weekly plan, the days that repeat every week: {days: {monday: [routine ids], thursday: []}}. An empty list is a rest day.',
+  'Change the weekly plan, the days that repeat every week. An empty list is a rest day. Example: {days: {monday: ["r_push", "r_core"], thursday: []}}.',
   'Days you do not name stay as they are, unless full: true, which makes every unnamed day a rest day.',
   'For one date only use set_day_plan. The routines themselves are not changed.',
 ].join(' '), {

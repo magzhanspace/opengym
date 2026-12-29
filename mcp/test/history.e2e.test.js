@@ -18,6 +18,38 @@ const DOC = () => ({
   ],
 })
 
+describe.skipIf(!HAVE_API)('a workout from before workouts had an id', () => {
+  let srv, ai
+  const KEY = `2026-10-20|${at('2026-10-20', '18:00')}`
+  beforeAll(async () => {
+    const doc = DOC()
+    delete doc.workouts[1].id
+    srv = await startServer({ u_old: doc })
+    ai = await srv.assistant((await srv.token('u_old', ALL)).token)
+  }, 30000)
+  afterAll(() => srv?.stop())
+  const days = () => srv.stored('u_old').workouts.map(w => w.d)
+
+  test('is listed and read by its day and start, deleted and brought back', async () => {
+    expect((await ai('list_workouts')).workouts.map(w => w.id)).toEqual(['w3', KEY, 'w1'])
+    expect(await ai('get_workout', { workout_id: KEY })).toMatchObject({ id: KEY, date: '2026-10-20' })
+    expect((await ai('get_workout', { date: '2026-10-20' })).id).toBe(KEY)
+    expect(await ai('delete_workout', { workout_id: KEY, confirm: true })).toMatchObject({ saved: true, workout_id: KEY })
+    expect(days()).toEqual(['2026-10-13', '2026-10-27'])
+    expect((await ai('list_changes', { deleted: true })).deleted).toMatchObject([{ workout_id: KEY }])
+    expect(await ai('restore_workout', { workout_id: KEY })).toMatchObject({ saved: true, workout_id: KEY })
+    expect(days()).toEqual(['2026-10-13', '2026-10-20', '2026-10-27'])
+    expect(await ai('restore_workout', { workout_id: KEY })).toMatchObject({ unchanged: true, workout_id: KEY })
+  })
+
+  test('is corrected under the same id, which it keeps from then on', async () => {
+    const eid = (await ai('get_workout', { workout_id: KEY })).entries[0].eid
+    expect(await ai('replace_exercise', { workout_id: KEY, eid, exercise: '2664' })).toMatchObject({ saved: true, workout_id: KEY })
+    expect(await ai('update_workout', { workout_id: KEY, date: '2026-10-21' })).toMatchObject({ saved: true, workout_id: KEY })
+    expect(srv.stored('u_old').workouts[1]).toMatchObject({ id: KEY, d: '2026-10-21', entries: [{ id: '2664' }, { id: '0025' }] })
+  })
+})
+
 describe.skipIf(!HAVE_API)('correcting the history', () => {
   let srv, ai
   beforeAll(async () => {

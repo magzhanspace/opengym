@@ -8,11 +8,13 @@ import { apiConfig, apiFetch, profilePaths } from './api-client.js'
 import { writeProfile, writeFields, needConfirm, problemsAnswer, fail } from './write-core.js'
 import { workoutOps, OPS_TEXT } from './op-schema.js'
 import { patchWorkout, removeWorkout, putWorkoutBack } from '../../frontend/src/lib/workout-patch.js'
+import { syncKeyOf } from '../../frontend/src/lib/workout-date.js'
 import { withIds } from '../../frontend/src/lib/session-ids.js'
 import { resolveExercise } from '../../frontend/src/lib/log-workout.js'
 
 const workoutId = z.string().min(1).max(80).describe('The id from list_workouts or get_workout.')
-const find = (S, id) => (S.workouts || []).find(w => w?.id === id)
+// A workout from before workouts had ids goes by the key the sync gives it, its day and start.
+const find = (S, id) => (S.workouts || []).find(w => w && syncKeyOf(w) === id)
 const currentWorkout = id => S => { const w = find(S, id); return w ? { workout: workoutView(w, S) } : null }
 const titleOf = w => `"${w.name || 'Workout'}" of ${w.d}`
 const PATCH = ['date', 'start', 'duration_min', 'name', 'note', 'bodyweight', 'gym', 'operations']
@@ -31,7 +33,7 @@ function patch(tool, params, { env, fetchImpl, id, fieldsOf, summary }) {
       return {
         notes,
         summary: summary(r.workout), changed: r.changes || [], unchanged: !(r.changes || []).length,
-        shown: { workout_id: r.workout.id, date: r.workout.d }, full: { workout: workoutView(r.workout, S) }, trail: `(workout ${r.workout.id})`,
+        shown: { workout_id: syncKeyOf(r.workout), date: r.workout.d }, full: { workout: workoutView(r.workout, S) }, trail: `(workout ${syncKeyOf(r.workout)})`,
       }
     },
   })
@@ -73,6 +75,7 @@ export const replaceExercise = {
     'Replace an exercise in a logged workout with another one, keeping its sets (weights, reps, notes) exactly as logged: "that was the incline press, not the flat one".',
     'Say which with its `eid` from get_workout, or with `from` (id or name) when it is in the workout once. `exercise` is the right one, an id from search_exercises.',
     'Records, estimated 1RM, muscle balance and the next suggested weight of both exercises are worked out again.',
+    'Example: {workout_id, eid, exercise: "2664"}.',
     'It changes this workout only: not the routine (update_routine) and not the workout in progress (update_active_session with exercise_replace).',
   ].join(' '),
   schema: {
@@ -108,7 +111,7 @@ const noWorkout = id => ({ problems: [{ code: 'not_found', field: 'workout_id', 
 
 export const deleteWorkout = {
   name: 'delete_workout',
-  description: 'Delete one workout from the history. Only when the user explicitly asked for this workout to be deleted: say its date and name back to them, then pass confirm: true. Records and weights that stood on it are worked out again. It can be brought back with restore_workout or undo_last_change for 90 days; where the server cannot keep it for that, nothing is deleted.',
+  description: 'Delete one workout from the history. Only when the user explicitly asked for this workout to be deleted: say its date and name back to them, then pass confirm: true. Example: {workout_id, confirm: true}. Records and weights that stood on it are worked out again. It can be brought back with restore_workout or undo_last_change for 90 days; where the server cannot keep it for that, nothing is deleted.',
   schema: { workout_id: workoutId, confirm: z.literal(true).describe('The user asked to delete exactly this workout.'), ...writeFields },
   handler: async (p, { env = process.env, fetchImpl } = {}) => {
     if (p.confirm !== true) return needConfirm('deleting a workout')
@@ -123,7 +126,7 @@ export const deleteWorkout = {
         return {
           summary: `Deleted the workout ${titleOf(w)}`,
           changed: [{ what: `workout ${w.d}`, before: view.entries.map(e => `${e.name}: ${e.sets.map(s => s.label).join(', ')}`), after: null }],
-          shown: { workout_id: w.id, restore: 'restore_workout with this workout_id' }, full: { workout: view }, trail: `(workout ${w.id} deleted)`,
+          shown: { workout_id: p.workout_id, restore: 'restore_workout with this workout_id' }, full: { workout: view }, trail: `(workout ${p.workout_id} deleted)`,
         }
       },
     })
@@ -140,12 +143,12 @@ async function deletedWorkout(cfg, id, opts) {
     throw e
   }
   // Newest first: a workout deleted twice comes back as it was the last time.
-  return (r.body?.deleted || []).find(d => d.key === 'workouts' && d.value?.id === id) || null
+  return (r.body?.deleted || []).find(d => d.key === 'workouts' && d.value && syncKeyOf(d.value) === id) || null
 }
 
 export const restoreWorkout = {
   name: 'restore_workout',
-  description: 'Bring back a workout that was deleted in the last 90 days, in the app or here, with its sets, notes and records. Find it with list_changes {deleted: true}, which gives its workout_id. Nothing else is touched.',
+  description: 'Bring back a workout that was deleted in the last 90 days, in the app or here, with its sets, notes and records. Find it with list_changes {deleted: true}, which gives its workout_id. Example, "bring back the workout you deleted": {workout_id: "m1abc"}. Nothing else is touched.',
   schema: { workout_id: workoutId, ...writeFields },
   handler: async (p, { env = process.env, fetchImpl } = {}) => {
     const notKept = { problems: [{ code: 'not_found', field: 'workout_id', problem: 'no deleted workout with this id in the last 90 days', hint: 'list_changes {deleted: true} shows what can come back' }] }
@@ -153,7 +156,7 @@ export const restoreWorkout = {
       tool: 'restore_workout', params: p, env, fetchImpl, current: currentWorkout(p.workout_id), restores: { type: 'workout', id: p.workout_id },
       change: async (S, { now }) => {
         const here = find(S, p.workout_id)
-        if (here) return { summary: '', changed: [], unchanged: true, shown: { workout_id: here.id, date: here.d } }
+        if (here) return { summary: '', changed: [], unchanged: true, shown: { workout_id: p.workout_id, date: here.d } }
         // Read for every attempt: a reset of the profile in between empties the trash, and what was in it stays gone.
         const kept = await deletedWorkout(apiConfig(env), p.workout_id, fetchImpl ? { fetchImpl } : {})
         if (!kept) return notKept
@@ -163,7 +166,7 @@ export const restoreWorkout = {
         return {
           summary: `Restored the workout ${titleOf(r.workout)}`,
           changed: [{ what: `workout ${r.workout.d}`, before: null, after: view.entries.map(e => `${e.name}: ${e.sets.map(s => s.label).join(', ')}`) }],
-          shown: { workout_id: r.workout.id, date: r.workout.d }, full: { workout: view }, trail: `(workout ${r.workout.id} restored)`,
+          shown: { workout_id: p.workout_id, date: r.workout.d }, full: { workout: view }, trail: `(workout ${p.workout_id} restored)`,
         }
       },
     }).catch(e => { if (e.code === 'EGONE') return problemsAnswer(notKept.problems); throw e })

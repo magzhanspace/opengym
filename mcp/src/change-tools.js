@@ -7,6 +7,7 @@ import { z } from 'zod'
 import { apiConfig, apiFetch, profilePaths } from './api-client.js'
 import { budget, checkOwner, conflictAnswer, idemOf, needConfirm, problemsAnswer, fail } from './write-core.js'
 import { invalidate } from './state.js'
+import { syncKeyOf } from '../../frontend/src/lib/workout-date.js'
 
 const noJournal = e => (e.status === 404 && !e.serverCode ? fail('EUNSUPPORTED', 'this openGym server keeps no journal of changes yet: update the server') : e)
 
@@ -15,7 +16,7 @@ export const listChanges = {
   description: [
     'List what was changed in the user\'s openGym, newest first: when, by whom (the app, or an assistant by name), a summary, the records it touched, whether it was undone and whether it still can be (`undoable`).',
     'Use it for "what did you change yesterday", to find the change_id for undo_last_change, and with deleted: true to find a deleted workout or routine that can come back (kept 90 days; a workout with restore_workout {workout_id}, a routine with undo_last_change {change_id}).',
-    'Only changes in what this connection may see are listed.',
+    'Example, the last five: {limit: 5}. Only changes in what this connection may see are listed.',
   ].join(' '),
   schema: {
     limit: z.number().int().min(1).max(200).optional().describe('How many, 20 by default.'),
@@ -38,7 +39,7 @@ const changeView = c => ({
 })
 // Told by what finds it again, not by all of its sets.
 const deletedView = d => ({
-  ...(d.key === 'workouts' ? { kind: 'workout', workout_id: d.value?.id ?? null, date: d.value?.d ?? null, exercises: (d.value?.entries || []).length }
+  ...(d.key === 'workouts' ? { kind: 'workout', workout_id: d.value ? syncKeyOf(d.value) : null, date: d.value?.d ?? null, exercises: (d.value?.entries || []).length }
     : { kind: 'routine', routine_id: d.value?.id ?? null, exercises: (d.value?.ex || []).length }),
   name: d.value?.name || null, deleted_at: iso(d.at), can_come_back_until: iso(d.until), by: d.by || null, change_id: d.change_id || null,
 })
@@ -50,6 +51,7 @@ export const undoLastChange = {
     'Only when the user explicitly asked to undo: say what will be taken back (list_changes has the summary), then pass confirm: true.',
     'It undoes one change only and never what came after: if the same workout, routine or day was changed again since, nothing is undone and you get the list of what is in the way.',
     'The undo is itself a change in the journal, so it can be undone.',
+    'Example: {change_id: "c_8fK2", confirm: true}.',
   ].join(' '),
   schema: {
     change_id: z.string().min(1).max(80).optional().describe('From list_changes or an earlier save. The last change by an assistant without it.'),
