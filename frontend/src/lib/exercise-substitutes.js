@@ -23,21 +23,31 @@ export const SUBSTITUTE_FAMILIES = {
 const familyOf = new Map(Object.entries(SUBSTITUTE_FAMILIES).flatMap(([family, ids]) => ids.map(id => [id, family])))
 
 // The caller applies equipment/search filters and favourite order before asking for suggestions.
-export function suggestedSubstitutes(list, exercise) {
+export function suggestedSubstitutes(list, exercise, max = 3) {
   const family = !exercise?.custom && familyOf.get(exercise?.id)
   if (!family || !exercise.tg) return []
   return list.filter(candidate => !candidate.custom && candidate.id !== exercise.id &&
-    candidate.tg === exercise.tg && familyOf.get(candidate.id) === family).slice(0, 3)
+    candidate.tg === exercise.tg && familyOf.get(candidate.id) === family).slice(0, max)
+}
+
+// Why a substitute is one, closest first: the same movement, the same muscle in the same type of
+// training, muscles it shares in the same type, the same muscle in another type.
+export function substituteTiers(list, exercise) {
+  const movement = suggestedSubstitutes(list, exercise, Infinity)
+  const tiers = [{ match: 'same_movement', list: movement }]
+  if (!exercise?.tg || !exercise.cat) return tiers
+  const candidates = list.filter(candidate => candidate.id !== exercise.id)
+  const muscles = new Set([exercise.tg, exercise.mg, ...(exercise.sm || [])].filter(Boolean))
+  const muscle = [], related = [], other = []
+  for (const c of candidates) {
+    if (c.cat === exercise.cat) {
+      if (c.tg === exercise.tg) muscle.push(c)
+      else if ([c.tg, c.mg, ...(c.sm || [])].some(m => m && muscles.has(m))) related.push(c)
+    } else if (c.tg === exercise.tg) other.push(c)
+  }
+  return [...tiers, { match: 'same_muscle', list: muscle }, { match: 'related_muscle', list: related }, { match: 'other_type', list: other }]
 }
 
 // Prefer the same type and primary muscle, then related muscles, then a labelled type change.
-export function relatedSubstitutes(list, exercise) {
-  if (!exercise?.tg || !exercise.cat) return []
-  const candidates = list.filter(candidate => candidate.id !== exercise.id)
-  const sameType = candidates.filter(candidate => candidate.cat === exercise.cat)
-  const sameMuscle = sameType.filter(candidate => candidate.tg === exercise.tg)
-  if (sameMuscle.length) return sameMuscle.slice(0, 3)
-  const muscles = new Set([exercise.tg, exercise.mg, ...(exercise.sm || [])].filter(Boolean))
-  const related = sameType.filter(candidate => [candidate.tg, candidate.mg, ...(candidate.sm || [])].some(muscle => muscle && muscles.has(muscle)))
-  return (related.length ? related : candidates.filter(candidate => candidate.tg === exercise.tg)).slice(0, 3)
-}
+export const relatedSubstitutes = (list, exercise) =>
+  (substituteTiers(list, exercise).slice(1).find(tier => tier.list.length)?.list || []).slice(0, 3)
