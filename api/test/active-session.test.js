@@ -104,6 +104,12 @@ test('pictures, recordings and keys never reach the file', t => {
   assert.ok(!fs.readFileSync(path.join(dir, 'u.json'), 'utf8').includes('voiceClips'));
 });
 
+test('that a set has a picture is kept, as a yes and nothing else', t => {
+  const { put, store } = setup(t);
+  put({ entries: [{ id: '1', media: true, sets: [{ sid: 'a', media: true }, { sid: 'b', media: 'f.mp4' }, { sid: 'c', media: { hash: 'h' } }] }], video: true });
+  assert.deepEqual(store.view('u').session, { entries: [{ id: '1', media: true, sets: [{ sid: 'a', media: true }, { sid: 'b' }, { sid: 'c' }] }] });
+});
+
 test('a batch is queued until the phone answers, however often it was sent, and is answered once', async t => {
   const { store, put, ops, results, clock } = setup(t);
   put({ entries: [] });

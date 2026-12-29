@@ -42,7 +42,7 @@ export const sessionOps = z.array(z.strictObject({
   seconds: z.number().min(-3600).max(21600).nullable().optional().describe('A hold; rest_set: the rest, 0 for none, null for the default; timer: how long, or how much to add.'),
   count: z.number().int().min(1).max(50).optional().describe('set_count: how many working sets the exercise has.'),
   action: z.enum(['start', 'stop', 'skip', 'pause', 'resume', 'add']).optional().describe('timer: the rest timer on the phone.'),
-  allow_done: z.boolean().optional().describe('Also change a set the user already ticked off. Only when they asked for exactly that.'),
+  allow_done: z.boolean().optional().describe('Also change a set the user already ticked off, or take out one with photos or a video. Only when they asked for exactly that.'),
 })).min(1).max(50)
 
 export const OPS_TEXT = [

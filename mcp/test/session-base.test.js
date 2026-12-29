@@ -168,6 +168,24 @@ describe('the phone, given what this side saw', () => {
     P.active.entries[0].sets[0].done = true
     expect(applySessionBatch(P, { id: 'b2', ops, sessionId: 's1' }).parts[0]).toMatchObject({ status: 'skipped', reason: 'kept_user_value' })
   })
+  test('a video the user attached meanwhile keeps the set and the exercise, and one that was seen is asked about', () => {
+    const VIDEO = [{ hash: 'c'.repeat(64), mime: 'video/mp4', kind: 'video' }]
+    for (const op of [{ op: 'set_remove', eid: 'e1', sid: 'y' }, { op: 'set_count', eid: 'e1', count: 1 }, { op: 'exercise_remove', eid: 'e1' }, { op: 'exercise_replace', eid: 'e1', exercise: '0289' }]) {
+      const P = phone(reps, [{ sid: 'x', w: 20, r: 8 }, { sid: 'y', w: 20, r: 8 }]), run = ops => applySessionBatch(structuredClone(P), { id: 'b', ops, sessionId: 's1' }).parts[0]
+      const before = withBase(sessionSnapshot(P), [{ ...op, allow_done: true }], S)
+      expect(run(before).status).toBe('applied')
+      P.active.entries[0].sets[1].media = VIDEO
+      expect(run(before).reason).toBe('kept_user_value')
+      expect(run(withBase(sessionSnapshot(P), [op], S)).reason).toBe('has_media')
+      expect(run(withBase(sessionSnapshot(P), [{ ...op, allow_done: true }], S))).toMatchObject({ status: 'applied', media_lost: true })
+      if (op.op.startsWith('exercise')) {
+        delete P.active.entries[0].sets[1].media
+        P.active.entries[0].media = [{ hash: 'd'.repeat(64), mime: 'image/webp', kind: 'image' }]
+        expect(run(before).reason).toBe('kept_user_value')
+        expect(run(withBase(sessionSnapshot(P), [op], S)).reason).toBe('has_media')
+      }
+    }
+  })
   test('an empty note, tag or list of bands is none: neither there nor added is it a change', () => {
     const empty = { note: '', tag: '', bands: [], drops: [], clusters: [], failure: false, level: 0 }, plain = { sid: 'x', w: 20, r: 8 }
     for (const op of [{ op: 'exercise_replace', eid: 'e1', exercise: '0289' }, { op: 'exercise_remove', eid: 'e1' }, { op: 'set_remove', eid: 'e1', sid: 'x' }]) {
