@@ -175,6 +175,31 @@ describe.skipIf(!HAVE_API)('the workout in progress, assistant to phone', () => 
     expect(await ai('discard_session', { confirm: true })).toMatchObject({ applied_on_phone: true, workout: { sets_done: 4, sets_left: 2 } })
   })
 
+  test('a workout with only one side of a set done can be finished', async () => {
+    tel.S.active.entries = [{ ...tel.S.active.entries[1], sets: [{ sid: 'b1', w: 12, r: 12, sides: { L: { w: 12, r: 6, done: true }, R: { w: 12, r: 6 } } }] }]
+    await tel.report()
+    expect((await ai('get_active_session')).workout.exercises[0].sets_done).toBe(1)
+    expect(await ai('finish_session', { confirm: true })).toMatchObject({ applied_on_phone: true, workout: { sets_done: 1, sets_left: 1 } })
+  })
+
+  test('save_to_routine takes only what the phone did', async () => {
+    await ai('get_active_session')
+    sets('e2')[1].r = 9   // the user's, not reported yet
+    const before = srv.stored(UID).routines[0].ex.map(e => e.id)
+    const r = await ai('update_active_session', { save_to_routine: true, operations: [{ op: 'exercise_replace', eid: 'e2', exercise: '0289' }, { op: 'rest_set', eid: 'e1', seconds: 150 }] })
+    expect(r).toMatchObject({ status: 'partial', routine: { saved: true } })
+    expect(srv.stored(UID).routines[0].ex.map(e => e.id)).toEqual(before)
+    expect(srv.stored(UID).routines[0].ex[0].restSec).toBe(150)
+  })
+
+  test('save_to_routine waits for the phone\'s word', async () => {
+    tel.stop()
+    const rev = srv.stored(UID)._rev
+    const r = await ai('update_active_session', { save_to_routine: true, operations: [{ op: 'rest_set', eid: 'e1', seconds: 100 }] })
+    expect(r).toMatchObject({ applied_on_phone: false, routine: { saved: false, message: expect.stringMatching(/update_routine/) } })
+    expect(srv.stored(UID)._rev).toBe(rev)
+  }, 40000)
+
   test('the rest on the phone is read with the workout', async () => {
     tel.S.active.timer = { eid: 'e1', running: false, remaining_sec: 40, total_sec: 90 }
     await tel.report()

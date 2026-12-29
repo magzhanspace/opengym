@@ -2,6 +2,7 @@
 // what is there by then (frontend/src/lib/session-ops.js, run here as the phone runs it).
 import { describe, test, expect } from 'vitest'
 import { withBase, sessionChanges, sessionView, sessionCounts } from '../src/session-tools.js'
+import { sessionOps, workoutOps, OPS_TEXT } from '../src/op-schema.js'
 import { applySessionBatch, sessionSnapshot } from '../../frontend/src/lib/session-ops.js'
 
 const S = { unit: 'kg', customEx: [], routines: [], workouts: [] }
@@ -37,6 +38,15 @@ test('fewer sets, and a set taken out, carry the values of every row that goes',
   expect(withBase(hold, [{ op: 'set_remove', eid: 'e1', sid: 'r' }], S)[0].base).toMatchObject({ done: false, sets: [{ sid: 'l', done: true }, { sid: 'r', done: false }] })
 })
 
+test('a set can be ticked off, as the description says, and an unknown field is still refused', () => {
+  const op = { op: 'set_update', eid: 'e1', sid: 'b', done: true }
+  expect(sessionOps.safeParse([op]).data).toEqual([op])
+  expect(workoutOps.safeParse([op]).data).toEqual([op])
+  expect(sessionOps.safeParse([{ ...op, doen: true }]).success).toBe(false)
+  expect(OPS_TEXT).toMatch(/set_update \{[^}]*done\?/)
+  expect(applySessionBatch({ ...S, active: session() }, { id: 'b', sessionId: 's1', ops: withBase(session(), [op], S) }).status).toBe('applied')
+})
+
 test('sets in another order are a change', () => {
   const s = session(), after = session()
   after.entries[0].sets.push(after.entries[0].sets.splice(1, 1)[0])
@@ -49,6 +59,7 @@ test('done sets are counted as the phone counts them: each side of a set per sid
   s.entries[0].sets[1] = { sid: 'b', sides: { L: { w: 20, r: 8, done: true }, R: { w: 20, r: 8, done: true } }, done: true }
   s.entries[0].sets[2] = { sid: 'c', sides: { L: { w: 20, r: 8, done: true }, R: { w: 20, r: 8 } } }
   expect(sessionCounts(s)).toEqual({ sets_done: 4, sets_left: 1 })
+  expect(sessionView(s, S).exercises[0].sets_done).toBe(4)
   expect(applySessionBatch({ ...S, active: s }, { id: 'b', sessionId: 's1', ops: [{ op: 'discard', base: { done: sessionCounts(s).sets_done } }] }).status).toBe('applied')
 })
 

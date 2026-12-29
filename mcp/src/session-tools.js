@@ -46,7 +46,7 @@ export function sessionCounts(session) {
 export function sessionView(session, S) {
   const entries = (session.entries || []).map(e => {
     const v = entryView(e, S)
-    return { ...v, sets_done: v.sets.filter(s => s.done).length, ...(ownExerciseRest(e.target) != null ? { rest_sec: ownExerciseRest(e.target) } : {}) }
+    return { ...v, sets_done: setsDoneActive({ entries: [e] }), ...(ownExerciseRest(e.target) != null ? { rest_sec: ownExerciseRest(e.target) } : {}) }
   })
   const cur = session.entries?.[session.cur]
   return {
@@ -93,7 +93,7 @@ const viewOfLive = l => ({
 export const getActiveSession = {
   name: 'get_active_session',
   description: [
-    'See the workout the user is doing right now, as it is on their phone: every exercise with its eid, every set with its sid and whether it is done, the current exercise, the rest running on the screen (`timer`, null when none runs or the app does not tell), and `session_revision`.',
+    'See the workout the user is doing right now, as it is on their phone: every exercise with its eid, every set with its sid and whether it is done (`sets_done` counts each side of a per-side set, as the phone does), the current exercise, the rest running on the screen (`timer`, null when none runs or the app does not tell), and `session_revision`.',
     'Call it before update_active_session, and again when the user has gone on training since.',
     '`state`: "active" (this is on the phone now), "none" (the phone says no workout is going on), "stale" (the phone is not connected; the last it said, from `as_of`), "unknown" (no phone ever reported). With "stale" and "unknown" do not say there is no workout: say it cannot be seen, and ask.',
     'With operation_id it tells what became of a change sent earlier. Weights are in the profile\'s unit.',
@@ -124,10 +124,10 @@ function baseOf(session, o, S) {
   const row = findSet(e, o.sid)
   if (row) {
     // Of a set done side by side the phone asks about the side named, or whether any was done.
-    const base = seenSet(S, e, row)
+    const base = seenSet(S, e, row), rows = rowsOfSet(e, o.sid)
     // The whole set goes, whichever side is named, and both rows of a hold per side.
-    if (o.op === 'set_remove') return { ...o, base: { ...base, done: doneUnits(row) > 0, sets: seenSets(S, e, rowsOfSet(e, o.sid)) } }
-    return { ...o, base: { ...base, done: base[o.side] ? base[o.side].done : doneUnits(row) > 0 } }
+    if (o.op === 'set_remove') return { ...o, base: { ...base, done: doneUnits(row) > 0, sets: seenSets(S, e, rows) } }
+    return { ...o, base: { ...base, done: base[o.side] ? base[o.side].done : doneUnits(row) > 0, ...(o.type && rows.length > 1 ? { sets: seenSets(S, e, rows) } : {}) } }
   }
   switch (o.op) {
     // The sets go with the exercise, so a number the user put in one of them meanwhile counts too. All
@@ -268,7 +268,7 @@ export const updateActiveSession = {
     'Only here: rest_set {eid, seconds} the rest after each set of an exercise (0 for none, null for the default); set_count {eid, count} how many working sets it has; timer {action: "start"|"stop"|"skip"|"pause"|"resume"|"add", seconds?} the rest running on the screen.',
     'Sets already done stay as they are (left_alone says set_done) unless you pass allow_done: true on that operation, and only when the user asked for exactly that. What the user did or typed in the meantime wins: those parts come back as kept_user_value; an exercise with such a set is not swapped or removed.',
     'set_update with done: true ticks the set off but does not start the rest: add timer {action: "start"} if the user wants it.',
-    'It changes this workout only. save_to_routine: true also changes the routine it came from, a separate save with its own answer in `routine`; only when the user says "from now on" or "in the template too".',
+    'It changes this workout only. save_to_routine: true also changes the routine it came from, with what the phone applied, a separate save with its own answer in `routine`; only when the user says "from now on" or "in the template too".',
     'Say it is done only when applied_on_phone is true. "queued" means the phone has not answered, "delivered" that it waits there: swapping, adding, removing or moving exercises can wait while a sheet is open on the phone or a circuit is running. Check with get_active_session {operation_id}, do not send it again.',
   ].join(' '),
   schema: {
@@ -288,11 +288,12 @@ export const updateActiveSession = {
     const tried = tryOut(seen.session, ops, S)
     if (tried.problems) return problemsAnswer(tried.problems)
     const what = tried.changed.length === 1 ? tried.changed[0].what : `${tried.changed.length} changes`
-    const routine = () => saveToRoutine(p, seen.session, ops, { env, fetchImpl })
+    // The template takes what was done to the workout, not what was left alone in it.
+    const routine = parts => saveToRoutine(p, seen.session, ops.filter((_, i) => parts.some(x => x.i === i && x.status === 'applied')), { env, fetchImpl })
     if (p.dry_run) {
       return {
         saved: false, dry_run: true, changed: tried.changed, ...(skippedOf(tried.parts).length ? { left_alone: skippedOf(tried.parts) } : {}), session_revision: seen.srev, ...staleNote(seen),
-        ...(p.save_to_routine ? { routine: await routine() } : {}),
+        ...(p.save_to_routine ? { routine: await routine(tried.parts) } : {}),
       }
     }
     if (!tried.changed.length) {
@@ -307,7 +308,8 @@ export const updateActiveSession = {
     const out = { ...sent.view, ...list, session_revision: seen.srev, ...staleNote(seen) }
     if (!p.save_to_routine) return out
     if (lost) return { ...out, routine: { saved: false, message: 'The routine was left alone, because the phone did not take the change.' } }
-    return { ...out, routine: await routine() }
+    if (status !== 'applied' && status !== 'partial') return { ...out, routine: { saved: false, message: 'The routine was left alone: it takes only what the phone applied, and the phone has not answered yet. Once get_active_session says this change was applied, make it in the routine with update_routine.' } }
+    return { ...out, routine: await routine(sent.parts.length ? sent.parts : status === 'applied' ? tried.parts : []) }
   },
 }
 
