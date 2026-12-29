@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { applySessionBatch, changesPlaces, lifecycleOf, remapPlaces, sessionSnapshot, withOwnActive, workSetCount, KEPT } from './session-ops.js'
+import { applySessionBatch, changesPlaces, lifecycleOf, remapPlaces, rowsOverCount, sessionSnapshot, withOwnActive, workSetCount, KEPT } from './session-ops.js'
 import { ensureIds } from './session-ids.js'
 import { EXIDX } from './exercises.js'
 import { makeSideSet } from './workout-model.js'
@@ -47,6 +47,14 @@ describe('what leaves the phone', () => {
     expect(text).not.toMatch(/media|hash|"hr"|restHr|voice|token|applied/)
     expect(snap).toMatchObject({ id: 'live1', unit: 'kg', note: 'felt good', cur: 0 })
     expect(snap.entries[0].sets[0]).toEqual({ sid: 's~0.0', w: 60, r: 8, done: true, at: 5 })
+  })
+  it('has the rest that is running, by its end, and one held by what is left', () => {
+    const S = two(), tm = { left: 57, total: 90, endsAt: 1_800_000_000_000, forIdx: 1, forSet: 0 }
+    expect(sessionSnapshot(S, tm).timer).toEqual({ eid: 'e~1', running: true, ends_at: 1_800_000_000_000, total_sec: 90 })
+    expect(sessionSnapshot(S, { ...tm, paused: true }).timer).toEqual({ eid: 'e~1', running: false, remaining_sec: 57, total_sec: 90 })
+    expect(sessionSnapshot(S, { ...tm, forIdx: undefined }).timer.eid).toBe(null)
+    for (const none of [null, { ...tm, ready: true, left: 0 }, { ...tm, kind: 'switch' }]) expect(sessionSnapshot(S, none).timer).toBe(null)
+    expect(sessionSnapshot(S)).not.toHaveProperty('timer')   // not known here
   })
   it('is nothing without a workout, and never the editor of a past one', () => {
     expect(sessionSnapshot({ active: null })).toBe(null)
@@ -276,6 +284,7 @@ describe('start, finish and discard', () => {
     const { inverse } = run(S, { op: 'discard', base: { done: 1 } })
     const back = run({ ...S, active: null }, inverse, {}, { sessionId: null })
     expect(back.effects.restore).toMatchObject({ id: 'live1', entries: [{ id: BENCH }, { id: PRESS }] })
+    expect(applySessionBatch({ unit: 'kg', active: null }, { id: 'b_9', ops: [{ op: 'start', session: { ...sessionSnapshot(two()), timer: { eid: 'e~0', running: true } } }] }).effects.restore).not.toHaveProperty('timer')
     expect(run(S, inverse).parts[0].reason).toBe('session_active')
     expect(run({ ...S, active: null, unit: 'lb' }, inverse).parts[0].reason).toBe('unit_changed')
   })
@@ -407,6 +416,71 @@ describe('an exercise whose sets the person changed since they were read', () =>
         sets(S, S.active.entries.findIndex(e => e.id === CURL))[0][key] = v
         expect([key, run(S, inverse).parts[0].reason]).toEqual([key, KEPT])
       }
+    }
+  })
+  it('a set with a side that is done is not taken out by its other side, without a yes to it', () => {
+    const hold = done => state([{ id: PLANK, target: { mode: 'time', sets: 2, sec: 30, perSide: true }, sets: ['L', 'R', 'L', 'R'].map((side, i) => ({ sec: 30, w: 0, done: done && i === 0, side })) }])
+    const right = S => ({ op: 'set_remove', eid: 'e~0', sid: 's~0.1', base: { seconds: 30, done: false } })
+    const S = hold(true), was = JSON.stringify(S.active.entries)
+    expect(run(S, right(S)).parts[0]).toMatchObject({ status: 'skipped', reason: 'set_done' })
+    expect(run(S, right(S), { focus: [] }).status).toBe('rejected')
+    expect(JSON.stringify(S.active.entries)).toBe(was)
+    const both = done => [{ sid: 's~0.0', seconds: 30, done }, { sid: 's~0.1', seconds: 30, done: false }]
+    // Seen done, and the user said yes to that: both rows go. Ticked, or changed, since it was read: they stay.
+    expect(run(hold(true), { ...right(), allow_done: true, base: { ...right().base, sets: both(true) } }).status).toBe('applied')
+    expect(run(hold(true), { ...right(), allow_done: true, base: { ...right().base, sets: both(false) } }).parts[0].reason).toBe(KEPT)
+    const T = hold(false)
+    sets(T)[0].sec = 45
+    expect(run(T, { ...right(), base: { ...right().base, sets: both(false) } }).parts[0].reason).toBe(KEPT)
+    expect(run(hold(false), right(), { focus: [{ eid: 'e~0', sid: 's~0.0' }] }).parts[0].reason).toBe(KEPT)
+    expect(run(hold(false), { ...right(), base: { ...right().base, sets: both(false) } }).status).toBe('applied')
+
+    const P = state([{ id: CURL, target: { ...target(1, 8, 12), perSide: true }, sets: [makeSideSet(row(12, 8)), makeSideSet(row(12, 8))] }])
+    sets(P)[0].sides.L.done = true
+    expect(run(P, { op: 'set_remove', eid: 'e~0', sid: 's~0.0', side: 'R' }).parts[0].reason).toBe('set_done')
+    expect(sets(P)).toHaveLength(2)
+  })
+  it('fewer sets leaves one whose values the person changed, and the rest of the batch applies', () => {
+    const S = two(), base = { count: 2, sets: [seen(S, 1)[1]] }
+    const op = { op: 'set_count', eid: 'e~1', count: 1, base }
+    expect(run(two(), op).status).toBe('applied')
+    sets(S, 1)[1].w = 75
+    const res = run(S, [op, { op: 'set_update', eid: 'e~0', sid: 's~0.1', weight: 65, base: { weight: 60 } }])
+    expect(res.parts.map(p => [p.status, p.reason])).toEqual([['skipped', KEPT], ['applied', undefined]])
+    expect(sets(S, 1).map(s => s.w)).toEqual([30, 75])
+    // Another set stands at the end now than the one that was to go.
+    const M = two()
+    sets(M, 1).reverse()
+    expect(run(M, op).parts[0].reason).toBe(KEPT)
+    // Changed before by the same batch: not the person's.
+    expect(run(two(), [{ op: 'set_update', eid: 'e~1', sid: 's~1.1', weight: 35, base: { weight: 30 } }, op]).status).toBe('applied')
+  })
+  it('names what set_count would take, from the end, both rows of a hold per side', () => {
+    const S = state([{ id: PLANK, target: { mode: 'time', sets: 2, sec: 30, perSide: true }, sets: ['L', 'R', 'L', 'R'].map(side => ({ sec: 30, w: 0, done: false, side })) }])
+    expect(rowsOverCount(S.active.entries[0], 1).map(r => r.sid)).toEqual(['s~0.2', 's~0.3'])
+    expect(rowsOverCount(S.active.entries[0], 2)).toEqual([])
+  })
+  it('an effort is one value with two scales: the person\'s RPE stays under a new RIR, and the way back gives the old one', () => {
+    for (const per of [false, true]) {
+      const make = () => state([{ id: BENCH, target: target(1, 8, 60), sets: [per ? makeSideSet(row(60, 8)) : row(60, 8)] }])
+      const at = S => (per ? sets(S)[0].sides.L : sets(S)[0])
+      const op = more => ({ op: 'set_update', eid: 'e~0', sid: 's~0.0', ...(per ? { side: 'L' } : {}), ...more })
+      const base = v => (per ? { L: { rir: null, rpe: null, done: false, ...v }, done: false } : { rir: null, rpe: null, done: false, ...v })
+      const S = make()
+      at(S).rpe = 9
+      expect(run(S, op({ rir: 3, base: base() })).parts[0].reason).toBe(KEPT)
+      expect(at(S)).toMatchObject({ rpe: 9 })
+      const T = make()
+      at(T).rir = 3
+      const res = run(T, op({ rpe: 8, base: base({ rir: 3 }) }))
+      expect(at(T)).toMatchObject({ rpe: 8 })
+      expect(at(T).rir).toBeUndefined()
+      const U = JSON.parse(JSON.stringify(T))
+      expect(run(T, res.inverse).status).toBe('applied')
+      expect([at(T).rir, at(T).rpe]).toEqual([3, undefined])
+      // The other scale used since: that is the person's.
+      delete at(U).rpe; at(U).rir = 0
+      expect(run(U, res.inverse).parts[0].reason).toBe(KEPT)
     }
   })
   it('one side of a set that was done stays with a swap, and the other exercise comes in next to it', () => {

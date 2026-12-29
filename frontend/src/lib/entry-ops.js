@@ -277,8 +277,9 @@ function writeRow(env, row, f, side) {
     if (f.incline !== undefined) { if (f.incline) out.incline = f.incline; else delete out.incline }
     for (const k of ['rir', 'rpe']) {
       if (f[k] === undefined) continue
-      delete out.rir; delete out.rpe
-      if (f[k] != null) out[k] = f[k]
+      // One effort scale per set, here too; null clears its own scale only.
+      delete out[k]
+      if (f[k] != null) { delete out[k === 'rir' ? 'rpe' : 'rir']; out[k] = f[k] }
     }
     // A distance typed in belongs to the speed it gave: new minutes keep it, a new speed replaces it.
     if (f.speed !== undefined) delete out.km
