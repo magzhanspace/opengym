@@ -34,6 +34,9 @@ export const TOOL_NEEDS = {
   undo_last_change: all(any(W2, P2, ['bodyweight', 'apply'], ['measurements', 'apply'], L2)),
   get_active_session: all(L),
   update_active_session: all(L2), start_session: all(L2), finish_session: all(L2), discard_session: all(L2),
+  // Every token reads the gyms (they are settings, api/tokens.js); they are changed with the plan.
+  list_gyms: all(any(P, W)), find_substitutes: all(any(P, W)),
+  create_gym: all(P2), update_gym: all(P2), set_active_gym: all(P2),
 }
 
 const RANK = { off: 0, view: 1, apply: 2 }
@@ -109,6 +112,8 @@ const GROUPS = [
   ['read training: list_workouts, get_workout, estimate_1rm, muscle_balance', 'list_workouts'],
   ['read the plan: list_routines, get_routine, preview_session, get_week_plan, get_programme', 'list_routines'],
   ['read body weight: get_bodyweight', 'get_bodyweight'],
+  ['see the user\'s gyms with their limits and find what to do instead of an exercise there: list_gyms, find_substitutes', 'list_gyms'],
+  ['say where they train and what is there: set_active_gym, create_gym, update_gym', 'set_active_gym'],
 ]
 
 export function instructionsFor(scopes = null) {
