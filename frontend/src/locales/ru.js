@@ -5493,4 +5493,7 @@ export default {
   "in each hand": "в каждой руке",
   "+ body weight": "+ вес тела",
   "assistance": "помощь",
+  // fork: the effort a routine asks for (lib/target-effort.js)
+  "Target effort": "Целевое усилие",
+  "Shown beside the goal in the workout. You still rate each set yourself.": "Видно рядом с целью на тренировке. Каждый подход ты по-прежнему оцениваешь сам.",
 }
