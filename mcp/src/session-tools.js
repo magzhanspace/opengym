@@ -357,7 +357,7 @@ export const startSession = {
     if (!ids.length) return { ...day?.note, ...problemsAnswer([{ code: 'nothing_planned', field: 'routine_ids', problem: S?.routines ? 'nothing is planned today; name the routines' : 'this connection does not see the plan; name the routines, or allow Plans in Settings' }]) }
     const known = S?.routines
     const lost = known ? ids.filter(id => !known.some(r => r?.id === id)) : []
-    if (lost.length) return problemsAnswer(lost.map(id => ({ code: 'unknown-routine', field: 'routine_ids', problem: `no routine with id ${JSON.stringify(id)}`, candidates: known.map(r => ({ id: r.id, name: r.name })) })))
+    if (lost.length) return problemsAnswer(lost.map(id => ({ code: 'unknown-routine', field: 'routine_ids', problem: `no routine with id ${JSON.stringify(id)}`, candidates: activeRoutines(S).map(r => ({ id: r.id, name: r.name })) })))
     const shelved = known ? ids.map(id => known.find(r => r.id === id)).filter(isArchived) : []
     if (shelved.length) return problemsAnswer(shelved.map(r => ({ code: 'archived-routine', field: 'routine_ids', problem: `"${r.name}" is in the archive, so it cannot be started`, hint: `ask the user, then bring it back with archive_routine {routine_id: ${JSON.stringify(r.id)}, archived: false} and start it, or start one of the candidates`, candidates: activeRoutines(S).map(x => ({ id: x.id, name: x.name })) })))
     const names = ids.map(id => known?.find(r => r.id === id)?.name || id)

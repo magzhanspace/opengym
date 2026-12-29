@@ -35,6 +35,21 @@ describe('preview_session after a break', () => {
     expect(row.warning).toBe('Days since last time: 28. The plan sets the weight, so it stays. Consider 60 kg (about 15 % less).')
   })
 
+  // Review P2: numbers in the exercise's own unit, and nothing said which.
+  test('after_break names its unit, also of an exercise with a unit of its own', () => {
+    const breaks = () => previewSession.handler({ routine_id: 'A' }).exercises.map(e => e.prescription.after_break)
+    expect(breaks().map(b => b.unit)).toEqual(['kg', 'kg', 'kg'])
+    S.exUnit = { [BENCH]: { unit: 'lb' } }
+    _seedStateForTests(S)
+    expect(breaks()[0]).toMatchObject({ unit: 'lb', was: expect.closeTo(165.3, 0), suggested: 140 })
+    expect(breaks()[1]).toMatchObject({ unit: 'kg', was: 110 })
+    S.exUnit = {}
+    S.routines[0].ex = [{ id: BENCH, sets: 2, mode: 'time', sec: 60 }]
+    S.workouts[0].entries = [{ id: BENCH, rid: 'A', target: S.routines[0].ex[0], sets: [{ sec: 60, done: true }, { sec: 60, done: true }] }]
+    _seedStateForTests(S)
+    expect(breaks()[0]).toMatchObject({ of: 'sec', unit: 'sec', was: 60 })
+  })
+
   test('the phone opens at the same numbers', () => {
     const plan = e => ({ kind: e.plan.kind, weight: e.plan.weight })
     const app = buildCombinedEntries(S, ['A']).entries
