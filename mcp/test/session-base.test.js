@@ -15,7 +15,7 @@ test('a swap and a removal carry every set of the exercise, with whether it is d
     const { base } = withBase(session(), [op], S)[0]
     expect(base).toMatchObject({ exercise: '0025', done: 1 })
     expect(base.sets).toEqual([
-      expect.objectContaining({ sid: 'a', weight: 100, reps: 5, done: true, rir: null, rpe: null }),
+      expect.objectContaining({ sid: 'a', weight: 100, reps: 5, done: true, rir: null, rpe: null, note: null, tag: null, bands: null }),
       expect.objectContaining({ sid: 'b', weight: 100, reps: 5, done: false }), expect.objectContaining({ sid: 'c', weight: 90, reps: 8, done: false }),
     ])
   }

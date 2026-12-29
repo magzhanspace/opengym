@@ -114,7 +114,7 @@ function baseOf(session, o, S) {
     // The sets go with the exercise, so a number the user put in one of them meanwhile counts too. All
     // of them, warm-ups and done ones as well: one that is missing here reads as added since.
     case 'exercise_replace': case 'exercise_remove':
-      return { ...o, base: { exercise: e.id, done: (e.sets || []).filter(s => doneUnits(s) > 0).length, sets: (e.sets || []).map(s => ({ sid: s.sid, ...seenSet(S, e, s) })) } }
+      return { ...o, base: { exercise: e.id, done: (e.sets || []).filter(s => doneUnits(s) > 0).length, sets: (e.sets || []).map(s => ({ sid: s.sid, ...seenSet(S, e, s), note: s.note ?? null, tag: s.tag ?? null, bands: s.bands ?? null })) } }
     case 'exercise_update': return { ...o, base: { note: e.note || null } }
     case 'set_add': case 'set_count': return { ...o, base: { count: workSetCount(e) } }
     case 'rest_set': return { ...o, base: { seconds: ownExerciseRest(e.target) } }
