@@ -68,6 +68,10 @@ function namesRoutine(w, name) {
 // those are the same objects. A state read from disk is never edited in place; the list lengths,
 // the week's dates and the zone are compared too, so a caller that adds to a list or moves the
 // week between questions gets fresh answers.
+//
+// An archived routine (`archivedAt`, lib/routine-archive.js) is known no more: nothing plans it from
+// today on, and a reminder only asks about days from today on.
+const planned = r => !(Number(r?.archivedAt) > 0);
 const derived = new WeakMap();
 function stateQueue(S) {
   const q = S.queue;
@@ -77,7 +81,7 @@ function stateQueue(S) {
   const hit = derived.get(q);
   if (hit && hit.routines === routines && hit.routineCount === (routines?.length ?? 0) && hit.ids === q.ids
     && hit.idCount === q.ids.length && hit.rawStartsOn === q.startsOn && hit.since === q.since && hit.tz === tz) return hit;
-  const known = new Set((routines || []).map(r => r?.id));
+  const known = new Set((routines || []).filter(planned).map(r => r?.id));
   const startsOn = typeof q.startsOn === 'string' ? q.startsOn : (q.since > 0 ? dayIn(q.since, tz) : null);
   // First valid occurrence of each id — the same normalization as the frontend's queueOf.
   const ids = [...new Set(q.ids)].filter(id => known.has(id));
@@ -175,7 +179,7 @@ function overrideOn(S, iso) {
   if (!ids.length) return null;
   return { ids, exact: Array.isArray(v) || !q?.want.has(ids[0]) };
 }
-const knownIds = S => stateQueue(S)?.known ?? new Set((S.routines || []).map(r => r?.id));
+const knownIds = S => stateQueue(S)?.known ?? new Set((S.routines || []).filter(planned).map(r => r?.id));
 
 // What a per-date override pointing at `id` means for the queue: 'open' — a pin on a session
 // still to do (its day's session, passed over elsewhere); 'done' — a fulfilled pin, and 'skipped' —

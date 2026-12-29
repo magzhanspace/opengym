@@ -258,7 +258,7 @@ export const getWeekPlan = {
     const routines = S.routines || []
     const nameOf = id => routines.find(x => x.id === id)?.name || null
     // A weekday holds a routine-id list (combine routines); older states hold one id.
-    const weekdayIds = d => [].concat(S.week?.[d] || []).filter(id => routines.some(x => x.id === id))
+    const weekdayIds = d => [].concat(S.week?.[d] || []).filter(id => activeRoutines(S).some(x => x.id === id))
     const todayIds = effectiveRoutineIds(S, isoToday, isoToday)
     const view = queueView(S, isoToday)
     const days = Array.from({ length: 7 }, (_, i) => {

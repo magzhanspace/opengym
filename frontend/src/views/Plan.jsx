@@ -26,7 +26,7 @@ import { programmeChip } from '../lib/programmes.js'
 import { markUndone, undoMarks } from '../lib/sync-merge.js'
 import {
   scheduleModeOf, queueRecovery, rotationIds, saveRotation, startNewPass, startPass, stopPass,
-  chooseRotation, chooseFixedWeek, sequenceOf, isSimpleSequence, segmentAt, REST,
+  chooseRotation, chooseFixedWeek, sequenceOf, loopAt, isSimpleSequence, segmentAt, REST,
 } from '../lib/rotation.js'
 import { groupRoutines, folderOpen, setFolderOpen, folderOf } from '../lib/routine-folders.js'
 import { isFavRoutine } from '../lib/routine-favs.js'
@@ -236,7 +236,7 @@ function Schedule({ S, update, nav, mode }) {
   const ownLoop = !liveQ || (!!S.rotation && liveQ.rotationId === S.rotation.id)
   const looped = ownLoop && fullSeq.length > 0 && !isSimpleSequence(fullSeq)
   const seq = looped ? fullSeq : liveQ?.ids ?? rotationIds(S)
-  const seg = looped && liveQ ? segmentAt(fullSeq, S.rotation?.at) : null
+  const seg = looped && liveQ ? segmentAt(fullSeq, loopAt(S)) : null
   // A loop the app makes has no name of its own: Home shows it as 'Rotation' in the language on
   // screen. Stored as text, it stayed in the language it was made in (QA 2026-10-06).
   const seqLabel = liveQ?.label || S.rotation?.label || ''
@@ -305,7 +305,7 @@ function Schedule({ S, update, nav, mode }) {
   const ws = weekStartOf(S)
   const todayDow = new Date().getDay()
   const routineOf = id => S.routines.find(x => x.id === id)
-  const dayRoutines = d => [].concat(S.week[d] || []).map(routineOf).filter(Boolean)
+  const dayRoutines = d => [].concat(S.week[d] || []).map(routineOf).filter(r => r && !isArchived(r))
   // One weekday: what is on it at a glance, and a tap to change it (dayAssignSheet picks one
   // routine, several for a combined day, or a rest day).
   const dayRow = (d, rs = dayRoutines(d)) => {

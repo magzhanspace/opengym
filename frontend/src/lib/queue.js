@@ -58,6 +58,7 @@
 // the reminder builder asks each coming date as if it were today (lib/mobile.js).
 
 import { isoOf, todayISO, weekKey, weekStartOf } from './format.js'
+import { activeRoutines } from './routine-archive.js'
 
 const routineIdsOf = w => (Array.isArray(w.routineIds) ? w.routineIds : (w.routineId ? [w.routineId] : []))
 // Does this workout's name name this routine? A combined session joins its routines' names with
@@ -85,7 +86,7 @@ export const queueOf = S => {
   // A strict pass counts by its clock alone (the name clause is off), so without a positive
   // `since` it could never count a session: unreadable, not a week stuck on its first one.
   if (q.strict === true && !(q.since > 0)) return null
-  const routines = Array.isArray(S.routines) ? S.routines : []
+  const routines = activeRoutines(S)
   // First valid occurrence of each id: a queue is a set of sessions, and a repeated id would
   // otherwise show twice in the progress row and count twice in the week's tally. The persisted
   // payload is never rewritten — normalizing is a read, not a migration.
@@ -152,7 +153,7 @@ export const overrideWithout = (v, ids) => {
 
 /**
  * What the per-date override on `iso` says as of `today`, or null when it says nothing (none, only
- * sessions done or skipped since, only routines that are gone):
+ * sessions done or skipped since, only routines that are gone, or archived for a day from `today` on):
  *   { kind: 'rest' | 'pinned' | 'override', ids, exact }
  * 'pinned' names coach sessions still to do and nothing else. `exact` is false for one pinned
  * session alone, which has the weekday's own routines beside it; everything else is the whole day.
@@ -160,7 +161,8 @@ export const overrideWithout = (v, ids) => {
 export function overrideOn(S, iso, today = todayISO()) {
   const v = S.dayPlan?.[iso]
   if (v === 'rest') return { kind: 'rest', ids: [], exact: true }
-  const states = overrideIds(v).filter(id => S.routines.some(r => r.id === id)).map(id => [id, pinState(S, id, today)])
+  const routines = iso >= today ? activeRoutines(S) : S.routines
+  const states = overrideIds(v).filter(id => routines.some(r => r.id === id)).map(id => [id, pinState(S, id, today)])
     .filter(([, state]) => state === null || state === 'open')
   if (!states.length) return null
   const pinned = states.every(([, state]) => state === 'open')
@@ -265,8 +267,9 @@ export function weekTally(S, today) {
   // deleted routine shows as rest on the strip, and effectiveRoutineIds drops it). "Covered by
   // the queue" is tested against the raw ids: a queue routine deleted mid-week is gone from
   // `q.ids`, but a weekday pointer to it is still not a day you planned yourself.
+  const routines = activeRoutines(S)
   const unqueued = id => !(q && S.queue.ids.includes(id))
-  const ownIds = ids => [].concat(ids || []).filter(id => S.routines.some(r => r.id === id) && unqueued(id))
+  const ownIds = ids => [].concat(ids || []).filter(id => routines.some(r => r.id === id) && unqueued(id))
   const ownDays = Object.values(S.week || {}).filter(ids => ownIds(ids).length).length
   if (!q) return { done: thisWeek.length, planned: ownDays }
   // The workout that earns each session its credit is the earliest one the DONE RULE accepts

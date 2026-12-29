@@ -237,7 +237,7 @@ export function unpinSession(S, iso, { today = todayISO() } = {}) {
 }
 const weekdayOwn = (S, iso) => {
   const q = queueOf(S)
-  return [].concat(S.week?.[noon(iso).getDay()] || []).filter(id => S.routines.some(r => r.id === id) && !q?.ids.includes(id))
+  return [].concat(S.week?.[noon(iso).getDay()] || []).filter(id => activeRoutines(S).some(r => r.id === id) && !q?.ids.includes(id))
 }
 
 /**

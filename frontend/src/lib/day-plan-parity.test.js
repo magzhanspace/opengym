@@ -29,7 +29,7 @@ describe('both copies agree', () => {
       const some = () => IDS.filter(() => R() < 0.4)
       const since = pick([0, Date.parse('2026-09-05T12:00:00Z'), Date.parse('2026-09-07T12:00:00Z')])
       const S = {
-        routines: routines.filter(() => R() < 0.9),
+        routines: routines.filter(() => R() < 0.9).map(r => (R() < 0.15 ? { ...r, archivedAt: pick([5, 0, '9']) } : r)),
         week: Object.fromEntries([0, 1, 2, 3, 4, 5, 6].filter(() => R() < 0.5).map(d => [d, R() < 0.3 ? pick(IDS) : some()])),
         dayPlan: Object.fromEntries(DAYS.filter(() => R() < 0.4).map(d => [d, pick(['rest', pick(IDS), some(), some()])])),
         workouts: DAYS.filter(() => R() < 0.3).map(d => ({ id: d, d, start: Date.parse(d + 'T10:00:00Z'), routineIds: some(), name: pick(['Push', 'Pull + Core', '']) })),

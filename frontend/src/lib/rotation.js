@@ -34,6 +34,7 @@
 
 import { isoOf, todayISO, uid } from './format.js'
 import { queueOf, queueView, queueSkipped, overrideIds, overrideWithout } from './queue.js'
+import { activeRoutines } from './routine-archive.js'
 
 const routineIdsOf = w => (Array.isArray(w?.routineIds) ? w.routineIds : (w?.routineId ? [w.routineId] : []))
 const dayAfter = iso => { const d = new Date(iso + 'T12:00:00'); d.setDate(d.getDate() + 1); return isoOf(d) }
@@ -44,11 +45,22 @@ export const scheduleModeOf = S => (queueOf(S) || S?.scheduleMode === 'rotation'
 /** A queue payload arrived but is unusable (malformed, duplicate-only, all-deleted): Week + a fix-up in Plan. */
 export const queueRecovery = S => S?.queue != null && !queueOf(S)
 
-/** The saved sequence's routines that still exist, first occurrence of each — the ids a new pass gets. */
+/** The saved sequence's routines that still exist and are not archived, first occurrence of each — the ids a new pass gets. */
 export const rotationIds = S => {
   const seq = Array.isArray(S?.rotation?.sequence) ? S.rotation.sequence : []
-  const routines = Array.isArray(S?.routines) ? S.routines : []
+  const routines = activeRoutines(S)
   return seq.filter((id, i) => seq.indexOf(id) === i && routines.some(r => r.id === id))
+}
+
+/**
+ * Where the running segment starts in sequenceOf(S). `S.rotation.at` counts the saved sequence,
+ * which may still name routines that are gone; what writes a new `at` writes the sequence it counts.
+ */
+export const loopAt = S => {
+  const at = S?.rotation?.at
+  if (!Number.isInteger(at) || !Array.isArray(S.rotation.sequence)) return at
+  const routines = activeRoutines(S)
+  return at - S.rotation.sequence.slice(0, Math.max(0, at)).filter(id => id !== REST && !routines.some(r => r.id === id)).length
 }
 
 const newPass = (ids, label, rotationId, startsOn, since) => ({ ids, since, startsOn, label, rotationId })
@@ -57,12 +69,12 @@ export const REST = 'rest'
 const addDays = (iso, n) => { const d = new Date(iso + 'T12:00:00'); d.setDate(d.getDate() + n); return isoOf(d) }
 
 /**
- * The saved sequence as the loop runs it (#536): routines that still exist, repeats kept, and
- * 'rest' entries. Rests are never first in a run of the loop that has no session at all.
+ * The saved sequence as the loop runs it (#536): routines that still exist and are not archived
+ * (another device may have put one in the loop meanwhile), repeats kept, and 'rest' entries. Rests are never first in a run of the loop that has no session at all.
  */
 export const sequenceOf = S => {
   const seq = Array.isArray(S?.rotation?.sequence) ? S.rotation.sequence : []
-  const routines = Array.isArray(S?.routines) ? S.routines : []
+  const routines = activeRoutines(S)
   const out = seq.filter(id => id === REST || routines.some(r => r.id === id))
   return out.some(id => id !== REST) ? out : []
 }
@@ -127,8 +139,8 @@ const keptOf = (prev, ids) => {
 export function startPass(s, today = todayISO(), now = Date.now()) {
   const seq = sequenceOf(s)
   if (seq.length && !isSimpleSequence(seq)) {
-    const seg = segmentAt(seq, s.rotation.at)
-    s.rotation = { ...s.rotation, at: seg.start }
+    const seg = segmentAt(seq, loopAt(s))
+    s.rotation = { ...s.rotation, sequence: seq, at: seg.start }
     s.queue = newPass(seg.ids, s.rotation.label || '', s.rotation.id, today, now)
     return true
   }
@@ -184,7 +196,8 @@ export function saveRotation(s, ids, label, today = todayISO(), now = Date.now()
 function saveLoop(s, seq, label, today, now) {
   const prev = queueOf(s)
   const ownPrev = !!prev && !!s.rotation && prev.rotationId === s.rotation.id
-  const at = Number.isInteger(s.rotation?.at) && s.rotation.at < seq.length && seq[s.rotation.at] !== REST ? s.rotation.at : 0
+  const from = loopAt(s)
+  const at = Number.isInteger(from) && from < seq.length && seq[from] !== REST ? from : 0
   s.rotation = { id: s.rotation?.id ?? uid(), sequence: seq, label, at }
   const seg = segmentAt(seq, at)
   s.rotation.at = seg.start
@@ -207,10 +220,10 @@ function saveLoop(s, seq, label, today, now) {
 /** The next segment of a loop with rest days or repeats, after `q`; `bound` is the day it closed. */
 function advanceLoop(s, q, bound, today, now) {
   const seq = sequenceOf(s)
-  const seg = segmentAt(seq, s.rotation.at)
+  const seg = segmentAt(seq, loopAt(s))
   const next = segmentAt(seq, seg.next)
   sweepPins(s, q.ids, today)
-  s.rotation = { ...s.rotation, at: next.start }
+  s.rotation = { ...s.rotation, sequence: seq, at: next.start }
   const startsOn = addDays(bound ? dayAfter(bound) : today, seg.rest)
   s.queue = newPass(next.ids, s.rotation.label || '', s.rotation.id, startsOn, sinceAfter(s, q, now))
 }
@@ -281,7 +294,7 @@ export function startNewPass(s, today = todayISO(), now = Date.now()) {
   // A loop with rest days or repeats starts over from its first segment (#536).
   const seq = sequenceOf(s)
   const loop = seq.length && !isSimpleSequence(seq) ? segmentAt(seq, 0) : null
-  if (loop) s.rotation = { ...s.rotation, at: loop.start }
+  if (loop) s.rotation = { ...s.rotation, sequence: seq, at: loop.start }
   const ids = loop ? loop.ids : rotationIds(s)
   if (!ids.length) return
   const q = queueOf(s)
@@ -327,7 +340,7 @@ export function refillAfter(s, w, today = todayISO(), now = Date.now()) {
   if (full.length && !isSimpleSequence(full)) {
     // A loop with rest days or repeats (#536): the pass must be the segment at `at`, or the
     // editor resyncs it on its next save, as for a simple loop that no longer matches.
-    const seg = segmentAt(full, s.rotation.at)
+    const seg = segmentAt(full, loopAt(s))
     if (!seg || seg.ids.length !== q.ids.length || seg.ids.some((id, i) => id !== q.ids[i])) return false
     advanceLoop(s, q, [w?.d, lastCreditDay(s)].filter(Boolean).sort().at(-1), today, now)
     return true
