@@ -55,7 +55,11 @@ describe.skipIf(!HAVE_API)('a batch with body weight, measurements and own exerc
 
     expect((await ai('list_changes')).changes).toHaveLength(1)
     expect(await ai('undo_last_change', { confirm: true })).toMatchObject({ saved: true, undone: r.change_id })
-    expect(bare(stored())).toEqual(bare(start))
+    // The deleted day is back with its weigh-in's time written down, which its old stamp said before.
+    const day = stored().bodyweight.find(b => b.d === E)
+    expect(day.ins).toEqual([{ id: '0', at: '07:05', w: 81.5, t: day.t }])
+    const flat = s => bare({ ...s, bodyweight: s.bodyweight.map(({ ins, ...b }) => b) })
+    expect(flat(stored())).toEqual(flat(start))
   })
 
   test('one that cannot be, or lacks its yes or its right, and nothing is saved', async () => {

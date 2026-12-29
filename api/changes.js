@@ -416,6 +416,41 @@ function placeWorkout(xs, w, at = xs.length) {
   xs.splice(i < 0 ? xs.length : i, 0, w);
 }
 
+/* The time of day of "ms" in "zone", 'HH:MM', when that is on day "d"; null otherwise or without a zone. */
+function timeOn(d, ms, zone) {
+  if (!zone || !(ms > 0)) return null;
+  try {
+    const p = Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone: zone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+      .formatToParts(new Date(ms)).map(x => [x.type, x.value]));
+    return `${p.year}-${p.month}-${p.day}` === d ? `${p.hour}:${p.minute}` : null;
+  } catch { return null; }
+}
+/**
+ * A day's weigh-ins "v" as an undo puts them back over "x", what the day holds now (null: nothing).
+ * Mutates v. Devices merge a day reading by reading (frontend lib/weigh-ins.js), so the day's own
+ * stamp is not enough: a reading the undo takes out is marked removed, one it brings back or
+ * corrects is stamped "at", and any other keeps its stamp. A day from before readings (no "ins") is
+ * one reading, '0', timed by its old stamp, so it gets that written down before the stamp moves on.
+ */
+function dayBack(v, x, at, zone) {
+  const stamp = r => Number(r?.t) || 0;
+  const reading = day => ({ id: '0', at: timeOn(day.d, stamp(day), zone), w: day.w, t: stamp(day), ...(day.src ? { src: day.src } : {}) });
+  const now = new Map((!x ? [] : Array.isArray(x.ins) ? x.ins : [reading(x)]).map(r => [String(r?.id), r]));
+  if (!Array.isArray(v.ins)) {
+    // The same stamp: the change left this reading alone and only wrote down its time.
+    const kept = now.get('0');
+    v.ins = [kept && stamp(kept) === stamp(v) && kept.w === v.w ? clone(kept) : reading(v)];
+  }
+  const skip = new Set(['t']);
+  v.ins = v.ins.map(r => { const y = now.get(String(r?.id)); return y && equal(y, r, skip) ? clone(y) : { ...r, t: at }; });
+  const back = new Set(v.ins.map(r => String(r?.id)));
+  const gone = { ...(isMap(v.gone) ? v.gone : {}), ...(isMap(x?.gone) ? x.gone : {}) };
+  for (const id of now.keys()) gone[id] = at;
+  for (const id of back) delete gone[id];
+  if (Object.keys(gone).length) v.gone = gone; else delete v.gone;
+  v.t = at;
+}
+
 /**
  * "cur" with the records of "entry" as they were before it, stamped at "at" so that every device's
  * merge takes them over what the entry wrote. → { next }, { conflicts: [items] }, or { unit } when
@@ -428,6 +463,7 @@ export function undoState(cur, entry, at) {
   const conflicts = entry.items.filter(i => (i.key === ORDER ? orderMoved(ids(i.after), ids(valueOf(cur, ORDER))) : hashOf(i.key, valueOf(cur, i.key, i.id)) !== i.h));
   if (conflicts.length) return { conflicts: conflicts.map(({ key, id, what, label: l }) => ({ key, id, what, label: l })) };
   const next = clone(cur);
+  const zone = cur.tz || cur.reminder?.tz || cur.checkinReminder?.tz || null;
   let order = null;
   // Entries taken out of a list go back lowest place first, so each finds its own.
   for (const i of [...entry.items].sort((x, y) => (x.at ?? 0) - (y.at ?? 0))) {
@@ -442,12 +478,14 @@ export function undoState(cur, entry, at) {
         // The stamps stay the current ones: older ones would read as a copy that missed a change
         // (sync-stamps.js), and stampPut stamps what differs.
         for (const m of META) if (m in x) v[m] = x[m]; else delete v[m];
-        if (DAILY.has(key)) v.t = at;
+        if (key === 'bodyweight') dayBack(v, x, at, zone);
+        else if (DAILY.has(key)) v.t = at;
         const n = xs.indexOf(x);
         if (key === 'workouts' && (x.d !== v.d || x.start !== v.start)) { xs.splice(n, 1); placeWorkout(xs, v, n); }
         else xs[n] = v;
       } else {
-        if (DAILY.has(key)) v.t = at;
+        if (key === 'bodyweight') dayBack(v, null, at, zone);
+        else if (DAILY.has(key)) v.t = at;
         if (key === 'workouts') placeWorkout(xs, v, i.at);
         else xs.splice(Math.min(i.at ?? xs.length, xs.length), 0, v);
       }

@@ -16,6 +16,7 @@ import { DEF, useStore } from './store/useStore.js'
 import { useUI } from './store/useUI.js'
 import { workoutDetailSheet } from './sheets.jsx'
 import { isoOf } from './lib/format.js'
+import { readingsOf } from './lib/weigh-ins.js'
 import { effectiveRoutineIds } from './lib/history.js'
 import { act, HAVE_SERVERS, net, openApp, plainFetch, until, usePageNetwork } from './mcp-e2e.js'
 
@@ -278,7 +279,9 @@ describe.skipIf(!HAVE_SERVERS)('the acceptance criteria, app and assistant toget
   }, 60000)
 
   // The profile without what only the sync and the journal count: revisions and stamps (`t` is a day's own).
-  const plain = v => JSON.parse(JSON.stringify(v, (k, x) => (/^_/.test(k) || k === 't' || k === 'edited' || k === 'deleted' ? undefined : x)))
+  // A day's weigh-ins count as they are read, with their times, whichever way the day holds them.
+  const plain = v => JSON.parse(JSON.stringify(v, (k, x) => (/^_/.test(k) || k === 't' || k === 'edited' || k === 'deleted' ? undefined
+    : k === 'bodyweight' && Array.isArray(x) ? x.map(e => ({ d: e.d, w: e.w, readings: readingsOf(e) })) : x)))
   it('criterion 8: undo_last_change brings back what was there before the change', async () => {
     await srv.appSave('me', withBody)
     await open()

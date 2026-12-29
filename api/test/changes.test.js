@@ -53,7 +53,8 @@ function setup(t) {
   };
   return h;
 }
-const says = S => { const { _rev, _ts, edited, deleted, _prior, _unstamped, ...rest } = clone(S); return JSON.parse(JSON.stringify(rest, (k, v) => (['_ts', '_f', '_u', 't'].includes(k) ? undefined : v))); };
+// ("ins", "gone": how a day's weigh-ins came back has its own test.)
+const says = S => { const { _rev, _ts, edited, deleted, _prior, _unstamped, ...rest } = clone(S); return JSON.parse(JSON.stringify(rest, (k, v) => (['_ts', '_f', '_u', 't', 'ins', 'gone'].includes(k) ? undefined : v))); };
 
 test('a diff names records, and neither stamps nor what no token may see', () => {
   const a = DOC(), b = DOC();
@@ -233,6 +234,34 @@ test('a line knows its unit: after a switch an undo is a conflict, and what was 
   assert.equal(h.j.read('u', h.S._rev).changes[0].undoable, false, 'the switch itself is taken back in the app');
   h.write(APP, S => { S.unit = 'kg'; });
   assert.ok(undoState(h.S, entry, h.clock.t).next);
+});
+
+test('an undo of a weigh-in stamps the readings it touches, and an old day keeps its time', t => {
+  const d = '2026-12-01', t0 = Date.UTC(2026, 11, 1, 2, 5);
+  const h = setup(t), day = () => h.S.bodyweight.find(b => b.d === d);
+  h.S.tz = 'Asia/Almaty';
+  h.S.bodyweight = [{ d, w: 80, t: t0 }];
+  // A second reading on a day from before: gone again, the first one as it was.
+  h.write(MCP, S => { S.bodyweight = [{ d, w: 80, t: h.clock.t, ins: [{ id: '0', at: '07:05', w: 80, t: t0 }, { id: 'b', at: '21:40', w: 81, t: h.clock.t }] }]; });
+  const { id } = h.undo();
+  assert.deepEqual(day().ins, [{ id: '0', at: '07:05', w: 80, t: t0 }]);
+  assert.deepEqual(day().gone, { b: day().t });
+  // The undo undone: the second reading is newer than its removal.
+  assert.ok(h.undo(id).id);
+  assert.deepEqual(day().ins.map(r => [r.id, r.w]), [['0', 80], ['b', 81]]);
+  assert.equal(day().ins[0].t, t0);
+  assert.equal(day().gone, undefined);
+  assert.equal(day().ins[1].t, day().t);
+  // A correction in place, on a day that never had readings.
+  h.S.bodyweight = [{ d, w: 80, t: t0, src: 'import' }];
+  h.write(MCP, S => { S.bodyweight[0] = { d, w: 85, t: h.clock.t }; });
+  h.undo();
+  assert.deepEqual(day().ins, [{ id: '0', at: '07:05', w: 80, t: day().t, src: 'import' }]);
+  // The day deleted; and one whose stamp is of another day has no time to keep.
+  h.S.bodyweight = [{ d, w: 80, t: t0 }, { d: '2026-11-30', w: 79, t: t0 }];
+  h.write(MCP, S => { S.bodyweight = []; });
+  h.undo();
+  assert.deepEqual(h.S.bodyweight.map(b => [b.d, b.w, b.ins[0].at, b.ins[0].t === b.t]), [[d, 80, '07:05', true], ['2026-11-30', 79, null, true]]);
 });
 
 test('an undo of a moved workout puts the history back in order', t => {
