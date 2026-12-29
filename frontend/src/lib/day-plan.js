@@ -1,6 +1,7 @@
 // Changing the plan by date: one day, a coach session's day, a skip, a move, and the week itself.
 // The day sheet (sheets.jsx) and the MCP server both write through here, so a change asked for in
-// a chat lands exactly as the same change made by hand.
+// a chat lands exactly as the same change made by hand. The one exception is a day that has passed:
+// the sheet still puts that right by hand, on its own.
 //
 // Every function works on a store draft in place and answers
 //   { changes: [{ what, ..., before, after }], warnings? }   done; [] when it already was that way
@@ -41,11 +42,13 @@ const dateIn = (ms, tz) => {
 /**
  * The profile's own date, for a caller whose clock runs in another zone than the user (the MCP
  * container): { today, tz, from }. `from` says how sure that is: 'given' (`tz` passed in),
- * 'reminder' / 'checkin' (the zone the app stamps on a reminder that is on, renewed on every start)
- * or 'machine' (the profile holds no zone, so this is only the server's date).
+ * 'profile' (S.tz, the zone of the user's device; an older app does not write it), 'reminder' /
+ * 'checkin' (the zone the app stamps on a reminder that is on, renewed on every start) or 'machine'
+ * (the profile holds no zone, so this is only the server's date). A zone that does not exist is
+ * passed over for the next one.
  */
 export function profileToday(S, { now = Date.now(), tz } = {}) {
-  for (const [from, zone] of [['given', tz], ['reminder', S?.reminder?.tz], ['checkin', S?.checkinReminder?.tz], ['machine', localTZ()]]) {
+  for (const [from, zone] of [['given', tz], ['profile', S?.tz], ['reminder', S?.reminder?.tz], ['checkin', S?.checkinReminder?.tz], ['machine', localTZ()]]) {
     const today = typeof zone === 'string' && zone ? dateIn(now, zone) : null
     if (today) return { today, tz: zone, from }
   }

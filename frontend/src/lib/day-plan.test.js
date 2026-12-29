@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { daySource, dayView, moveDay, pinSession, profileToday, setDayPlan, setWeekPlan, skipSession, unpinSession } from './day-plan.js'
+import { localTZ } from './format.js'
 import { effectiveRoutineIds, nextTrainingDay } from './history.js'
 import { queueView, queueRemaining, weekTally } from './queue.js'
 import { daySessions, daySessionsStatus, nextSessionIds } from './day-sessions.js'
@@ -393,6 +394,24 @@ describe('the user\'s today', () => {
     expect(profileToday({ reminder: { tz: 'Mars/Olympus' }, checkinReminder: { tz: 'Asia/Almaty' } }, { now })).toMatchObject({ today: '2026-09-10', from: 'checkin' })
     expect(profileToday({ reminder: { tz: 'Asia/Almaty' } }, { now, tz: 'America/New_York' })).toMatchObject({ today: '2026-09-09', from: 'given' })
     expect(profileToday(null, { now }).from).toBe('machine')
+  })
+  it('takes the first zone it finds: given, S.tz, the reminder, the check-in reminder, the machine', () => {
+    const all = { tz: 'Asia/Tokyo', reminder: { tz: 'Asia/Almaty' }, checkinReminder: { tz: 'America/New_York' } }
+    const { tz: _tz, ...older } = all
+    expect(profileToday(all, { now, tz: 'Europe/London' })).toEqual({ today: '2026-09-09', tz: 'Europe/London', from: 'given' })
+    expect(profileToday(all, { now })).toEqual({ today: '2026-09-10', tz: 'Asia/Tokyo', from: 'profile' })
+    expect(profileToday(older, { now })).toEqual({ today: '2026-09-10', tz: 'Asia/Almaty', from: 'reminder' })
+    expect(profileToday({ checkinReminder: older.checkinReminder }, { now })).toEqual({ today: '2026-09-09', tz: 'America/New_York', from: 'checkin' })
+    expect(profileToday({}, { now })).toMatchObject({ tz: localTZ(), from: 'machine' })
+  })
+  it('passes over a zone that does not exist, wherever it stands', () => {
+    const next = { reminder: { tz: 'Asia/Almaty' } }
+    for (const bad of ['Mars/Olympus', '', 5, null, {}]) {
+      expect(profileToday({ tz: 'Asia/Tokyo' }, { now, tz: bad }).from).toBe('profile')
+      expect(profileToday({ tz: bad, ...next }, { now })).toMatchObject({ today: '2026-09-10', from: 'reminder' })
+      expect(profileToday({ tz: bad, reminder: { tz: bad }, checkinReminder: { tz: 'America/New_York' } }, { now })).toMatchObject({ today: '2026-09-09', from: 'checkin' })
+      expect(profileToday({ tz: bad, reminder: { tz: bad }, checkinReminder: { tz: bad } }, { now }).from).toBe('machine')
+    }
   })
   it('decides what is past', () => {
     const s = S(), { today } = profileToday({ reminder: { tz: 'Asia/Almaty' } }, { now })
