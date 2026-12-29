@@ -23,7 +23,8 @@ import { glyphOf, DEFAULT_GLYPH } from '../lib/glyphs.js'
 import { queueOf, queueView } from '../lib/queue.js'
 import { deriveSessionName } from '../lib/session-merge.js'
 import { programmeChip } from '../lib/programmes.js'
-import { markUndone, undoMarks } from '../lib/sync-merge.js'
+import { loadOfWeeklyPlan } from '../lib/muscles.js'
+import { markEntryUndone, markUndone, undoMarks } from '../lib/sync-merge.js'
 import {
   scheduleModeOf, queueRecovery, rotationIds, saveRotation, startNewPass, startPass, stopPass,
   chooseRotation, chooseFixedWeek, sequenceOf, loopAt, isSimpleSequence, segmentAt, REST,
@@ -82,8 +83,11 @@ export function archiveRoutineWithUndo(id) {
   st.update(s => { archiveRoutine(s, id) })
   const after = useStore.getState().S
   const left = JSON.stringify(movesOf(after)), marks = undoMarks(before, after)
+  const stamp = S => S.routines.find(r => r.id === id)?._f?.archivedAt
   useUI.getState().toast(t('“{0}” is in the archive.', name), { action: t('Undo'), onAction: () => useStore.getState().update(s => {
-    unarchiveRoutine(s, id)
+    // As if it never went: not a coming back, which would take it off the days another device
+    // gave it meanwhile (lib/sync-merge.js cameBack).
+    markEntryUndone(unarchiveRoutine(s, id).routine, 'archivedAt', stamp(before), stamp(after))
     if (JSON.stringify(movesOf(s)) !== left) return
     for (const k of ARCHIVE_MOVES) if (k in before) s[k] = structuredClone(before[k]); else delete s[k]
     markUndone(s, marks)
@@ -431,8 +435,8 @@ function Schedule({ S, update, nav, mode }) {
     </div>}
 
     {/* Weekly muscle volume is analysis: it moved to Stats, next to Muscle balance. Stats only
-        shows that card once there is a routine, so the link waits for one too. */}
-    {S.routines.length > 0 && <Section className="plan-link">
+        shows that card once there is something in it (Stats.jsx MusclesCard), so the link waits too. */}
+    {(S.workouts.length > 0 || Object.keys(loadOfWeeklyPlan(S)).length > 0) && <Section className="plan-link">
       <Row icon="chart" iconTint="var(--indigo)" title={t('Weekly muscle volume')} subtitle={t('Now in Stats, next to Muscle balance')}
         accessory="chevron" onClick={() => nav('/stats?focus=weekly-volume')} />
     </Section>}

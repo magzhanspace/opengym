@@ -71,7 +71,9 @@ export const archiveRoutineTool = {
     change: (S, { now }) => {
       const { today, note } = userToday(S, now)
       const was = structuredClone(S)
-      const r = p.archived ? archiveRoutine(S, p.routine_id, { today, now }) : unarchiveRoutine(S, p.routine_id)
+      const r = p.archived ? archiveRoutine(S, p.routine_id, { today, now }) : unarchiveRoutine(S, p.routine_id, { today, now })
+      // The sync's own marks are the server's to make for a writer that does not stamp (api/sync-stamps.js).
+      if (was.undone) S.undone = was.undone; else delete S.undone
       if (r.problems) return r
       const named = (doc, iso) => effectiveRoutineIds(doc, iso, today).map(id => nameOf(doc, id))
       const days = [routineWeekdays(was, p.routine_id), routineWeekdays(S, p.routine_id)]
@@ -82,7 +84,7 @@ export const archiveRoutineTool = {
           { what: 'archived', before: !p.archived, after: p.archived },
           ...(days[0].length ? [{ what: 'weekdays', before: days[0], after: days[1] }] : []),
           ...[...new Set([...(r.dates || []), ...(r.loop ? [today, queueOf(was)?.startsOn, queueOf(S)?.startsOn].filter(d => d >= today) : [])])].sort()
-            .map(date => ({ what: 'day', date, before: named(was, date), after: named(S, date) })).filter(c => r.dates?.includes(c.date) || differ(c)),
+            .map(date => ({ what: 'day', date, before: named(was, date), after: named(S, date) })).filter(differ),
           ...[{ what: 'loop', before: loopOf(was), after: loopOf(S) }, { what: 'round', before: roundOf(was), after: roundOf(S) }].filter(c => r.loop && differ(c)),
           ...(r.saved ? [{ what: 'plan_after_programme', before: savedOf(was), after: savedOf(S) }] : []),
         ],

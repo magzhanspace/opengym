@@ -12,6 +12,7 @@ import { MOBILE, initReminderSync, nativeLoad, nativeSave, onAppActive, readJson
 import { initHealthSync, syncHealth, readHealth } from '../lib/health-sync.js'
 import { refillIfComplete } from '../lib/rotation.js'
 import { liftLegacy } from '../lib/sync-legacy.js'
+import { settleArchive } from '../lib/routines.js'
 import { mergeStates, localExtras, stampChange, highestStamp, stampRestore, stampReplace, inUnitOf, keepReset, resetIdsOf, mergeResetIds, entryKey } from '../lib/sync-merge.js'
 import { basesInUnit, convertStateUnit, relabelStateUnit } from '../lib/units.js'
 import { pendingRefCount, settleMedia, loadPending } from '../lib/media-owed.js'
@@ -726,6 +727,9 @@ export const useStore = create((set, get) => {
     // custom exercises marked as such (#378): one stored without the flag by an older plan import
     // goes out with it on the next push, without a stamp of its own (healCustomEx).
     S.customEx = healCustomEx(S.customEx)
+    // An app from before the archive still plans what is in it: off the plan here too, as after a
+    // merge (lib/routines.js settleArchive). Nothing is owed for it; it goes with the next push.
+    settleArchive(S)
     // And the bar or machine of a session whose unit an older app switched without it (units.js).
     const based = basesInUnit(S)
     if (based !== S) { S.workouts = based.workouts; if (based.active) S.active = based.active }

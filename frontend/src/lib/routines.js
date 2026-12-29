@@ -1,8 +1,9 @@
 import { todayISO, uid } from './format.js'
 import { overrideIds, overrideWithout, pinState, queueOf } from './queue.js'
-import { REST, isSimpleSequence, loopAt, saveRotation, sequenceOf, stopPass } from './rotation.js'
+import { REST, isSimpleSequence, loopAt, saveRotation, sequenceOf, settlePass, stopPass } from './rotation.js'
 import { programmeRoutineIds, programmeStatus } from './programmes.js'
-import { activeRoutines, isArchived } from './routine-archive.js'
+import { activeRoutines, isArchived, movedKeys, planByKey } from './routine-archive.js'
+import { FOLLOWS } from './sync-merge.js'
 import { defaultConfig, isBw, modeOf, MAX_PLANNED_WARMUPS, NOTE_MAX } from './history.js'
 import { isAssisted, isBodyweightEq, isCardio } from './exercises.js'
 import { sessionsFor } from './progression.js'
@@ -70,22 +71,43 @@ export function archiveRoutine(s, id, { today = todayISO(), now = Date.now() } =
   const r = s.routines.find(x => x?.id === id)
   const out = { routine: r, changed: false, weekdays: [], dates: [], loop: false, saved: false }
   if (isArchived(r)) return out
-  out.changed = true
-  out.weekdays = offWeekdays(s.week, id)
+  const was = planByKey(s)
+  Object.assign(out, offThePlan(s, id, { today, now }), { changed: true })
+  r.archivedAt = now
+  markFollowing(s, was)
+  return out
+}
+
+/** Whether anything from `today` on still plans routine `id`: the raw plan, whatever the readers make of it. */
+const isPlanned = (s, id, today, may = () => true) =>
+  Object.keys(s.week || {}).some(d => [].concat(s.week[d]).includes(id) && may(`week.${d}`))
+  || Object.keys(s.dayPlan || {}).some(iso => iso >= today && overrideIds(s.dayPlan[iso]).includes(id) && may(`dayPlan.${iso}`))
+  || (inLoop(s, id) && may('queue', 'rotation'))
+  || (JSON.stringify(s.programme?.saved ?? null).includes(JSON.stringify(id)) && may('programme'))
+const inLoop = (s, id) => [s.rotation?.sequence, s.queue?.ids].some(ids => Array.isArray(ids) && ids.includes(id))
+
+/**
+ * Takes a routine off everything that plans it from `today` on: every weekday, the dates, the loop
+ * or coach week, and the plan a running programme puts back. The one way out, for the archive, for
+ * the way back from it and for a merge. `may(...keys)` limits it to parts of the plan, by their sync
+ * keys. Answers { weekdays, dates, loop, saved }.
+ */
+function offThePlan(s, id, { today, now, may = () => true }) {
+  const out = { weekdays: [], dates: [], loop: false, saved: false }
+  out.weekdays = offWeekdays(s.week, id, may)
   // A save of the loop sweeps the dates of what its pass no longer holds. That is an edit's rule:
   // here only this routine goes, so the others get theirs back, but for a date already used up.
   const planned = Object.entries(s.dayPlan || {}).filter(([iso, v]) => iso >= today && overrideIds(v).length).sort(([a], [b]) => (a < b ? -1 : 1))
     .map(([iso, v]) => [iso, v, overrideIds(v).filter(x => ['done', 'skipped'].includes(pinState(s, x, today)))])
-  out.loop = leaveLoop(s, id, today, now)
-  r.archivedAt = now
+  out.loop = inLoop(s, id) && may('queue', 'rotation') && leaveLoop(s, id, today, now)
   for (const [iso, v, used] of planned) {
     const swept = used.filter(x => !overrideIds(s.dayPlan[iso]).includes(x))
-    const left = overrideWithout(v, [id, ...swept])
+    const left = overrideWithout(v, may(`dayPlan.${iso}`) ? [id, ...swept] : swept)
     if (left === undefined) delete s.dayPlan[iso]; else s.dayPlan[iso] = left
     if (left !== v) out.dates.push(iso)
   }
   const saved = s.programme?.saved
-  if (saved) {
+  if (saved && may('programme')) {
     const kept = structuredClone(saved)
     offWeekdays(kept.week, id)
     if (Array.isArray(kept.rotation?.sequence)) kept.rotation = loopWithout(kept.rotation, id)
@@ -95,17 +117,86 @@ export function archiveRoutine(s, id, { today = todayISO(), now = Date.now() } =
   return out
 }
 
-/** Back into the list, where it was. On no day: that is planned again by hand. Answers { problems } or { routine, changed }. */
-export function unarchiveRoutine(s, id) {
+/**
+ * Back into the list, where it was. On no day: that is planned again by hand, so what an app without
+ * the archive left planning it goes first. A past date keeps what it said. Answers { problems } or
+ * { routine, changed, weekdays, dates, loop, saved }, as archiveRoutine does.
+ */
+export function unarchiveRoutine(s, id, { today = todayISO(), now = Date.now() } = {}) {
   const r = (s.routines || []).find(x => x?.id === id)
   if (!r) return { problems: [noRoutine(s, 'routine_id', id)] }
-  const changed = r.archivedAt !== undefined
+  const out = { routine: r, changed: r.archivedAt !== undefined, weekdays: [], dates: [], loop: false, saved: false }
+  const hidden = isArchived(r)
   delete r.archivedAt
-  return { routine: r, changed }
+  if (!hidden || !isPlanned(s, id, today)) return out
+  const was = planByKey(s)
+  Object.assign(out, offThePlan(s, id, { today, now }))
+  markFollowing(s, was)
+  return out
 }
 
-function offWeekdays(week, id) {
-  const days = Object.keys(week || {}).filter(d => [].concat(week[d]).includes(id))
+/**
+ * Brings a copy's plan in line with its archive, the way archiving does it: after a merge
+ * (sync-merge.js), and for a copy from an app that does not know the archive (store/useStore.js).
+ * One device archived a routine while another planned it, so the plan still names it: off it comes.
+ * `back` is the merge's own list of routines that came back from the archive on one of the copies
+ * (sync-merge.js cameBack): each loses what the other copy had it planned on before that.
+ *
+ * The same copy gives the same result on every device: the loop's clock is the plan's own stamps,
+ * not this device's. What changed is stamped one past what it replaces, so it wins over the copy
+ * still naming the routine, loses to any later change, and a second merge finds nothing to do.
+ * Returns the sync keys it changed. Mutates `s`.
+ */
+export function settleArchive(s, { today = todayISO(), back = [] } = {}) {
+  const stamps = s?.edited && typeof s.edited === 'object' ? s.edited : {}
+  const at = k => Number(stamps[k]) || 0
+  const jobs = (Array.isArray(s?.routines) ? s.routines : []).flatMap(r => {
+    if (!r) return []
+    if (isArchived(r)) return isPlanned(s, r.id, today) ? [{ r, since: r.archivedAt }] : []
+    const { since, may } = back.find(x => x.id === r.id) || {}
+    return may && isPlanned(s, r.id, today, may) ? [{ r, since, may }] : []
+  }).sort((a, b) => a.since - b.since || (a.r.id < b.r.id ? -1 : 1))
+  if (!jobs.length) return []
+  const was = planByKey(s)
+  // The plan as it was given, then one after the other out of it.
+  const flags = jobs.map(({ r }) => r.archivedAt)
+  for (const { r, may } of jobs) if (!may) r.archivedAt = undefined
+  const clock = since => Math.max(since, at('queue'), at('rotation'))
+  settlePass(s, today, clock(jobs[0].since))
+  jobs.forEach(({ r, since, may }, i) => {
+    offThePlan(s, r.id, { today, now: clock(since), may })
+    if (!may) r.archivedAt = flags[i]
+  })
+  return stampSettled(s, movedKeys(was, planByKey(s)))
+}
+
+/** Stamps what a merge settled by itself: one past the change it follows from. Returns `keys`. */
+export function stampSettled(s, keys) {
+  if (!keys.length) return keys
+  s.edited = { ...s.edited }
+  for (const k of keys) {
+    s.edited[k] = (Number(s.edited[k]) || 0) + 1
+    if (s.undone && k in s.undone) { s.undone = { ...s.undone }; delete s.undone[k] }
+  }
+  if (s.undone && !Object.keys(s.undone).length) delete s.undone
+  return keys
+}
+
+// What the archive took out of the plan follows from the archive, not from a choice of its own: a
+// day another device planned before it, unseen here, is the later word on that day, and only the
+// routine comes off it (settleArchive). The marker is an Undo's (sync-merge.js "Undo", FOLLOWS), open
+// at the end; the save stamps it.
+function markFollowing(s, was) {
+  const undone = { ...s.undone }
+  for (const k of movedKeys(was, planByKey(s))) {
+    const at = Number(s.edited?.[k]) || 0, m = undone[k]
+    undone[k] = [Array.isArray(m) && m[1] === FOLLOWS && (m.length < 3 || Number(m[2]) === at) ? m[0] : at, FOLLOWS]
+  }
+  if (Object.keys(undone).length) s.undone = undone
+}
+
+function offWeekdays(week, id, may = () => true) {
+  const days = Object.keys(week || {}).filter(d => [].concat(week[d]).includes(id) && may(`week.${d}`))
   for (const d of days) {
     const left = [].concat(week[d]).filter(x => x !== id)
     if (left.length) week[d] = left; else delete week[d]
@@ -261,7 +352,7 @@ export function restoreRoutine(s, snap) {
     // Another routine of that date deleted since stays out: only what is there now, and this one.
     const back = overrideIds(was).filter(x => x === id || s.routines.some(r => r.id === x))
     const left = back.filter(x => x !== id)
-    if (cur == null || (left.length && same(overrideIds(cur), left))) s.dayPlan[iso] = back.length > 1 ? back : back[0]
+    if (cur == null || (left.length && same(overrideIds(cur), left))) s.dayPlan[iso] = Array.isArray(was) ? back : back[0]
   })
   if (snap.seqAt >= 0 && Array.isArray(s.rotation?.sequence)) {
     s.rotation = { ...s.rotation, sequence: putBack(s.rotation.sequence, snap.seqAt, id) }

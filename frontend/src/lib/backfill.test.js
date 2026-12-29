@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { workoutsOn, backfillStart, backfillEnd, insertChronological, completeBackfill, markAllSetsDone, historyAsOf, sessionHistory } from './backfill.js'
+import { workoutsOn, backfillStart, backfillEnd, insertChronological, completeBackfill, markAllSetsDone, historyAsOf, historyOn, sessionHistory } from './backfill.js'
 
 const w = (id, d, start = 0) => ({ id, d, start })
 
@@ -109,6 +109,16 @@ describe('historyAsOf', () => {
     expect(Object.keys(S.exWeights)).toHaveLength(3)
     expect(view.unit).toBe('kg')
     expect(historyAsOf({}, { d: '2026-01-03' })).toMatchObject({ workouts: [], exWeights: {} })
+  })
+})
+
+describe('historyOn', () => {
+  it('a working weight confirmed after the day is left out, with a later workout or without one', () => {
+    const S = { workouts: [], exWeights: { bench: { w: 150, d: '2026-12-12' }, row: { w: 60, d: '2026-12-10' }, curl: { w: 12 } } }
+    for (const workouts of [[], [{ id: 'x', d: '2026-12-12', start: 1, entries: [] }]]) {
+      expect(historyOn({ ...S, workouts }, '2026-12-10').exWeights).toEqual({ row: { w: 60, d: '2026-12-10' }, curl: { w: 12 } })
+    }
+    expect(historyOn(S, '2026-12-12')).toBe(S)
   })
 })
 

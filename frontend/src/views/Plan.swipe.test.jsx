@@ -231,7 +231,7 @@ describe('the loop', () => {
     const dayPlan = { '2099-01-01': ['b', 'c'], '2099-01-02': ['a', 'b'] }
     mount('schedule', { ...clone(loop), dayPlan })
     act(() => { takeOutOfLoop('b', setSeq, ['a', 'b', 'c'], 'My loop') })
-    expect(S().dayPlan).toEqual({ '2099-01-01': 'c', '2099-01-02': 'a' })
+    expect(S().dayPlan).toEqual({ '2099-01-01': ['c'], '2099-01-02': ['a'] })
     const pending = useUI.getState().toastAction
     act(() => useStore.getState().update(s => { s.dayPlan['2099-01-02'] = 'rest' }))
     act(() => pending.run())

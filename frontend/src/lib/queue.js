@@ -144,11 +144,15 @@ export function queueNext(S, iso, today) {
 export const overrideIds = v => (Array.isArray(v) ? v : [v])
   .filter((id, i, all) => typeof id === 'string' && id !== '' && id !== 'rest' && all.indexOf(id) === i)
 
-/** An override without `ids`, as it is stored: a list, one id, or undefined when none is left. */
+/**
+ * An override without `ids`, as it is stored, or undefined when none is left. A list stays a list,
+ * of one too: it is the whole day as written, where one id alone may be a coach session with the
+ * weekday's own routines beside it (overrideOn).
+ */
 export const overrideWithout = (v, ids) => {
-  if (!overrideIds(v).some(id => ids.includes(id))) return v
   const left = overrideIds(v).filter(id => !ids.includes(id))
-  return left.length > 1 ? left : left[0]
+  if (left.length === overrideIds(v).length) return v
+  return left.length ? left : undefined
 }
 
 /**
