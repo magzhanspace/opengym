@@ -2,7 +2,7 @@
 // assistant (find_substitutes, mcp/src/gym-tools.js). Which exercises come close is decided in one
 // place, lib/exercise-substitutes.js; here is what the place has for them and whether the weight the
 // user works at can be made there.
-import { allExercises, exerciseOf, isAssisted, isCardio } from './exercises.js'
+import { allExercises, exerciseOf, isAssisted, isCardio, isDistanceEx, isHold } from './exercises.js'
 import { relatedSubstitutes, substituteTiers, suggestedSubstitutes } from './exercise-substitutes.js'
 import { sameMuscleFirst } from './similar-exercises.js'
 import { ACC_V, ALL_EQUIPMENT, accessoriesOf, activeProfile, cleanKit, exAvailable, kitOf, profileEquipment } from './equipment.js'
@@ -107,10 +107,13 @@ function loadAt(P, ex, last, from, logged) {
   return out
 }
 
+// What a set of it is counted in, when that is not reps: a weight carried for 40 m is none to do ten of.
+const countedIn = ex => (isHold(ex) ? { mode: 'time' } : isCardio(ex) ? { mode: 'cardio' } : isDistanceEx(ex) ? { mode: 'distance' } : {})
+
 const about = (P, ex, done, from, logged) => {
   const missing = missingFor(P, ex), b = done.get(ex.id)
   return {
-    id: ex.id, name: ex.n, equipment: ex.eq || null, target: ex.tg || null, ...(ex.custom ? { custom: true } : {}),
+    id: ex.id, name: ex.n, equipment: ex.eq || null, target: ex.tg || null, ...countedIn(ex), ...(ex.custom ? { custom: true } : {}),
     available: !missing.length && exAvailable(P, ex), ...(missing.length ? { missing } : {}),
     ...(isCardio(ex.id) ? {} : loadTypeFields(loadTypeOf(P, ex.id))), ...loadAt(P, ex, b, from, logged),
     done_before: !!b, ...(b ? { last_done: b.date, times_done: b.times } : {}),
