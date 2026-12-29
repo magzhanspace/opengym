@@ -9,7 +9,7 @@ import { autoHoldsFor, forecastHolds, nextAutoHold } from '../lib/auto-holds.js'
 import { EXIDX, exOr, betterWeight, isAssisted } from '../lib/exercises.js'
 import { bestsFor, lastRowFor, oddValues } from '../lib/typo-check.js'
 import { usesBar } from '../lib/bar.js'
-import { loadKindFor, baseWeightFor, inventoryFor, rowLoad, sameLoad, plateDelta, dropGrid } from '../lib/plates.js'
+import { plateLoadFor, sameLoad, plateDelta, dropGrid } from '../lib/plates.js'
 import { plateText } from '../lib/plate-text.js'
 import { effectiveRoutines, effectiveRoutineIds, lastEntryFor, bestWeightFor, bestWeightForEntry, freestyleConfig, pickedExerciseConfig, setsDoneActive, setUnitsTotal, supersetUnits, unitOf, setLabel, modeOf, isBw, isPerSide, repStep, EFFORT, effortOf, stepEffort, capEffort, cascadeWeight, liveReramp, insertWarmupRow, barFloor, makeWarmupAt, canBeWarmup, makeWorkAt, removeRowAt, removeLastSet, setSpanAt, copyRowAt, copySpanAt, insertRowAt, pairAdjacent, unpairSuperset, cleanupSg, applyIntensifierPlan, pinnedNoteFor, exNoteFor, setsRepsOf, sessionVolume } from '../lib/history.js'
 import { cleanNum, fmtNum, fmtPlate, fmtVol, fmtWeight, exerciseNameText, fmtDate, fmtDaysAgo, todayISO, exCount, DAYN } from '../lib/format.js'
@@ -59,6 +59,7 @@ import { rpeAs } from '../lib/programmes.js'
 import { buildPlannedEntry, buildSessionEntry, plannedConfigOf, builtOutOfProgression } from '../lib/session-start.js'
 import { routineChangesFromEntry, updateRoutineFromEntry, routineSlotIndex, ownWarmupsChange, keepOwnWarmups, replaceSlotExercise } from '../lib/routines.js'
 import { ownRowsLine } from '../lib/warmup-ramp.js'
+import { targetEffort } from '../lib/target-effort.js'
 import { splitLabel } from '../lib/gym-split.js'
 import { sessionNoProg, setSessionNoProg, setEntryNoProg, joinSessionNoProg } from '../lib/session-noprog.js'
 import { glyphOf } from '../lib/glyphs.js'
@@ -75,7 +76,8 @@ import { MUSCLE_NAME } from '../lib/muscles.js'
 import FocusView from './FocusView.jsx'
 import { startOrPreview, startPlanned } from '../components/StartSheets.jsx'
 import { isPaused, canPause, pauseWorkout, resumeWorkout } from '../lib/workout-pause.js'
-import { entryDbLoad, bellsIn, ownedWeightsFor, stepOwned } from '../lib/dumbbells.js'
+import { entryLoadType, loadColumn } from '../lib/load-type.js'
+import { entryDbLoad, isBellEx, bellsIn, ownedWeightsFor, stepOwned, withStampOf } from '../lib/dumbbells.js'
 import { sessionGymView, gymsOf, activeGym, gymLabel, switchGym, reRoundOpenSets } from '../lib/gym-inventory.js'
 import { gymNoteFor } from '../lib/journal.js'
 import { exView, viewEntry, inEntryUnit, shownWeight } from '../lib/ex-unit.js'
@@ -376,9 +378,11 @@ function ExerciseBlock({ entryIdx, compact, listed, dense, editing, onToggle, on
   const planLine = (() => {
     if (!planned) return null
     const today = entry.target || {}
+    // The effort the plan asks for, beside its reps: "Plan: 3 × 8 · aim for RIR 2".
+    const aim = targetEffort(today) ? ' · ' + t('aim for {0}', targetEffort(today)) : ''
     // A pyramid reads as its targets, as on the routine row: "12 · 8 · 6 · Max · 12", never the
     // set count times the first target (#367). Its rows are the plan; nothing moves them.
-    if (isPyramid(today)) return <div className="small dim planline" style={{ marginBottom: 4 }}>{t('Plan: {0}', pyramidLabel(today.pyramid))}</div>
+    if (isPyramid(today)) return <div className="small dim planline" style={{ marginBottom: 4 }}>{t('Plan: {0}', pyramidLabel(today.pyramid))}{aim}</div>
     const todaySets = today.sets || planned.sets || 1
     const inPlan = timed
       ? today.sec == null || today.sec === planned.sec
@@ -395,7 +399,7 @@ function ExerciseBlock({ entryIdx, compact, listed, dense, editing, onToggle, on
     const note = [todayBits.length && t('today {0}', todayBits.join(' · ')), !shape && entry.carried && t('reps from your last session')].filter(Boolean).join(' · ')
     return <div className="small dim planline" style={{ marginBottom: 4 }}>
       {/* A session stamped before `planned` kept a carry's metres: today's, not the 20 m default. */}
-      {t('Plan: {0}', setsRepsOf({ ...(mode === 'distance' && today.m > 0 ? { m: today.m } : {}), ...planned, mode }) + (planW ? ' · ' + fmtWeight(planW, S.unit) : ''))}{note ? ' · ' + note : ''}
+      {t('Plan: {0}', setsRepsOf({ ...(mode === 'distance' && today.m > 0 ? { m: today.m } : {}), ...planned, mode }) + (planW ? ' · ' + fmtWeight(planW, S.unit) : ''))}{aim}{note ? ' · ' + note : ''}
     </div>
   })()
   // What the rows are held against (#173): the last time in this routine (#216), or the best set
@@ -452,9 +456,10 @@ function ExerciseBlock({ entryIdx, compact, listed, dense, editing, onToggle, on
   const stepLoad = (v, step, dir) => { const c = cleanNum(v, step); return owned ? stepOwned(owned, c, dir) : stepWeight(c, step, dir) }
   // The weight column says what a dumbbell weight means when the exercise has said (#474): one
   // bell or both together. A one-arm exercise holds one bell, so its plain heading is already true.
-  const bells = !bw && bellsIn(cfg) === 2 ? meaning : 'as'
-  const loadCol = { f: 'w', step: loadStep, dec: true, hd: bw ? t('Added ({0})', S.unit)
-    : bells === 'each' ? t('Each ({0})', S.unit) : bells === 'total' ? t('Both ({0})', S.unit) : t('Weight ({0})', S.unit) }
+  // The same for anything else that has said (lib/load-type.js): per side, help from the machine.
+  const oneBell = isBellEx(ex) && bellsIn(cfg) === 1
+  const known = oneBell ? null : loadColumn(entryLoadType(entry).mode, S.unit, isBellEx(ex))
+  const loadCol = { f: 'w', step: loadStep, dec: true, hd: bw ? t('Added ({0})', S.unit) : known || t('Weight ({0})', S.unit) }
   // The reps column is the total in every mode, unilateral included — the stepper walks in
   // twos there so the number you land on is one you can actually split evenly.
   const repCol = { f: 'r', step: repStep(cfg), dec: false, hd: t('Reps') }
@@ -533,10 +538,10 @@ function ExerciseBlock({ entryIdx, compact, listed, dense, editing, onToggle, on
   // `i` for a set and `i:dN` for its N-th drop; a rest-pause burst keeps the set's weight, so it
   // is not in the sequence.
   const plateLoading = mode === 'reps' && !editing
-  const loadKind = plateLoading ? loadKindFor(S, cfg) : 'none'
-  const base = baseWeightFor(S, entry.id)
+  const loads = plateLoadFor(S, cfg)
+  const loadKind = plateLoading ? loads.kind : 'none'
+  const base = loads.base
   const loadSeq = loadKind === 'none' ? [] : (() => {
-    const inv = inventoryFor(S)
     const out = []
     entry.sets.forEach((s, i) => {
       let w = s.w
@@ -545,8 +550,8 @@ function ExerciseBlock({ entryIdx, compact, listed, dense, editing, onToggle, on
         if (L && R && L !== R) return
         w = L || R
       }
-      out.push({ key: String(i), load: rowLoad(loadKind, w, base, inv) })
-      dropsOf(s).forEach((d, di) => out.push({ key: i + ':d' + di, load: rowLoad(loadKind, d.w, base, inv) }))
+      out.push({ key: String(i), load: loads.of(w) })
+      dropsOf(s).forEach((d, di) => out.push({ key: i + ':d' + di, load: loads.of(d.w) }))
     })
     return out
   })()
@@ -2091,7 +2096,8 @@ function ActiveWorkout() {
         const doneWork = activeEntry.sets.filter(x => logged(x) && !isWarmupRow(x))
         const freshWarm = fresh.filter(isWarmupRow)
         const freshWork = fresh.filter(x => !isWarmupRow(x))
-        activeEntry.target = built.target
+        // What is ticked keeps what its numbers mean, also when the choice changed since (load-type.js).
+        activeEntry.target = doneWork.length && activeEntry.target?.loadType ? withStampOf(built.target, activeEntry.target) : built.target
         activeEntry.plan = built.plan
         activeEntry.planned = built.planned
         if (built.carried) activeEntry.carried = true

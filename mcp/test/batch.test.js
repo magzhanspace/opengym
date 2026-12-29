@@ -145,7 +145,7 @@ test('the key stands for the changes: a yes or a revision given with them is not
 test('every write tool but the named ones can be in a batch', async () => {
   const { collectWrite } = await import('../src/write-core.js')
   const out = new Set([...SESSION_TOOLS.map(t => t.name), 'batch', 'undo_last_change'])
-  const params = { confirm: true, expected_revision: 7, name: 'x', routine_id: 'r1', workout_id: 'w1', exercise: '0025', exercises: [], days: {}, operations: [] }
+  const params = { confirm: true, expected_revision: 7, name: 'x', favourite: true, routine_id: 'r1', workout_id: 'w1', exercise: '0025', exercises: [], days: {}, operations: [] }
   for (const t of ALL_TOOLS.filter(t => t.schema.idempotency_key && !out.has(t.name))) {
     expect((await collectWrite(() => t.handler(params, { env: api.env }))).write?.change, t.name).toBeTypeOf('function')
   }

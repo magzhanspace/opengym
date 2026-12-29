@@ -25,7 +25,8 @@ const MODULES = [
   'history.js', 'muscles.js', 'onerm.js', 'progression.js', 'queue.js',
   'import-csv.js', 'log-workout.js', 'finish-workout.js', 'dumbbells.js', 'backfill.js', 'workout-date.js', 'sync-merge.js',
   'routine-write.js', 'routines.js', 'routine-from-session.js',
-  'session-ids.js', 'entry-ops.js', 'workout-patch.js', 'session-ops.js', 'day-plan.js'
+  'session-ids.js', 'entry-ops.js', 'workout-patch.js', 'session-ops.js', 'day-plan.js',
+  'load-type.js', 'exercise-aliases.js', 'favourites.js'
 ]
 
 let failed = 0

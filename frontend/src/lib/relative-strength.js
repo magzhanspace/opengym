@@ -13,7 +13,7 @@ import { entriesForExercise, metricRowsForEntry, workoutAt } from './history.js'
 import { onLifter } from './structuralBalance.js'
 import { isSideSet } from './workout-model.js'
 import { estimate1RM, formulaOf } from './onerm.js'
-import { currentDbLoad, workoutAs, isBellEx } from './dumbbells.js'
+import { workoutAs } from './dumbbells.js'
 
 const DAY = 86400000
 // A weigh-in further than this from a workout says nothing about that day.
@@ -65,7 +65,9 @@ export function relativeSeries(S, exId, { basis = 'e1rm', formula = formulaOf(S)
   // Dumbbells and kettlebells are read as the total of both bells, whatever the exercise is set to
   // for its own display: body weight is one number, so the load it is divided into must be the
   // whole load, not the weight of one bell. One-arm work has one bell and so no conversion.
-  const as = isBellEx(exId) ? 'total' : currentDbLoad(S, exId)
+  // The same for a lift logged per side: both sides and the bar (lib/load-type.js). A weight nobody
+  // gave a meaning is never converted, so everything else reads as it stands.
+  const as = 'total'
   for (const workout of S.workouts || []) {
     const t = workoutAt(workout)
     // The weigh-in the workout was logged at wins; the log fills in for older workouts.

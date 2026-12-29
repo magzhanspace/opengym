@@ -29,6 +29,7 @@ export const TOOL_NEEDS = {
   delete_workout: all(W2, D),
   create_routine: all(P2), update_routine: all(P2), delete_routine: all(P2, D),
   set_day_plan: all(P2), pin_session: all(P2), skip_session: all(P2), move_day_plan: all(P2), update_week_plan: all(P2),
+  set_exercise_settings: all(G),
   // The server shows only the changes of the categories the token reads, and undoes only what it may write.
   list_changes: all(any(W, P, ['bodyweight', 'view'], ['measurements', 'view'], ['notes', 'view'], L)),
   undo_last_change: all(any(W2, P2, ['bodyweight', 'apply'], ['measurements', 'apply'], ['notes', 'apply'], G, L2)),
@@ -72,7 +73,7 @@ export function toolAllowed(name, scopes) {
   return !!TOOL_NEEDS[name] && !missingOf(TOOL_NEEDS[name], scopes).length
 }
 
-// Deleting and the gyms are on or off there: Settings shows "Allowed", not a level.
+// Deleting, and exercise settings and gyms, are on or off there: Settings shows "Allowed", not a level.
 const say = ([cat, lv]) => `${CATEGORY_LABEL[cat] || cat} at "${cat === 'delete' || cat === 'setup' ? 'Allowed' : LEVEL_LABEL[lv] || lv}"`
 const WHERE = 'openGym → Settings → Integrations → API tokens, on the token or connection this assistant uses'
 
@@ -115,6 +116,7 @@ const GROUPS = [
   ['change one day or the week without touching the templates: set_day_plan, pin_session, skip_session, move_day_plan, update_week_plan', 'set_day_plan'],
   ['change the templates: create_routine, update_routine', 'update_routine'],
   ['delete a routine: delete_routine', 'delete_routine'],
+  ['say how the weight of an exercise is counted, its other names and favourites: set_exercise_settings', 'set_exercise_settings'],
   ['see what was changed: list_changes', 'list_changes'],
   ['take a change back: undo_last_change', 'undo_last_change'],
   ['save several of these changes as one, all or none: batch', 'batch'],

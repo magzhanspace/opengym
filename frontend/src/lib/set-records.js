@@ -20,7 +20,7 @@ import { isWarmupRow, isSideSet } from './workout-model.js'
 import { metricRowsForEntry, workoutAt, bestWeightFor } from './history.js'
 import { isAssisted, beatsWeight } from './exercises.js'
 import { estimate1RM, best1RM, weightedEstimate, FORMULAS, DEFAULT_FORMULA, REP_CAP } from './onerm.js'
-import { historyAs } from './dumbbells.js'
+import { historyAs, loadBaseOf } from './dumbbells.js'
 import { t, tn } from './i18n.js'
 
 export const RECORD_KINDS = ['weight', 'reps', 'e1rm', 'volume']
@@ -59,7 +59,8 @@ export function recordBaseline(H, exId, { as = 'as', formula = DEFAULT_FORMULA }
   if (!Array.isArray(ws) || exId == null) return emptyBaseline(exId)
   let byKey = cache.get(ws)
   if (!byKey) { byKey = new Map(); cache.set(ws, byKey) }
-  const key = exId + '|' + as + '|' + formula
+  // Per side, a load logged as a total is read less the base, so the base is part of the question.
+  const key = exId + '|' + as + '|' + formula + (as === 'per_side' ? '|' + loadBaseOf(H, exId) : '')
   if (byKey.has(key)) return byKey.get(key)
   const view = historyAs(H, exId, as)
   const points = []

@@ -67,14 +67,14 @@ const capStamps = m => {
 const OWN_MERGE = new Set([
   '_ts', '_rev', '_wid', '_wids', '_unstamped', '_prior', 'active', 'unit', 'unitSet', 'resetAt', 'resetIds', 'deleted', 'edited', 'undone', 'routineOrder',
   'workouts', 'routines', 'customEx', 'equipProfiles', 'gymCards', 'bodyweight', 'measurements', 'favEx',
-  'exWeights', 'balanceOverrides', 'loadKind', 'plates', 'dbLoad', 'dumbbells', 'stackWeights', 'exUnit', 'dayNotes', 'dayPhotos', 'exMerged', 'exGym', 'sessionTargets', 'exMedia', 'recoverySessions', 'gymNotes', 'journalFolders', 'dayForm', 'activities', 'bodyNotes',
+  'exWeights', 'balanceOverrides', 'loadKind', 'plates', 'dbLoad', 'loadType', 'dumbbells', 'stackWeights', 'exUnit', 'dayNotes', 'dayPhotos', 'exMerged', 'exGym', 'sessionTargets', 'exMedia', 'recoverySessions', 'gymNotes', 'journalFolders', 'dayForm', 'activities', 'bodyNotes',
 ]);
 // `modules` (frontend lib/modules.js) per module, as the app stamps it.
 export const PER_KEY = new Set(['week', 'dayPlan', 'exNotes', 'barWeights', 'exAliases', 'exShownName', 'programmes', 'modules']);
 // The maps whose every entry carries its own edit time (sync-merge.js STAMPED_MAPS): merged per
 // key by the app, so never stamped here as a whole setting. dayNotes is a note per day off,
 // dayPhotos a progress photo filed under a day (#557), one entry per photo.
-export const STAMPED_MAPS = ['balanceOverrides', 'loadKind', 'plates', 'dbLoad', 'dumbbells', 'stackWeights', 'exUnit', 'dayNotes', 'dayPhotos', 'exMerged', 'exGym', 'sessionTargets', 'exMedia', 'recoverySessions', 'gymNotes', 'journalFolders', 'dayForm', 'activities', 'bodyNotes'];
+export const STAMPED_MAPS = ['balanceOverrides', 'loadKind', 'plates', 'dbLoad', 'loadType', 'dumbbells', 'stackWeights', 'exUnit', 'dayNotes', 'dayPhotos', 'exMerged', 'exGym', 'sessionTargets', 'exMedia', 'recoverySessions', 'gymNotes', 'journalFolders', 'dayForm', 'activities', 'bodyNotes'];
 const ENTRY_META = new Set(['id', '_ts', '_f', '_u']);
 const ENTRY_LISTS = ['routines', 'customEx', 'equipProfiles', 'gymCards', 'workouts'];
 
@@ -572,16 +572,18 @@ function keepHeld(next, now) {
   }
 }
 
-// A note on how you feel (frontend lib/body-notes.js), for every writer: an app from before these
-// notes stamps its changes and knows nothing of this map, so its merge keeps its own older copy
-// whole and pushed it over a note written or resolved elsewhere. Per note the later one stays. A
-// note taken back is an entry with only its time, so one that is missing was never removed.
-const KEEP_LATER = ['bodyNotes'];
-function keepLater(cur, next) {
-  for (const f of KEEP_LATER) {
-    if (!isMap(cur[f])) continue;
-    const m = isMap(next[f]) ? next[f] : (next[f] = {});
-    for (const [k, v] of Object.entries(cur[f])) if (!Object.hasOwn(m, k) || (Number(v?._ts) || 0) > (Number(m[k]?._ts) || 0)) m[k] = clone(v);
+// Step 4: how a weight is counted (S.loadType) is newer than some apps still in use, whose merge
+// after a 409 takes such a map whole from the copy it held. A choice stored later than the one sent
+// stays, for a writer that stamps too; every newer app raises the stamp of what it changes
+// (load-type.js). Not for one merged into another exercise: that choice went with it.
+// The notes on how you feel (S.bodyNotes, frontend lib/body-notes.js) the same way: one taken back is
+// an entry with only its time, so one that is missing was never removed.
+function keepLaterChoice(cur, next, f) {
+  if (!isMap(cur[f])) return;
+  const at = x => Number(x?._ts) || 0;
+  for (const [k, v] of Object.entries(cur[f])) {
+    if (isMap(next[f]) && Object.hasOwn(next[f], k) ? at(next[f][k]) >= at(v) : next.exMerged?.[k]?.into) continue;
+    next[f] = { ...(isMap(next[f]) ? next[f] : {}), [k]: clone(v) };
   }
 }
 
@@ -633,9 +635,10 @@ export function stampPut(cur, next, { overRead = false, stamped = false, knows =
       const rec = ownRecord(next, NaN, prevOwn, prevOwn.fp);
       if (rec) next._unstamped = rec;
     }
-    keepLater(cur, next);
+    keepLaterChoice(cur, next, 'bodyNotes');
     if (!stamped && isMap(next.coach) && isMap(cur.coach)) next.coach = mergeCoach(next.coach, cur.coach);
     if (isMap(next.challenges) && isMap(cur.challenges)) next.challenges = mergeChallenges(next.challenges, cur.challenges);
+    if (!knows) keepLaterChoice(cur, next, 'loadType');
     if (before != null && content(next) !== before) report.changed = true;
   }
   keepHeld(next, t);

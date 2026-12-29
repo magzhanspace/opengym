@@ -6,10 +6,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import {
-  createToken, findToken, listTokens, revokeTokens, touchToken, scopedState, mergeScoped, cleanTokenScopes,
-  sameHash, ScopeError, TOKENS_MAX, readCategories,
-} from '../tokens.js';
+import { createToken, findToken, listTokens, revokeTokens, touchToken, scopedState, mergeScoped, cleanTokenScopes, sameHash, ScopeError, TOKENS_MAX, readCategories, SETUP_KEYS, grantsNothing } from '../tokens.js';
 
 const user = (over = {}) => ({ id: 'u1', name: 'Ana', sv: 0, ...over });
 const ownerOf = users => uid => users.find(u => u.id === uid) || null;
@@ -198,4 +195,38 @@ test('a connector access token past aexp is not found; rotateToken changes the v
   const next = rotateToken(row);
   assert.equal(findToken(db, token, () => user, 6000), null);
   assert.equal(findToken(db, next, () => user, 6000), row);
+});
+
+// P1.2, P1.5: what the profile says of an exercise is written with plans, and was never less readable.
+test('exercise settings and gyms: written with setup only, read as before', () => {
+  const ts = { _ts: 5 };
+  const S = { ...doc(), loadType: { a: { mode: 'per_side', ...ts } }, dbLoad: { b: { mode: 'each', ...ts } }, barWeights: { a: 45 }, exAliases: { a: ['Sled'] }, exShownName: { a: 'Sled' }, favEx: ['a'],
+    equipProfiles: [{ id: 'g1', name: 'Home' }], activeEquipId: 'g1', invGym: { g1: 1 }, plates: { kg: [20] }, dumbbells: { kg: [10] }, barDefaults: { kg: {} }, stackWeights: { a: [5] } };
+  assert.deepEqual(SETUP_KEYS.filter(k => !(k in S)), []);
+  for (const cat of ['workouts', 'plans', 'bodyweight', 'measurements', 'notes', 'session']) {
+    const seen = scopedState(S, { [cat]: 'view' });
+    for (const k of SETUP_KEYS) assert.equal(k in seen, k !== 'loadType' || ['workouts', 'plans', 'session'].includes(cat), cat + ' reads ' + k);
+  }
+  assert.ok('loadType' in scopedState(S, { bodyweight: 'view', setup: 'apply' }), 'whoever writes it sees it');
+  // A row from before the right has no word about it: that is off, unlike deleting.
+  const old = { workouts: 'apply', plans: 'apply', bodyweight: 'apply', measurements: 'apply', notes: 'view', session: 'apply' };
+  for (const k of SETUP_KEYS) {
+    const v = { changed: { _ts: 9 } };
+    for (const scopes of [old, { ...old, setup: 'off' }, { ...old, setup: 'view' }]) {
+      assert.throws(() => mergeScoped(S, { [k]: v }, scopes), e => e.code === 'scope' && e.need.category === 'setup' && e.need.level === 'apply', k);
+      assert.deepEqual(mergeScoped(S, { [k]: S[k] }, scopes).touched, [], k + ' sent back as read');
+    }
+    const r = mergeScoped(S, { [k]: v }, { plans: 'view', setup: 'apply' });
+    assert.deepEqual([r.next[k], r.touched], [v, ['setup']], k);
+  }
+  assert.deepEqual(mergeScoped(S, { routines: [...(S.routines || []), { id: 'new', ex: [] }] }, old).touched, ['plans'], 'what it could write it still writes');
+  assert.throws(() => mergeScoped(S, { routines: [] , week: { 1: ['r'] } }, { plans: 'view', setup: 'apply' }), e => e.need.category === 'plans', 'and setup opens no plan');
+  assert.throws(() => mergeScoped(S, { loadKind: {} }, { ...old, setup: 'apply' }), e => e.code === 'scope', 'how plates are drawn stays the app\'s');
+});
+
+test('setup is on or off, alone it is nothing to see, and an edit leaves it off unless ticked', () => {
+  assert.equal(cleanTokenScopes({ setup: 'view' }).setup, 'off');
+  assert.equal(cleanTokenScopes({ setup: 'apply' }).setup, 'apply');
+  assert.equal(cleanTokenScopes({ plans: 'apply' }).setup, 'off');
+  assert.equal(grantsNothing({ setup: 'apply' }), true);
 });

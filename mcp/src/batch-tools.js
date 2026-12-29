@@ -43,7 +43,7 @@ const named = ({ n, tool }, e) => { e.message = `${label(n, tool)}: ${e.message}
 /* What a tool shows of the object it changed, short: ids, names and plain values. A batch can hold
    25 whole routines; `verbose` and a dry run give them in full. */
 const isMap = v => !!v && typeof v === 'object' && !Array.isArray(v)
-const ID = ['id', 'gym_id', 'note_id']
+const ID = ['id', 'exercise_id', 'gym_id', 'note_id']
 const brief = v => (isMap(v) ? (ID.some(k => v[k] != null) ? Object.fromEntries([...ID, 'name', 'you_said'].filter(k => v[k] != null).map(k => [k, v[k]])) : undefined) : v)
 function short(shown) {
   const out = {}

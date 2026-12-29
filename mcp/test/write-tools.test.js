@@ -242,6 +242,19 @@ describe('found in review', () => {
     expect(api.doc.workouts[0].vol).toBe(200)
   })
 
+  test('a machine logged per side says so in the answer, and keeps the choice read first after a conflict', async () => {
+    api.doc = { ...DOC(), loadType: { 1463: { mode: 'per_side', _ts: 1 } }, barWeights: { 1463: 45 } }
+    api.script.put = [(send, s) => {
+      s.doc = { ...s.doc, loadType: { 1463: { mode: 'total', _ts: 2 } }, _wid: 'w-total' }
+      s.rev = 8
+      send(409, { error: 'conflict', rev: s.rev, state: s.doc })
+    }]
+    const r = await call({ exercises: [{ exercise: '1463', sets: [{ reps: 10, weight: 20 }] }] })
+    expect(r.exercises[0]).toMatchObject({ load_type: 'per_side', base_weight: 45 })
+    expect(api.doc.workouts[0].entries[0].target).toMatchObject({ loadType: 'per_side', loadBase: 45 })
+    expect(api.doc.workouts[0].vol).toBe(850)
+  })
+
   test('a custom assisted machine folds towards less help: more help is not a new confirmed weight', async () => {
     const own = { id: 'c-dip', n: 'Assisted Dip (mine)', custom: true, eq: 'custom', bp: 'chest', assisted: true, tg: '', desc: '' }
     api.doc = { ...DOC(), customEx: [own], exWeights: { 'c-dip': { w: 20, d: '2026-10-01' } } }

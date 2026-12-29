@@ -32,6 +32,7 @@ const ARGS = rev => ({
   log_bodyweight: { date: '2026-10-14', weight: 80.4 }, delete_bodyweight: { date: '2026-10-13', confirm: true },
   log_measurements: { date: '2026-10-14', values: { waist: 84 } }, delete_measurements: { date: '2026-10-14', confirm: true },
   create_exercise: { name: 'Rights sled', body_part: 'upper legs', equipment: 'barbell' }, update_exercise: { exercise: 'Rights sled', description: 'x' },
+  set_exercise_settings: { exercise_id: '0025', favourite: true },
 })
 const BELOW = { apply: 'view', view: 'off' }
 
@@ -92,8 +93,8 @@ describe.skipIf(!HAVE_API)('the right of every tool', () => {
         if (some[0][0] === 'delete') expect(error.hint).toContain('Delete entries at "Allowed"')
         expect(disk(), tool).toEqual(before)
       }
-      // An undo takes the right to what the change touched: the last one here was to the plan.
-      await allow({ notes: 'view', ...grant, ...(tool === 'undo_last_change' ? { plans: 'apply' } : {}) })
+      // An undo takes the right to what the change touched: the last one here was to an exercise's settings.
+      await allow({ notes: 'view', ...grant, ...(tool === 'undo_last_change' ? { setup: 'apply' } : {}) })
       const r = await ai(tool, args)
       expect(JSON.stringify(r), tool).not.toMatch(/ESCOPE|"scope"/)
     })

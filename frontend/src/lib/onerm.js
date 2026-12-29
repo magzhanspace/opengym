@@ -1,7 +1,7 @@
 import { isAssisted } from './exercises.js'
 import { isSideSet } from './workout-model.js'
 import { entriesForExercise, metricRowsForEntry, workoutAt } from './history.js'
-import { currentDbLoad, entryDbLoad, workoutAs } from './dumbbells.js'
+import { currentDbLoad, entryDbLoad, loadBaseOf, workoutAs } from './dumbbells.js'
 // Estimated one-rep max (issue #18, extended issue #155).
 //
 // Deliberately knows nothing about the exercise database: an estimate needs a weight AND a
@@ -170,8 +170,9 @@ function bestSetOfEntries(entries, formula = DEFAULT_FORMULA) {
 export function e1rmSeries(S, exId, formula = formulaOf(S), as = currentDbLoad(S, exId)) {
   if (isAssisted(exId)) return []
   const pts = []
+  const base = as === 'per_side' ? loadBaseOf(S, exId) : null
   ;(S.workouts || []).forEach(w => {
-    const best = bestSetOfEntries(entriesForExercise(workoutAs(w, exId, as), exId), formula)
+    const best = bestSetOfEntries(entriesForExercise(workoutAs(w, exId, as, base), exId), formula)
     if (best) pts.push({ t: workoutAt(w), d: w.d, y: best.est, w: best.w, r: best.r })
   })
   return pts
