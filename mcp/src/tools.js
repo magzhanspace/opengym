@@ -23,7 +23,7 @@ import { daySource } from '../../frontend/src/lib/day-plan.js'
 import { exOr, registerCustom, allExercises, searchExercises as findExercises, similarExercises, matchGaps, CATEGORIES } from '../../frontend/src/lib/exercises.js'
 import { isWarmupRow, isFailureSet, isSideSet, hasCompletedWork } from '../../frontend/src/lib/workout-model.js'
 import {
-  bestSetOf, best1RM, e1rmSeries, DEFAULT_FORMULA, REP_CAP
+  best1RM, e1rmSeries, DEFAULT_FORMULA, REP_CAP
 } from '../../frontend/src/lib/onerm.js'
 import { loadOfWorkouts, rankOf, levelsOf } from '../../frontend/src/lib/muscles.js'
 import { policyFor, profileRule } from '../../frontend/src/lib/progression.js'
@@ -36,6 +36,7 @@ import { syncKeyOf } from '../../frontend/src/lib/workout-date.js'
 import { workoutsNamed } from '../../frontend/src/lib/workout-patch.js'
 import { slotFields } from '../../frontend/src/lib/routine-write.js'
 import { loadTypeOf, loadTypeFields } from '../../frontend/src/lib/load-type.js'
+import { readingOf } from '../../frontend/src/lib/dumbbells.js'
 import { withOwnNames, namesOf, traitsOf } from './exercise-names.js'
 
 /* ---------- helpers ---------- */
@@ -114,7 +115,7 @@ export function entryView(e, S, speedUnit = speedUnitOf(S)) {
 const formVideos = e => (Array.isArray(e?.sets) ? e.sets.reduce((n, s) => n + setVideosOf(s).length, 0) : 0)
 
 // Best estimate per exercise, mirroring the UI's PR table: every eligible set across history, biggest wins.
-// It asks bestSetOf() rather than scanning the rows here, so this table and the per-exercise answer of
+// It asks best1RM() rather than scanning the rows here, so this table and the per-exercise answer of
 // estimate_1rm are the same reading of the same history. They were not while this scanned: a unilateral
 // set is one row carrying both sides, so the row's `r` is L+R and went over the rep cap while bestSetOf
 // read each side's own reps, and a row with one side still unchecked is not `done` here but is completed
@@ -126,18 +127,21 @@ function prTable(S, formula) {
   const byId = new Map()
   for (const w of (S.workouts || [])) {
     for (const e of (w.entries || [])) {
-      const best = bestSetOf(e, formula)
-      if (!best) continue
-      const prev = byId.get(e.id)
-      if (!prev || best.est > prev.est) {
-        const ex = exerciseOf(e.id, S)
-        // exId as well as exName: the consumer needs an id, not a name — exOr() treats any
-        // string as both, so passing exName where exId belongs would silently "work" wrong.
-        byId.set(e.id, { exId: e.id, exName: ex.n, bp: ex.bp || null, est: best.est, w: best.w, r: best.r, date: w.d })
-      }
+      if (byId.has(e.id)) continue
+      const best = best1RM(S, e.id, formula)
+      const ex = exerciseOf(e.id, S)
+      // exId as well as exName: the consumer needs an id, not a name — exOr() treats any
+      // string as both, so passing exName where exId belongs would silently "work" wrong.
+      byId.set(e.id, best && { exId: e.id, exName: ex.n, bp: ex.bp || null, est: best.est, w: best.w, r: best.r, date: best.d, ...meantNow(S, e.id) })
     }
   }
-  return [...byId.values()].sort((a, b) => b.est - a.est)
+  return [...byId.values()].filter(Boolean).sort((a, b) => b.est - a.est)
+}
+// What the numbers of an estimate mean, where a weight is not simply the load: the history is read in
+// it (frontend/src/lib/dumbbells.js readingOf). Said only for an exercise whose weight has a meaning.
+function meantNow(S, id) {
+  const { as, base } = readingOf(S, id)
+  return as === 'as' ? {} : loadTypeFields({ mode: as === 'each' ? 'per_hand' : as, base })
 }
 
 /* ---------- the 8 tools ---------- */
@@ -584,6 +588,7 @@ export const estimate1rm = {
         exercise: { id: exercise_id, name: ex.n, body_part: ex.bp || null, ...(unknown ? { unknown: true } : {}) },
         formula: f,
         formula_note: `Estimates use the ${f} formula. Cap at ${REP_CAP} reps applies; r=1 is treated as the measurement, not an estimate.`,
+        ...meantNow(S, exercise_id),
         best: best ? { est: best.est, w: best.w, r: best.r, date: best.d } : null,
         no_estimate_reason: best ? null
           : trainedAtAll

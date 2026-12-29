@@ -2,14 +2,19 @@
 // the suggestion comparing like with like, and nothing logged before it read any differently.
 import { describe, expect, it } from 'vitest'
 import { canHaveBase, entryLoadType, loadColumn, loadTypeFields, loadTypeOf, loadTypesFor, setLoadType, weightHeading } from './load-type.js'
-import { currentDbLoad, entryAs, historyAs, withMeaning } from './dumbbells.js'
+import { currentDbLoad, entryAs, entryReading, historyAs, withMeaning } from './dumbbells.js'
 import { setLabel, workoutVolume, bestWeightFor } from './history.js'
 import { exerciseHistory } from './exercise-history.js'
-import { best1RM } from './onerm.js'
+import { best1RM, bestSetOf, e1rmSeries } from './onerm.js'
 import { buildPlannedEntry } from './session-start.js'
 import { buildCompletedWorkout } from './finish-workout.js'
 import { buildLoggedWorkout } from './log-workout.js'
-import { convertStateUnit } from './units.js'
+import { basesInUnit, convertStateUnit } from './units.js'
+import { patchWorkout } from './workout-patch.js'
+import { isWeightPr, sessionPrs } from './finish-workout.js'
+import { rebuildPrHistory } from './workout-date.js'
+import { recordBaseline, entryRecords } from './set-records.js'
+import { storedEntry, viewEntry } from './ex-unit.js'
 import { mergeStates, stampChange } from './sync-merge.js'
 import { stampPut } from '../../../api/sync-stamps.js'
 import { mergeExercise, undoMerge } from './exercise-merge.js'
@@ -81,7 +86,7 @@ describe('a workout logged before the choice', () => {
   const cfg = id => ({ id, sets: 2, reps: 8, weight: 60, mode: 'reps', prog: 'linear' })
   const read = (S, id) => {
     const as = currentDbLoad(S, id), H = historyAs(S, id, as), h = exerciseHistory(S, id)
-    const { target: { loadType: _t, loadBase: _b, dbLoad: _d, ...target }, sets } = buildPlannedEntry(S, cfg(id), null, {})
+    const { target: { loadType: _t, loadBase: _b, loadUnit: _u, dbLoad: _d, ...target }, sets } = buildPlannedEntry(S, cfg(id), null, {})
     return { volume: S.workouts.map(w => workoutVolume(w)), best: bestWeightFor(H, id), e1rm: best1RM(H, id), history: [h.best, h.sessions.map(s => [s.volume, s.value, s.pr])], next: { target, sets: sets.filter(s => s.phase !== 'warmup' && !s.warmup) } }
   }
   for (const [id, modes] of [[PRESS, ['total', 'per_side', 'per_hand', 'bodyweight_plus']], [SQUAT, ['total', 'per_side']], [LEVER, ['per_side', 'per_hand']], [BELL, ['total', 'per_hand']]]) {
@@ -190,6 +195,73 @@ describe('kg and lb', () => {
     expect(lb.workouts[0].entries[0].target.loadBase).toBeCloseTo(99.2, 0)
     expect(workoutVolume(lb.workouts[0]) / workoutVolume(S.workouts[0])).toBeCloseTo(2.2046, 1)
     expect(S.workouts[0].entries[0].target.loadBase).toBe(45)
+  })
+})
+
+describe('records and the 1RM compare the same load', () => {
+  // The whole load: 120, then 40 a side on a frame of 45 = 125, then 45 a side on one of 20 = 110.
+  const total = workout('2026-12-01', [entry(PRESS, [set(120, 8)], { loadType: 'total' })])
+  const heavy = { ...workout('2026-12-08', [entry(PRESS, [set(40, 8)], { loadType: 'per_side', loadBase: 45 })]), prs: [PRESS] }
+  const light = workout('2026-12-15', [entry(PRESS, [set(45, 8)], { loadType: 'per_side', loadBase: 20 })])
+  const S = (...ws) => choose(state(ws, { barWeights: { [PRESS]: 45 } }), PRESS, 'per_side')
+  it('moving a workout to another day keeps the record it set over another meaning', () => {
+    const s = S(clone(total), clone(heavy))
+    expect(patchWorkout(s, heavy.id, { date: '2026-12-10' }, { now: NOW }).problems ?? []).toEqual([])
+    expect(s.workouts.map(w => [w.d, w.prs || []])).toEqual([['2026-12-01', []], ['2026-12-10', [PRESS]]])
+  })
+  it('a lighter machine under more plates is no record, and takes none away', () => {
+    const ws = rebuildPrHistory([total, heavy, { ...light, prs: [PRESS] }], [PRESS])
+    expect(ws.map(w => w.prs || [])).toEqual([[], [PRESS], []])
+    const H = S(total, heavy), e = light.entries[0]
+    expect(isWeightPr(H, PRESS, 45, entryReading(e))).toBe(false)
+    expect(sessionPrs(H, [e])).toEqual({ prs: [], e1prs: [] })
+    expect(entryRecords(e, recordBaseline(H, PRESS, { as: entryReading(e) }))).toEqual([[]])
+    expect(sessionPrs(S(total, light), heavy.entries).prs).toEqual([PRESS])
+  })
+  it('the best weight is the heaviest load, in the numbers of the machine as it is now', () => {
+    expect(bestWeightFor(S(total, heavy, light), PRESS, 'per_side')).toBe(40)
+    expect(bestWeightFor(S(total, heavy, light), PRESS)).toBe(40)
+    expect(bestWeightFor(S(total, light), PRESS, 'per_side')).toBe(37.5)
+  })
+  it('a base nobody gave leaves the plates as they are', () => {
+    const bare = workout('2026-12-09', [entry(PRESS, [set(42, 8)], { loadType: 'per_side' })])
+    expect(bestWeightFor(S(heavy, bare), PRESS)).toBe(42)
+  })
+  it('the 1RM is of the whole load, said in plates on one side', () => {
+    // 125 × (1 + 8 / 30) = 158.3, less the frame, on two sides.
+    expect(best1RM(S(total, heavy, light), PRESS, 'epley')).toMatchObject({ est: 56.7, w: 40, r: 8, d: heavy.d })
+    expect(e1rmSeries(S(total, heavy, light), PRESS, 'epley').map(p => p.y)).toEqual([53.5, 56.7, 47.2])
+    expect(bestSetOf(entry(PRESS, [set(40, 1)], { loadType: 'per_side', loadBase: 45 }))).toMatchObject({ est: 40 })
+    expect(bestSetOf(entry(PRESS, [set(40, 8)], { loadType: 'per_side' }))).toMatchObject({ est: 50.7 })
+    // Fewer plates for more reps can be the better estimate once the frame counts.
+    const best = best1RM(S(workout('2026-12-01', [entry(PRESS, [set(40, 12)], { loadType: 'per_side', loadBase: 45 })]), workout('2026-12-02', [entry(PRESS, [set(50, 5)], { loadType: 'per_side', loadBase: 45 })])), PRESS, 'epley')
+    expect(best).toMatchObject({ w: 40, r: 12 })
+  })
+})
+
+describe('a base keeps its own unit', () => {
+  const S = () => choose(state([{ ...workout('2026-12-01', [entry(PRESS, [set(20, 10)], { loadType: 'per_side', loadBase: 45, loadUnit: 'kg' })]), vol: 850 }], { barWeights: { [PRESS]: 45 } }), PRESS, 'per_side')
+  it('a session stamps it, and a switch of the unit moves both', () => {
+    expect(withMeaning(S(), { id: PRESS })).toMatchObject({ loadBase: 45, loadUnit: 'kg' })
+    const lb = convertStateUnit(S(), 'lb'), t = lb.workouts[0].entries[0].target
+    expect([t.loadBase, t.loadUnit, lb.workouts[0].vol]).toEqual([99, 'lb', 1870])
+    expect(convertStateUnit(lb, 'kg').workouts).toEqual(S().workouts)
+    expect(basesInUnit(lb)).toBe(lb)
+  })
+  it('a switch by an app that left the base is put right, once', () => {
+    const lb = convertStateUnit(S(), 'lb')
+    const left = { ...lb, workouts: lb.workouts.map(w => ({ ...w, vol: 440, entries: S().workouts[0].entries.map((e, i) => ({ ...e, sets: w.entries[i].sets })) })) }
+    expect(basesInUnit(left).workouts).toEqual(lb.workouts)
+    expect(convertStateUnit(left, 'kg').workouts).toEqual(S().workouts)
+  })
+  it('one from before says no unit and is read as it is', () => {
+    const old = { ...S(), unit: 'lb', workouts: [workout('2026-12-01', [entry(PRESS, [set(20, 10)], { loadType: 'per_side', loadBase: 45 })])] }
+    expect(basesInUnit(old)).toBe(old)
+  })
+  it('an exercise shown in its own unit says that one meanwhile, and the profile\'s when stored', () => {
+    const s = { ...S(), exUnit: { [PRESS]: { unit: 'lb', _ts: 1 } } }, e = s.workouts[0].entries[0], v = viewEntry(s, e)
+    expect([v.target.loadUnit, Math.round(v.target.loadBase)]).toEqual(['lb', 99])
+    expect(storedEntry(s, v, e).target).toMatchObject({ loadBase: 45, loadUnit: 'kg' })
   })
 })
 

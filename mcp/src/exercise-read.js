@@ -14,7 +14,7 @@ import { isSideSet, isWarmupRow, hasCompletedWork } from '../../frontend/src/lib
 import { best1RM, bestSetOf, formulaOf } from '../../frontend/src/lib/onerm.js'
 import { savedEntryRecords } from '../../frontend/src/lib/set-records.js'
 import { policyFor, profileRule } from '../../frontend/src/lib/progression.js'
-import { entryDbLoad } from '../../frontend/src/lib/dumbbells.js'
+import { entryReading } from '../../frontend/src/lib/dumbbells.js'
 import { loadTypeOf, entryLoadType, loadTypeFields } from '../../frontend/src/lib/load-type.js'
 import { withIds } from '../../frontend/src/lib/session-ids.js'
 
@@ -147,7 +147,7 @@ export const getExerciseHistory = {
         best_1rm: best ? { est: best.est, w: best.w, r: best.r, date: best.d, formula } : null,
         total_count: every.length, matching_count: matching.length, returned_count: shown.length, truncated: shown.length < matching.length,
         history: shown.map(({ w, e }) => {
-          const v = entryView(e, S), est = bestSetOf(e, formula), kinds = savedEntryRecords(S, w, e, { as: entryDbLoad(e), formula })
+          const v = entryView(e, S), est = bestSetOf(e, formula), kinds = savedEntryRecords(S, w, e, { as: entryReading(e), formula })
           const mode = metricModeForEntry(e, v.mode) || v.mode
           return {
             date: w.d, workout_id: w.id || null, eid: e.eid, routine_name: w.name || null, mode,

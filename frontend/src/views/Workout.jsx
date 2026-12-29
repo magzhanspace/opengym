@@ -76,7 +76,7 @@ import FocusView from './FocusView.jsx'
 import { startOrPreview, startPlanned } from '../components/StartSheets.jsx'
 import { isPaused, canPause, pauseWorkout, resumeWorkout } from '../lib/workout-pause.js'
 import { entryLoadType, loadColumn } from '../lib/load-type.js'
-import { entryDbLoad, isBellEx, bellsIn, ownedWeightsFor, stepOwned, withStampOf } from '../lib/dumbbells.js'
+import { entryReading, isBellEx, bellsIn, ownedWeightsFor, stepOwned, withStampOf } from '../lib/dumbbells.js'
 import { sessionGymView, gymsOf, activeGym, gymLabel, switchGym, reRoundOpenSets } from '../lib/gym-inventory.js'
 import { gymNoteFor } from '../lib/journal.js'
 import { exView, viewEntry, inEntryUnit, shownWeight } from '../lib/ex-unit.js'
@@ -341,7 +341,7 @@ function ExerciseBlock({ entryIdx, compact, listed, dense, editing, onToggle, on
   // logged" rather than a record (issue #232).
   // Read in the meaning this session logs a dumbbell weight in (lib/dumbbells.js), so a past
   // "40 total" is not a record a "22 each" set has to beat.
-  const meaning = entryDbLoad(entry)
+  const meaning = entryReading(entry)
   const bestHist = bestWeightFor(H, entry.id, meaning)
   // Records on the set (lib/set-records.js): the trophy on a set the moment it is ticked, and the
   // quiet line before the next one saying how close it is. Rep work only, and not while a saved
@@ -2246,7 +2246,7 @@ function ActiveWorkout() {
     const e = st.active?.entries?.[idx]
     if (!e || !liveRecordsOn(st) || modeAt(idx) !== 'reps') return
     const formula = formulaOf(st)
-    const kinds = entryRecords(e, recordBaseline(sessionHistory(st), e.id, { as: entryDbLoad(e), formula }), formula)[i] || []
+    const kinds = entryRecords(e, recordBaseline(sessionHistory(st), e.id, { as: entryReading(e), formula }), formula)[i] || []
     if (!kinds.length) return
     vibrate([40, 60, 40, 60, 120])
     if (recordSoundOn(st)) { beep(st.sound, 1320, 0.1, 0.14); beep(st.sound, 1760, 0.22, 0.26) }

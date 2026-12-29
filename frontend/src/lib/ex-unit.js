@@ -75,13 +75,13 @@ const storeFns = (S, exId) => {
 export function viewTarget(S, exId, cfg) {
   if (!cfg || !exConverted(S, exId)) return cfg
   const [c, inc] = viewFns(S, exId)
-  return mapTargetWeights(cfg, c, null, inc)
+  return mapTargetWeights(cfg, c, null, inc, exUnitOf(S, exId))
 }
 /** A config edited in the exercise's unit, back in the profile's. `prev` is the stored one it was opened from. */
 export function storedTarget(S, exId, cfg, prev) {
   if (!cfg || !exConverted(S, exId)) return cfg
   const [c, inc] = storeFns(S, exId)
-  return mapTargetWeights(cfg, c, prev, inc)
+  return mapTargetWeights(cfg, c, prev, inc, profileUnit(S))
 }
 /** One set row (with its sides and drops) in the exercise's unit. */
 export function viewRow(S, exId, row) {
@@ -114,14 +114,14 @@ export function storedRow(S, exId, row, prev) {
 export function viewEntry(S, entry) {
   if (!entry || !exConverted(S, entry.id)) return entry
   const [c, inc] = viewFns(S, entry.id)
-  return mapEntryWeights(entry, c, null, inc)
+  return mapEntryWeights(entry, c, null, inc, exUnitOf(S, entry.id))
 }
 /** An entry built or changed in the exercise's unit, back in the profile's; `prev` is the stored one, if any. */
 export function storedEntry(S, entry, prev) {
   if (!entry || !exConverted(S, entry.id)) return entry
   const [c, inc] = storeFns(S, entry.id)
   const known = knownOf(S, entry.id, prev, (e, k) => mapEntryWeights(e, k, null, x => x))
-  return mapEntryWeights(entry, backKnown(c, known), prev, inc)
+  return mapEntryWeights(entry, backKnown(c, known), prev, inc, profileUnit(S))
 }
 
 // One view per state and exercise: the store hands out a new state on every change, and a render

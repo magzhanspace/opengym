@@ -5,7 +5,7 @@
 import { describe, beforeAll, afterAll, beforeEach, test, expect, vi } from 'vitest'
 import { buildDemoState } from '../../frontend/src/lib/demoSeed.js'
 import { EXDB, exOr } from '../../frontend/src/lib/exercises.js'
-import { _seedStateForTests } from '../src/state.js'
+import { _seedStateForTests, withProfile } from '../src/state.js'
 import { TOOLS } from '../src/tools.js'
 import { bestSetOf } from '../../frontend/src/lib/onerm.js'
 
@@ -739,6 +739,21 @@ describe('estimate_1rm', () => {
     expect(brz.best.est).toBeCloseTo(LEG_PRESS_BEST.brzycki, 1)
     // Distinct formulas must produce distinct estimates for this set.
     expect(epley.best.est).not.toBeCloseTo(brz.best.est, 1)
+  })
+
+  test('sessions that count the weight in different ways: both answers name the heavier load', () => {
+    const PRESS = '1463', done = (w, r) => [{ w, r, done: true }]
+    const w = (id, d, sets, target) => ({ id, d, start: Date.parse(d + 'T10:00:00'), end: Date.parse(d + 'T11:00:00'), name: 'S', entries: [{ id: PRESS, target: { mode: 'reps', ...target }, sets }] })
+    // 120 in all, then 40 a side on a frame of 45: 125.
+    const s = { ...S, workouts: [w('w1', '2026-07-06', done(120, 8), { loadType: 'total' }), w('w2', '2026-07-13', done(40, 8), { loadType: 'per_side', loadBase: 45, loadUnit: 'kg' })],
+      loadType: { [PRESS]: { mode: 'per_side', _ts: 1 } }, barWeights: { [PRESS]: 45 } }
+    _seedStateForTests(s)
+    const one = call('estimate_1rm', { exercise_id: PRESS }), row = call('estimate_1rm', {}).pr_table.find(p => p.exId === PRESS)
+    expect(one).toMatchObject({ load_type: 'per_side', base_weight: 45, best: { est: 56.7, w: 40, r: 8, date: '2026-07-13' } })
+    expect(row).toMatchObject({ load_type: 'per_side', base_weight: 45, est: 56.7, w: 40, r: 8, date: '2026-07-13' })
+    // An older app switched the profile to lb and left the frame: read as the same load.
+    const lb = { ...s, unit: 'lb', barWeights: { [PRESS]: 99 }, workouts: s.workouts.map(x => ({ ...x, entries: x.entries.map(e => ({ ...e, sets: done(e.sets[0].w === 120 ? 264.5 : 88, 8) })) })) }
+    expect(withProfile({ state: lb, user: { id: 'u', name: '' } }, () => call('get_workout', { workout_id: 'w2' }))).toMatchObject({ volume: 2200 })
   })
 
   // Both halves of this tool are one reading of one history. A unilateral set is a single row

@@ -13,7 +13,7 @@ import { stampPut } from '../../../api/sync-stamps.js'
 import { setLoadType, loadTypeOf } from './load-type.js'
 import { workoutVolume } from './history.js'
 import { mergeStates, stampChange } from './sync-merge.js'
-import { DEF } from '../store/useStore.js'
+import { DEF, useStore } from '../store/useStore.js'
 
 const OLD = '933fb38f9b8a1b20cef65d7aa3107ac5d772e3b9'
 const FRONTEND = path.resolve(import.meta.dirname, '../..')
@@ -42,7 +42,7 @@ beforeAll(async () => {
 afterAll(() => { if (dir) rmSync(dir, { recursive: true, force: true }) })
 
 const doc0 = () => change({ ...clone(DEF), _ts: NOW - 9e6, unit: 'kg', barWeights: { [PRESS]: 45 }, workouts: [{ id: 'w1', d: '2026-12-01', start: NOW - 8e8, end: NOW - 8e8 + 1e6, _ts: NOW - 9e6,
-  entries: [{ id: PRESS, target: { id: PRESS, mode: 'reps', loadType: 'per_side', loadBase: 45 }, sets: [{ w: 20, r: 10, done: true }] }] }] }, NOW - 7e6, s => { setLoadType(s, PRESS, 'per_side', NOW - 7e6) })
+  entries: [{ id: PRESS, target: { id: PRESS, mode: 'reps', loadType: 'per_side', loadBase: 45, loadUnit: 'kg' }, sets: [{ w: 20, r: 10, done: true }] }] }] }, NOW - 7e6, s => { setLoadType(s, PRESS, 'per_side', NOW - 7e6) })
 
 let srv
 function serve(doc) {
@@ -78,6 +78,24 @@ describe.skipIf(!has)('an app from 933fb38f9 and the load type', () => {
     expect(srv.doc.loadType).toEqual(doc0().loadType)
     expect(srv.doc.workouts[0].entries[0].target).toMatchObject({ loadType: 'per_side', loadBase: 45 })
     expect(workoutVolume(srv.doc.workouts[0])).toBe(850)
+  })
+  it('switches kg and lb, there and back: the new app reads the load that was lifted', async () => {
+    const read = async () => {
+      localStorage.clear()
+      localStorage.setItem('gym_owner', USER.id)
+      useStore.setState({ S: clone(DEF), user: USER, ready: true })
+      await useStore.getState().pullState()
+      const { S } = useStore.getState()
+      useStore.setState({ user: null, ready: false })
+      return [S.unit, S.barWeights[PRESS], S.workouts[0].entries[0].target.loadBase, workoutVolume(S.workouts[0])]
+    }
+    await old.useStore.getState().setUnit('lb')
+    await old.useStore.getState().pushState()
+    expect(srv.doc.unit).toBe('lb')
+    expect(await read()).toEqual(['lb', 99, 99, 1870])
+    await old.useStore.getState().setUnit('kg')
+    await old.useStore.getState().pushState()
+    expect(await read()).toEqual(['kg', 45, 45, 850])
   })
   it('meets a conflict: a choice made meanwhile on another phone stays', async () => {
     srv.doc = { ...change(srv.doc, Date.now(), s => { setLoadType(s, PRESS, 'total'); setLoadType(s, LEVER, 'per_hand') }), _rev: 6 }

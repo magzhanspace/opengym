@@ -99,7 +99,7 @@ export function buildPlannedEntry(stored, cfg, routine, opts) {
   return inExUnit(stored, cfg, (st, c) => planEntry(st, c, routine, opts))
 }
 
-function planEntry(stored, { loadType: _type, loadBase: _base, ...cfg }, routine, { noProg = false } = {}) {
+function planEntry(stored, { loadType: _type, loadBase: _base, loadUnit: _unit, ...cfg }, routine, { noProg = false } = {}) {
   // What a dumbbell weight means for this exercise today (lib/dumbbells.js): the history it
   // progresses from is read in that meaning, so a switch from "40 total" to per bell opens at
   // 20, not at 40 a hand. Only a switch between the two explicit meanings converts anything.

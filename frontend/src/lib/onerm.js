@@ -1,7 +1,7 @@
 import { isAssisted } from './exercises.js'
 import { isSideSet } from './workout-model.js'
 import { entriesForExercise, metricRowsForEntry, workoutAt } from './history.js'
-import { currentDbLoad, entryDbLoad, loadBaseOf, workoutAs } from './dumbbells.js'
+import { entryReading, loadParts, readingOf, workoutAs } from './dumbbells.js'
 // Estimated one-rep max (issue #18, extended issue #155).
 //
 // Deliberately knows nothing about the exercise database: an estimate needs a weight AND a
@@ -133,6 +133,17 @@ export function estimate1RM(w, r, formula = DEFAULT_FORMULA, rir = null) {
   return Math.round(est * 10) / 10
 }
 
+/**
+ * The estimate of a set whose weight is the plates on one side (`parts`, dumbbells.js loadParts): made
+ * from the whole load, the bar or machine included, and said in plates on one side again. Without
+ * `parts` it is estimate1RM.
+ */
+export function estimateLoad(w, r, formula, rir, parts) {
+  if (!parts || !(Number(w) > 0)) return estimate1RM(w, r, formula, rir)
+  const est = estimate1RM(parts.whole(Number(w)), r, formula, rir)
+  return est == null ? null : Math.round(parts.part(est) * 10) / 10
+}
+
 // Best estimate out of one workout entry's completed sets.
 // `topW` is ignored on purpose: it records the working weight a user confirmed after the
 // exercise, with no rep count attached, so it cannot produce an estimate.
@@ -142,12 +153,13 @@ export function bestSetOf(entry, formula = DEFAULT_FORMULA) {
   // exercises stay out of the estimate, the curve and the strength list entirely.
   if (entry?.target?.assisted === true || isAssisted(entry) || isAssisted(entry?.id)) return null
   let best = null
+  const parts = loadParts({ ...(entry?.target || {}), id: entry?.id })
   metricRowsForEntry(entry, 'reps').forEach(s => {
     const sets = isSideSet(s)
       ? [s.sides.L, s.sides.R].filter(side => side?.done === true)
       : [s]
     sets.forEach(set => {
-      const est = estimate1RM(set.w, set.r, formula, set.rir ?? null)
+      const est = estimateLoad(set.w, set.r, formula, set.rir ?? null, parts)
       if (est !== null && (!best || est > best.est)) best = { est, w: Number(set.w), r: Math.round(Number(set.r)) }
     })
   })
@@ -165,14 +177,14 @@ function bestSetOfEntries(entries, formula = DEFAULT_FORMULA) {
 
 // One point per workout in which the exercise produced an estimate — feeds the trend chart.
 // Chronological, matching the order workouts are appended in.
-// `as` is the meaning a dumbbell weight is read in (lib/dumbbells.js): the exercise's own by
+// `as` is the meaning a weight is read in (lib/dumbbells.js readingOf): the exercise's own by
 // default, so a session logged as "40 total" sits on the same curve as one logged as "20 each".
-export function e1rmSeries(S, exId, formula = formulaOf(S), as = currentDbLoad(S, exId)) {
+export function e1rmSeries(S, exId, formula = formulaOf(S), as) {
   if (isAssisted(exId)) return []
   const pts = []
-  const base = as === 'per_side' ? loadBaseOf(S, exId) : null
+  const reading = readingOf(S, exId, as)
   ;(S.workouts || []).forEach(w => {
-    const best = bestSetOfEntries(entriesForExercise(workoutAs(w, exId, as, base), exId), formula)
+    const best = bestSetOfEntries(entriesForExercise(workoutAs(w, exId, reading), exId), formula)
     if (best) pts.push({ t: workoutAt(w), d: w.d, y: best.est, w: best.w, r: best.r })
   })
   return pts
@@ -182,7 +194,7 @@ export function e1rmSeries(S, exId, formula = formulaOf(S), as = currentDbLoad(S
 // matters, because "142.5 kg est. from 100×10" is a very different claim from "from 140×1".
 export function best1RM(S, exId, formula = formulaOf(S), as) {
   let best = null
-  e1rmSeries(S, exId, formula, as ?? currentDbLoad(S, exId)).forEach(p => { if (!best || p.y > best.est) best = { est: p.y, w: p.w, r: p.r, d: p.d, t: p.t } })
+  e1rmSeries(S, exId, formula, as).forEach(p => { if (!best || p.y > best.est) best = { est: p.y, w: p.w, r: p.r, d: p.d, t: p.t } })
   return best
 }
 
@@ -192,7 +204,7 @@ export function is1RMRecord(S, exId, entry, formula = formulaOf(S)) {
   const now = bestSetOf(entry, formula)
   if (!now) return null
   // Held against history read the way this session logged its weight (lib/dumbbells.js).
-  const prev = best1RM(S, exId, formula, entryDbLoad(entry))
+  const prev = best1RM(S, exId, formula, entryReading(entry))
   return !prev || now.est > prev.est ? { ...now, prev: prev ? prev.est : 0 } : null
 }
 

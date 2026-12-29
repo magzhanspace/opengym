@@ -32,8 +32,8 @@
 //
 // Everything else that is loaded can say what its weight means too (lib/load-type.js): S.loadType
 // [exId] = { mode, _ts }, 'total' | 'per_side' | 'per_hand' | 'bodyweight_plus'. A session stamps it
-// on the target the same way (target.loadType, and target.loadBase, the empty bar, sled or frame,
-// for per side), and it reads here as one more meaning: 'per_hand' is 'each', 'total' is 'total', and
+// on the target the same way (target.loadType, target.loadBase, the empty bar, sled or frame, for per
+// side, and target.loadUnit, the unit of that profile then: units.js basesInUnit), and it reads here as one more meaning: 'per_hand' is 'each', 'total' is 'total', and
 // 'per_side' is the plates on one side, so the load is that twice plus the base once.
 //
 // Only lib/exercises.js and lib/bar.js are imported, so history.js, progression.js and plates.js can
@@ -76,11 +76,11 @@ export function ownLoadType(S, cfg) {
 }
 /** What a stamped target (or a slot) says its weight means, or null when it says nothing. */
 export const meaningOf = cfg => MEANS.get(cfg?.loadType) || dbLoadOf(cfg?.dbLoad)
-/** The stamp a target carries, to put on another one: any of dbLoad, loadType and loadBase. */
-export const stampOf = target => Object.fromEntries(['dbLoad', 'loadType', 'loadBase'].filter(k => target?.[k] != null).map(k => [k, target[k]]))
+/** The stamp a target carries, to put on another one: any of dbLoad, loadType, loadBase and loadUnit. */
+export const stampOf = target => Object.fromEntries(['dbLoad', 'loadType', 'loadBase', 'loadUnit'].filter(k => target?.[k] != null).map(k => [k, target[k]]))
 /** `target` with the stamp `from` carries in place of its own. */
 export function withStampOf(target, from) {
-  const { dbLoad: _d, loadType: _t, loadBase: _b, ...rest } = target || {}
+  const { dbLoad: _d, loadType: _t, loadBase: _b, loadUnit: _u, ...rest } = target || {}
   return { ...rest, ...stampOf(from) }
 }
 /** The empty bar, sled or frame of an exercise in the profile's unit, or null when nobody has said:
@@ -126,12 +126,12 @@ export const sidesIn = cfg => (isOneArm(cfg) && exOf(cfg?.id)?.eq === 'leverage 
  */
 export function withMeaning(S, cfg, id = cfg?.id) {
   // A load type is only ever the exercise's own: one that came along on a copied target is not kept.
-  const { loadType: _type, loadBase: _base, ...rest } = cfg || {}
+  const { loadType: _type, loadBase: _base, loadUnit: _unit, ...rest } = cfg || {}
   const type = ownLoadType(S, { ...rest, id })
   if (type) {
     const base = type === 'per_side' ? loadBaseOf(S, id) : null
     const { dbLoad: _bells, ...own } = rest
-    return { ...own, loadType: type, ...(base != null ? { loadBase: base } : {}) }
+    return { ...own, loadType: type, ...(base != null ? { loadBase: base } : {}), ...(type === 'per_side' || type === 'per_hand' ? { loadUnit: unitOf(S) } : {}) }
   }
   const m = dbLoadFor(S, { ...rest, id })
   return m === 'as' ? rest : { ...rest, dbLoad: m }
@@ -170,9 +170,24 @@ const scaleRow = (row, f) => {
   if (isMap(row.sides)) out.sides = Object.fromEntries(Object.entries(row.sides).map(([k, s]) => [k, scaleRow(s, f)]))
   return out
 }
+/** For a weight that is the plates on one side of a known base: what makes the whole load of it, and
+ *  the way back. Null for every other weight, where the two are in proportion. */
+export function loadParts(cfg) {
+  const base = Number(cfg?.loadBase) || 0
+  if (meaningOf(cfg) !== 'per_side' || !(base > 0)) return null
+  const n = sidesIn(cfg)
+  return { whole: w => w * n + base, part: total => (total - base) / n }
+}
+
 // What turns a weight of `cfg` meant as `from` into the same load meant as `to` (with `base` under
-// it, for per side), or null when nothing converts.
+// it, for per side), or null when nothing converts. Two machines with another frame each are not
+// the same plates; a frame nobody has weighed leaves them as they are.
 function convertFn(from, to, cfg, base) {
+  if (from === 'per_side' && to === 'per_side') {
+    const own = cfg.loadBase
+    if (own == null || base == null || Math.abs(own - base) < 0.05) return null
+    return w => tidy(Math.max(0, w + (own - base) / sidesIn(cfg)))
+  }
   if (from !== 'per_side' && to !== 'per_side') {
     const f = meaningFactor(from, to, cfg)
     return f === 1 ? null : w => tidy(w * f)
@@ -184,14 +199,32 @@ function convertFn(from, to, cfg, base) {
 }
 
 /**
+ * What a logged entry's weights are compared in: { as, base }, its meaning and, per side, the empty
+ * bar or machine it was done on. Everything below that reads weights "as" something takes this, or a
+ * meaning alone, which is read on the bar or machine as it is now (readingOf).
+ */
+export const entryReading = entry => {
+  const as = entryDbLoad(entry)
+  return { as, base: as === 'per_side' ? entry.target.loadBase ?? null : null }
+}
+/** `as` (a meaning, a reading, or nothing: the exercise's own) as { as, base }. */
+export function readingOf(S, exId, as) {
+  if (isMap(as)) return as
+  const to = as ?? currentDbLoad(S, exId)
+  return { as: to, base: to === 'per_side' ? loadBaseOf(S, exId) : null }
+}
+
+/**
  * The entry with its weights read as `to`: a converted copy when the meanings differ (see
- * meaningFactor), the entry itself otherwise. For comparing, never for storing. `base` is the empty
- * bar or machine a per-side weight sits on; an entry logged per side brings its own.
+ * meaningFactor) or the machines do, the entry itself otherwise. For comparing, never for storing:
+ * the one way every record, best and 1RM is held against another. `base` is the empty bar or machine
+ * a per-side weight sits on; an entry logged per side brings its own. `to` may be a reading.
  */
 export function entryAs(entry, to, base = null) {
+  if (isMap(to)) return entryAs(entry, to.as, to.base)
   const f = convertFn(entryDbLoad(entry), to, cfgOfEntry(entry), base)
   if (!f) return entry
-  const { dbLoad: _d, loadType: _t, loadBase: _b, ...target } = entry.target || {}
+  const { dbLoad: _d, loadType: _t, loadBase: _b, loadUnit: _u, ...target } = entry.target || {}
   const stamp = isBellEx(entry.id) ? { dbLoad: to } : { loadType: TYPE_OF.get(to), ...(to === 'per_side' && base != null ? { loadBase: base } : {}) }
   const out = { ...entry, target: { ...target, ...stamp }, sets: (entry.sets || []).map(s => scaleRow(s, f)) }
   if (Number(entry.topW) > 0) out.topW = f(entry.topW)
@@ -200,6 +233,7 @@ export function entryAs(entry, to, base = null) {
 
 /** A workout with every entry of `exId` read as `to` (entryAs); the workout itself when nothing changes. */
 export function workoutAs(w, exId, to, base = null) {
+  if (isMap(to)) return workoutAs(w, exId, to.as, to.base)
   if (!to || to === 'as' || !Array.isArray(w?.entries)) return w
   let changed = false
   const entries = w.entries.map(e => {
@@ -217,11 +251,11 @@ export function workoutAs(w, exId, to, base = null) {
  * which is always the case for an exercise that never chose a meaning.
  */
 export function historyAs(S, exId, to) {
-  if (!S || !to || to === 'as' || !Array.isArray(S.workouts)) return S
+  if (!S || !to || (to.as ?? to) === 'as' || !Array.isArray(S.workouts)) return S
   let changed = false
-  const base = to === 'per_side' ? loadBaseOf(S, exId) : null
+  const reading = readingOf(S, exId, to)
   const workouts = S.workouts.map(w => {
-    const next = workoutAs(w, exId, to, base)
+    const next = workoutAs(w, exId, reading)
     if (next !== w) changed = true
     return next
   })
