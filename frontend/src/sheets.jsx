@@ -132,7 +132,7 @@ import { activityDays, activitiesOn } from './lib/activities.js'
 import { activitySheet, ActivityRow } from './components/ActivitySheet.jsx'
 import { StreakSummary, StreakLegend, WeekMark, WeekNote } from './components/StreakCalendar.jsx'
 import { copyText } from './lib/clipboard.js'
-import { queueOf, queueRemaining, queueSkipped, activePins, overrideOn } from './lib/queue.js'
+import { queueRemaining, queueSkipped, activePins, overrideOn } from './lib/queue.js'
 import { setDayPlan, pinSession, skipSession, moveDay } from './lib/day-plan.js'
 import { DAY_NOTE_TAGS, DAY_NOTE_LABEL, DAY_NOTE_ICON, dayNoteOf, dayNoteLine, canNoteDay, withDayNote } from './lib/day-notes.js'
 import { isOn } from './lib/modules.js'
@@ -3414,8 +3414,8 @@ function DayOverride({ iso, close }) {
   const weeklyNames = baseIds.map(id => st.routines.find(r => r.id === id)?.name).filter(Boolean)
   // A tap trains that one instead, and the sheet is done. "Several routines" turns the taps into
   // check marks, for a day with two or more (lib/day-plan.js stores a list then). A day that has
-  // passed can still be put right by hand (one routine, rest, back to the week), but nothing moves
-  // from it or is skipped on it, and a coach's session is not given to it.
+  // passed can still be put right by hand (one routine or session, rest, back to the week), but
+  // nothing moves from it or is skipped on it.
   const past = iso < todayISO()
   const [severalOn, setSeveral] = useState(Array.isArray(st.dayPlan[iso]))
   const several = severalOn && !past
@@ -3439,9 +3439,7 @@ function DayOverride({ iso, close }) {
   const skipped = queueSkipped(st)
   // Your own rotation's pass (its rotationId matches the saved rotation) is your loop, not a coach's week.
   const ownLoop = !!st.queue && !!st.rotation && st.queue.rotationId === st.rotation.id
-  const offered = !past ? [...remaining, ...skipped] : ownLoop ? remaining : []
-  const hidden = !past ? [] : ownLoop ? skipped : queueOf(st)?.ids || []
-  const coach = offered.map(id => st.routines.find(r => r.id === id)).filter(Boolean)
+  const coach = [...remaining, ...skipped].map(id => st.routines.find(r => r.id === id)).filter(Boolean)
   // Active pins straight from the plan (earliest day per session, today or later) — not the
   // row's 'pinned' items, which leave out the session pinned to today itself.
   const pinnedOn = activePins(st, remaining, todayISO()).sort((a, b) => (a.iso < b.iso ? -1 : 1))
@@ -3525,7 +3523,7 @@ function DayOverride({ iso, close }) {
       <div className="list" style={{ marginBottom: 8 }}>{coach.map(row)}</div>
     </>}
     <div className="list">
-      {st.routines.filter(r => !coach.includes(r) && !hidden.includes(r.id)).map(row)}
+      {st.routines.filter(r => !coach.includes(r)).map(row)}
       <div className="item" {...tappable(() => set('rest'))}><span className="lrow-i" style={{ background: 'var(--surface-3)' }}><Icon name="moon" /></span><div className="grow"><div className="tt">{t('Rest / skip this day')}</div></div>{effIds.length === 0 && <Icon name="check" className="accent" />}</div>
       {hasOvr && <div className="item" {...tappable(() => set(''))}><span className="lrow-i" style={{ background: 'var(--surface-3)' }}><Icon name="reset" /></span><div className="grow"><div className="tt">{t('Back to weekly plan')}</div></div></div>}
     </div>

@@ -282,13 +282,19 @@ describe('Several routines on one date', () => {
       expect(S().dayPlan).toEqual({ [yesterday]: 'd2' })
     })
 
-    it('a coach week\'s sessions are neither given to it nor skipped from it; your own routines are there', () => {
+    it('a coach week\'s session can be picked like any other routine, as before, without Skip', () => {
       setS({ workouts: [logged('d1')] })
       dayOverrideSheet(yesterday)
       const host = renderTop()
-      expect(lists(host)).toEqual([['Core', 'Rest / skip this day']])
+      expect(heading(host)).toBe('Coach week')
+      expect(lists(host)).toEqual([['US W1 D2'], ['US W1 D1', 'Core', 'Rest / skip this day']])
       expect(btn(host, 'Skip US W1 D2')).toBeUndefined()
-      click(rowOf(host, 'Core'))
+      expect(host.querySelector('[data-datefield]')).toBeNull()
+      expect(host.textContent).not.toContain('Several routines this day')
+      click(rowOf(host, 'US W1 D2'))
+      expect([S().dayPlan, S().queue]).toEqual([{ [yesterday]: 'd2' }, queue])
+      expect(useUI.getState().toastMsg).toBe(`US W1 D2 planned for ${fmtDate(yesterday)}`)
+      tap('Core')
       expect([S().dayPlan, S().queue]).toEqual([{ [yesterday]: 'own' }, queue])
     })
 
