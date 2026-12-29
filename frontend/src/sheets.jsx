@@ -4855,10 +4855,10 @@ export function finishWorkoutSheet({ onDiscard } = {}) {
 // its last set plus the usual rest, marked as such, and can be reopened for 24 hours.
 export const finishWorkoutNow = (opts) => doFinishWorkout(opts && typeof opts === 'object' && !opts.nativeEvent ? opts : undefined)
 // Discard once it is decided, from anywhere: the workout screen's own (views/Workout.jsx) leads home,
-// and so does this while that screen is open.
-export const discardWorkoutNow = () => discardRunning({
+// and so does this while that screen is open, or always with `home` (the forgotten workout's card).
+export const discardWorkoutNow = ({ home = false } = {}) => discardRunning({
   useStore, useUI, markDiscarded,
-  leave: () => { if (String(window.location.hash || '').startsWith('#/workout')) nav('/home') },
+  leave: () => { if (home || String(window.location.hash || '').startsWith('#/workout')) nav('/home') },
 })
 // What an assistant may do to a workout as a whole (lib/live-session.js): the functions behind the
 // buttons. A start asks no weigh-in and takes the batch's id for the workout's, so the same start

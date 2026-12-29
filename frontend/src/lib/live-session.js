@@ -422,9 +422,11 @@ export function startLiveSession({
   if (useCircuit) stops.push(useCircuit.subscribe((st, prev) => { if (st.run !== prev.run) setTimeout(freed, 0) }))
 
   if (!hidden() || !read(storage, TAB_KEY)) lead()
-  go()
+  // A turn later: started and stopped in one go (React's StrictMode runs an effect twice), it asks nothing.
+  const first = setTimeout(go, 0)
   return () => {
     stopped = true
+    clearTimeout(first)
     clearTimeout(pushTm); clearTimeout(retryTm)
     for (const fn of stops) fn()
     if (!mobile && leads()) put(storage, TAB_KEY, null)
