@@ -271,11 +271,12 @@ export function editedRecord(state) {
  * the way Save lowers one an edit took away. A record another device deleted meanwhile is already
  * gone, and the editor just closes. Returns whether a record was removed.
  */
-export function deleteEditedWorkout(state) {
+export function deleteEditedWorkout(state, now = Date.now()) {
   const current = editedRecord(state)
   state.active = null
   if (!current) return false
-  state.workouts = state.workouts.filter(w => w !== current)
+  const before = state.workouts
+  state.workouts = rebuildPrHistory(before.filter(w => w !== current), exerciseIdsOf(current), null, { before, gone: current, now })
   lowerKeptWeights(state, exerciseIdsOf(current), current, null)
   return true
 }

@@ -10,8 +10,7 @@ import { applyEntryOps, entryHasWork, weightUnits } from './entry-ops.js'
 import { bodyweightProblem, resolveGym } from './log-workout.js'
 import { editCompletedSession, saveWorkoutEdit, lowerKeptWeights } from './session-edit.js'
 import { moveWorkout, setWorkoutDuration, rebuildPrHistory, legacySyncKey, durationMinOf, MAX_DURATION_MIN } from './workout-date.js'
-import { backfillStart } from './backfill.js'
-import { restoreWorkouts } from './delete-workouts.js'
+import { backfillStart, insertChronological } from './backfill.js'
 import { EXIDX, beatsWeight } from './exercises.js'
 import { NOTE_MAX, bestWeightForEntry } from './history.js'
 import { stampWorkout } from './sync-merge.js'
@@ -205,16 +204,24 @@ export function patchWorkout(S, id, patch, { now = Date.now(), unit, speedUnit, 
 const touch = (S, now) => { S._ts = Math.max(now, (Number(S._ts) || 0) + 1) }
 
 /**
- * Takes a workout out of the history, with the kept weights that came from it (lib/session-edit.js
- * lowerKeptWeights). Returns { workout, exWeights }: the record, and the kept weights as they were
- * before for the exercises whose weight went with it, which putWorkoutBack takes. { problems } when
- * there is no such workout.
+ * Takes a workout out of the history: the Delete of the app's detail sheet and of the MCP server.
+ * The kept weights that came from it go with it (lib/session-edit.js lowerKeptWeights), and a record
+ * it held goes to the session that leads now (rebuildPrHistory). `ref` is the workout or its id; a
+ * record from before ids is matched by its day and start, as sameWorkout does.
+ *
+ * Returns { workout, exWeights }: the record, and the kept weights as they were before for the
+ * exercises whose weight went with it, which putWorkoutBack takes. { problems } when there is no
+ * such workout.
  */
-export function removeWorkout(S, id, { now = Date.now() } = {}) {
+export function removeWorkout(S, ref, { now = Date.now() } = {}) {
+  const id = ref && typeof ref === 'object' ? keyOf(ref) : ref
   const workout = findWorkout(S, id)
   if (!workout) return gone(id)
   const was = { ...(S.exWeights || {}) }
-  const T = { workouts: list(S.workouts).filter(w => w !== workout), exWeights: { ...was } }
+  const before = list(S.workouts)
+  // Every copy under that key, as the sync sees one record in them.
+  const rest = before.filter(w => !w || keyOf(w) !== keyOf(workout))
+  const T = { workouts: rebuildPrHistory(rest, exerciseIds(workout), null, { before, gone: workout, now }), exWeights: { ...was } }
   lowerKeptWeights(T, exerciseIds(workout), workout, null)
   S.workouts = T.workouts
   if (S.exWeights) S.exWeights = T.exWeights
@@ -234,16 +241,16 @@ export function putWorkoutBack(S, workout, { exWeights, now = Date.now() } = {})
   const key = keyOf(workout)
   const there = findWorkout(S, key)
   if (there) return { workout: there }
-  const T = { workouts: list(S.workouts) }
-  restoreWorkouts(T, [clone(workout)])
-  S.workouts = rebuildPrHistory(T.workouts, exerciseIds(workout), null)
+  const before = list(S.workouts)
+  S.workouts = rebuildPrHistory(insertChronological(before, clone(workout)), exerciseIds(workout), null, { before, now })
   const saved = findWorkout(S, key)
   const back = exWeights && typeof exWeights === 'object' ? exWeights : Object.fromEntries(list(saved.prs).map(e => {
     const best = list(saved.entries).filter(x => x?.id === e).map(bestWeightForEntry).reduce((a, b) => (beatsWeight(e, b, a) ? b : a), 0)
     return [e, { w: best, d: saved.d }]
   }))
   for (const [e, kept] of Object.entries(back)) {
-    if (kept?.w > 0 && beatsWeight(e, kept.w, S.exWeights?.[e]?.w || 0)) S.exWeights = { ...(S.exWeights || {}), [e]: clone(kept) }
+    // The same weight goes back to the day it was first kept on.
+    if (kept?.w > 0 && (kept.w === S.exWeights?.[e]?.w || beatsWeight(e, kept.w, S.exWeights?.[e]?.w || 0))) S.exWeights = { ...(S.exWeights || {}), [e]: clone(kept) }
   }
   touch(S, now)
   return { workout: saved }

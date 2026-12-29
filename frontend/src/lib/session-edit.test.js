@@ -293,6 +293,15 @@ describe('an edit that leaves no set', () => {
     expect(state.workouts.map(w => w.id)).toEqual(['other'])
   })
 
+  it('hands the record it held to the session that leads now', () => {
+    const state = fixture()
+    state.workouts.push({ id: 'later', d: '2026-09-02', start: 3000, end: 4000, entries: [entry(30)], prs: [] })
+    editCompletedSession(state, 'workout')
+    state.active.entries = []
+    deleteEditedWorkout(state)
+    expect(state.workouts.map(w => [w.id, w.prs])).toEqual([['later', ['0025']]])
+  })
+
   it('deletes a workout from before ids by the key the editor opened it with', () => {
     const state = fixture()
     delete state.workouts[0].id

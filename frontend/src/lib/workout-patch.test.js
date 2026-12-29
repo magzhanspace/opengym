@@ -285,6 +285,89 @@ describe('delete and put back', () => {
     expect(S.workouts).toHaveLength(3)
     expect(removeWorkout(S, 'x').problems[0].code).toBe('not-found')
   })
+  // A session whose records changed says when, for the other devices.
+  const unstamped = ({ _ts, ...w }) => w
+  // 200 was a typo: the 100 after it is the first real record.
+  const typo = () => profile({
+    workouts: [
+      workout('a', '2026-12-10', [entry(BENCH, [90, 5])], { prs: [BENCH] }),
+      workout('b', '2026-12-12', [entry(BENCH, [200, 5]), entry(V2, [50, 8])], { prs: [BENCH, V2] }),
+      workout('c', '2026-12-14', [entry(V2, [55, 8]), entry(BENCH, [100, 5]), entry(PLATED, [40, 8])], { prs: [PLATED, V2] }),
+      workout('d', '2026-12-16', [entry(BENCH, [95, 5])]),
+      workout('e', '2026-12-18', [entry(BENCH, [105, 5])]),
+    ],
+    exWeights: { [BENCH]: { w: 200, d: '2026-12-12' }, [V2]: { w: 55, d: '2026-12-14' } },
+  })
+  it('hands the records it stood in front of to the sessions that lead now', () => {
+    const S = typo()
+    removeWorkout(S, 'b', { now: NOW })
+    expect(S.workouts.map(w => [w.id, w.prs])).toEqual([['a', [BENCH]], ['c', [PLATED, V2, BENCH]], ['d', []], ['e', [BENCH]]])
+    expect(S.exWeights[BENCH]).toEqual({ w: 105, d: '2026-12-18' })
+  })
+  it('put back, records, kept weights and order are what they were, whichever workout it was', () => {
+    for (const id of ['a', 'b', 'c', 'd', 'e']) {
+      const S = typo(), was = clone(S)
+      // Badges no rebuild would give (another meaning of a dumbbell weight, an older build) are not
+      // this delete's to judge.
+      S.workouts[3].prs = was.workouts[3].prs = id === 'd' ? [] : [BENCH]
+      const gone = removeWorkout(S, id, { now: NOW })
+      putWorkoutBack(S, clone(gone.workout), { exWeights: clone(gone.exWeights), now: NOW })
+      expect(S.workouts.map(unstamped)).toEqual(was.workouts)
+      expect(S.exWeights).toEqual(was.exWeights)
+    }
+  })
+  it('two sessions of one day, and the same weight twice, go and come back the same', () => {
+    const S = profile({
+      workouts: [
+        workout('am', '2026-12-10', [entry(BENCH, [80, 5])], { prs: [BENCH], start: at('2026-12-10', '08:00') }),
+        workout('pm', '2026-12-10', [entry(BENCH, [80, 5])]),
+      ],
+      exWeights: { [BENCH]: { w: 80, d: '2026-12-10' } },
+    })
+    S.workouts.push(workout('z', '2026-12-11', [entry(BENCH, [80, 5])]))
+    const was = clone(S)
+    const gone = removeWorkout(S, 'am', { now: NOW })
+    expect(S.workouts.map(w => w.prs)).toEqual([[BENCH], []])
+    putWorkoutBack(S, gone.workout, { exWeights: gone.exWeights, now: NOW })
+    expect(S.workouts.map(unstamped)).toEqual(was.workouts)
+    expect(S.exWeights).toEqual(was.exWeights)
+  })
+  it('the record handed on, and taken back, holds on a device with an older copy and a newer change', () => {
+    const base = typo(), app = clone(base), mcp = clone(base)
+    const gone = removeWorkout(app, 'b', { now: NOW })
+    app._ts = stampChange(base, app, NOW)
+    removeWorkout(mcp, 'b', { now: NOW })
+    const phone = clone(base)
+    phone.bodyweight.push({ d: '2026-12-20', w: 80 })
+    phone._ts = stampChange(base, phone, NOW + 5000)
+    // One that also corrected a set of the session the record goes to, before the delete.
+    const editor = clone(base)
+    editor.workouts[2].entries[1].sets[0].r = 6
+    editor.workouts[2]._ts = NOW - 5000
+    editor._ts = stampChange(base, editor, NOW - 5000)
+    for (const server of [app, stored(base, mcp)]) for (const other of [phone, editor]) for (const m of [mergeStates(other, server), mergeStates(server, other)]) {
+      expect(m.workouts.map(w => [w.id, w.prs.includes(BENCH)])).toEqual([['a', true], ['c', true], ['d', false], ['e', true]])
+      expect(m.workouts[1].entries[1].sets[0].r).toBe(other === editor ? 6 : 5)
+      if (other === phone) expect(m.exWeights[BENCH].w).toBe(105)
+    }
+    const back = clone(app)
+    putWorkoutBack(back, gone.workout, { exWeights: gone.exWeights, now: NOW + 9000 })
+    back._ts = stampChange(app, back, NOW + 9000)
+    for (const m of [mergeStates(phone, back), mergeStates(back, phone)]) expect(m.workouts.map(w => w.prs.includes(BENCH))).toEqual([true, true, false, false, false])
+  })
+  it('imported history, filed without records, gets none from a delete', () => {
+    const S = typo()
+    for (const w of S.workouts) w.prs = []
+    removeWorkout(S, 'b', { now: NOW })
+    expect(S.workouts.flatMap(w => w.prs)).toEqual([])
+  })
+  it('a workout is found by its record too, and one from before ids only by its own day and start', () => {
+    const S = typo()
+    for (const w of S.workouts) delete w.id
+    removeWorkout(S, clone(S.workouts[1]), { now: NOW })
+    expect(S.workouts.map(w => w.d)).toEqual(['2026-12-10', '2026-12-14', '2026-12-16', '2026-12-18'])
+  })
+
   it('without the weights, the records say what to put back', () => {
     const S = profile(), was = clone(S)
     const gone = removeWorkout(S, 'w3', { now: NOW })
