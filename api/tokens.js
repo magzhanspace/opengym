@@ -7,6 +7,7 @@
  *   scopedState(S, scopes)                          → the part of a document a token may read
  *   mergeScoped(cur, sent, scopes)                  → the stored document with the token's write in it,
  *                                                     or a ScopeError naming the first key it may not write
+ *   setScopes(db, user, id, scopes)                 → the row with new rights, which the token holds at once
  *
  * A token is `ogt_` and 256 random bits. Only its SHA-256 is stored (`db.apiTokens[].h`), so a
  * copy of db.json holds nothing that works. Like a watch link it carries the account's session
@@ -14,10 +15,11 @@
  * session. It never stands in for a session: readSession() does not know it, so no route but the
  * token routes in server.js answers to it, and none of those is an admin, trainer or account route.
  *
- * Scopes use the categories of trainer sharing (trainers/scopes.js), each `off`, `view` or `apply`
+ * Scopes use the categories of trainer sharing (trainers/scopes.js) and two more, the workout in
+ * progress (`session`) and taking entries out (`delete`), each `off`, `view` or `apply`
  * (no `suggest`: a program has nobody to ask). What a category covers in the document is
  * KEY_CATEGORY below; a key no category names is a setting, readable by any token that reads
- * anything and writable by none, and the keys in NEVER are not handed to any token at all. */
+ * anything (SEEN_BY narrows that) and writable by none, and the keys in NEVER are not handed to any token at all. */
 import crypto from 'node:crypto';
 
 export const TOKEN_PREFIX = 'ogt_';
@@ -30,8 +32,16 @@ export const TOKEN_CATEGORIES = [
   { id: 'bodyweight', max: 'apply' },
   { id: 'measurements', max: 'apply' },
   { id: 'notes', max: 'view' },
+  // The workout in progress (active-session.js): nothing of the document.
+  { id: 'session', max: 'apply' },
+  // Taking an entry out of the profile for good (DELETE_GUARDED), on top of the right to change
+  // its category. On or off: there is nothing to see.
+  { id: 'delete', max: 'apply', levels: ['off', 'apply'] },
 ];
 export const TOKEN_CATEGORY_IDS = TOKEN_CATEGORIES.map(c => c.id);
+const SEEING_IDS = TOKEN_CATEGORY_IDS.filter(id => id !== 'delete');
+/** The lists whose entries only a token with `delete` may take out. */
+export const DELETE_GUARDED = new Set(['workouts', 'routines', 'customEx', 'bodyweight', 'measurements']);
 export const TOKENS_MAX = 10;
 export const TOKEN_DAYS = [7, 30, 90, 365, 0];   // 0: until revoked
 export const DEFAULT_DAYS = 90;
@@ -58,11 +68,14 @@ export const KEY_CATEGORY = {
 // Your own sounds (`sounds`, v1.4.5) are recordings of yours like the photos.
 const NEVER = new Set(['dayPhotos', 'exMedia', 'dayForm', 'avatar', 'sounds', 'active', 'coach', 'integrations', '_unstamped', '_prior', 'deleted', 'edited', 'undone']);
 const NEVER_RE = /photo|avatar|video|secret|token|password|integration/i;
+// Settings only some tokens read, and none writes: the device's time zone, by which a reader of
+// anything dated knows which day is today. A notes-only token has no day to work out.
+const SEEN_BY = { tz: ['plans', 'session', 'workouts', 'bodyweight', 'measurements'] };
 // What the server keeps itself and the token reads along with the document, never writes.
 const BOOK = new Set(['_rev', '_wid', '_wids', '_ts']);
 
 export class ScopeError extends Error {
-  constructor(status, code, message) { super(message); this.status = status; this.code = code; }
+  constructor(status, code, message, need = null) { super(message); this.status = status; this.code = code; this.need = need; }
 }
 
 const sha = v => crypto.createHash('sha256').update('opengym-token:' + v).digest('hex');
@@ -74,18 +87,25 @@ export function sameHash(a, b) {
 
 const nameOf = v => (typeof v === 'string' ? v : '').replace(/[\u0000-\u001f\u007f‪-‮⁦-⁩]/g, '').trim().slice(0, 40) || 'API token';
 
+/** The levels a category can be set to. */
+export const levelsOf = c => c.levels || TOKEN_LEVELS.slice(0, rank(c.max) + 1);
 /** A clean scope map: every token category present, each capped at what it can reach. */
 export function cleanTokenScopes(input) {
   const out = {};
   for (const c of TOKEN_CATEGORIES) {
     const want = input && typeof input === 'object' && TOKEN_LEVELS.includes(input[c.id]) ? input[c.id] : 'off';
-    out[c.id] = TOKEN_LEVELS[Math.min(rank(want), rank(c.max))];
+    const lv = TOKEN_LEVELS[Math.min(rank(want), rank(c.max))];
+    out[c.id] = levelsOf(c).includes(lv) ? lv : 'off';
   }
   return out;
 }
-export const grantsNothing = scopes => TOKEN_CATEGORY_IDS.every(id => rank(scopes?.[id]) === 0);
+export const grantsNothing = scopes => SEEING_IDS.every(id => rank(scopes?.[id]) === 0);
 /** Whether `scopes` hold `category` at `level` or more. */
 export const allows = (scopes, category, level) => TOKEN_CATEGORY_IDS.includes(category) && rank(scopes?.[category]) >= rank(level);
+
+/** Whether a token may not take entries out. One made before the right existed holds no word about
+ *  it and keeps what it could do; every token made or changed since says it either way. */
+export const guardsDeletes = scopes => !!scopes && 'delete' in scopes && !allows(scopes, 'delete', 'apply');
 
 function prune(db, now) {
   db.apiTokens = (db.apiTokens || []).filter(r => r && typeof r.h === 'string' && !(r.exp && r.exp <= now));
@@ -171,6 +191,19 @@ export const listTokens = (db, user, now = Date.now()) => (db.apiTokens || [])
     // Made by an assistant's connector sign-in: which assistant (claude, chatgpt, gemini, other).
     ...(r.connector ? { connector: { assistant: r.connector.assistant || 'other', client: r.connector.name || '' } } : {}) }));
 
+/** New rights for an existing token, a connector's included: the same value goes on working, with
+ *  these from its next request on. null when `user` has no such token. */
+export function setScopes(db, user, id, scopes, now = Date.now()) {
+  const row = (db.apiTokens || []).find(r => r && r.id === id && r.userId === user.id && r.sv === (user.sv || 0) && !r.kind && !(r.exp && r.exp <= now));
+  if (!row) return null;
+  const clean = cleanTokenScopes(scopes);
+  if (grantsNothing(clean)) throw new ScopeError(400, 'nothing-granted', 'a token needs at least one thing it may see');
+  // A client from before the right to delete says nothing of it: nor does this change then.
+  if (!(scopes && 'delete' in scopes) && !('delete' in row.scopes)) delete clean.delete;
+  row.scopes = clean;
+  return row;
+}
+
 /** One token gone (`id`), or all of a profile's (no `id`). Returns the rows that went. */
 export function revokeTokens(db, userId, id = null) {
   const gone = [];
@@ -194,7 +227,8 @@ function keyClass(k) {
 const readable = (k, scopes) => {
   const c = keyClass(k);
   if (c === false) return false;
-  if (c === 'book' || c === null) return TOKEN_CATEGORY_IDS.some(id => allows(scopes, id, 'view'));
+  if (Object.hasOwn(SEEN_BY, k)) return SEEN_BY[k].some(id => allows(scopes, id, 'view'));
+  if (c === 'book' || c === null) return SEEING_IDS.some(id => allows(scopes, id, 'view'));
   return c.some(id => allows(scopes, id, 'view'));
 };
 const writable = (k, scopes) => {
@@ -202,6 +236,8 @@ const writable = (k, scopes) => {
   return Array.isArray(c) && c.some(id => allows(scopes, id, 'apply'));
 };
 
+/** Whether no token ever gets this key: the journal (changes.js) keeps nothing of it either. */
+export const isPrivateKey = k => keyClass(k) === false;
 /** The categories a key belongs to (for the sharing log), or []. */
 export const categoriesOf = k => (Array.isArray(keyClass(k)) ? keyClass(k) : []);
 
@@ -214,9 +250,22 @@ export function scopedState(S, scopes) {
 }
 
 /** The categories a token at `scopes` may read, as the sharing log names them. */
-export const readCategories = scopes => TOKEN_CATEGORY_IDS.filter(id => allows(scopes, id, 'view'));
+export const readCategories = scopes => SEEING_IDS.filter(id => allows(scopes, id, 'view'));
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+// The key of an entry a write took out of a guarded list, or null. Entries from before ids are
+// counted by what stands for one, so moving such a workout to another day takes none out.
+function takenOut(k, before, after) {
+  const xs = v => (Array.isArray(v) ? v.filter(x => x && typeof x === 'object') : []);
+  const id = x => (k === 'bodyweight' || k === 'measurements' ? x.d : x.id);
+  const a = xs(before), b = xs(after);
+  const have = new Set(b.map(id));
+  const gone = a.find(x => id(x) != null && !have.has(id(x)));
+  if (gone) return String(id(gone));
+  const bare = v => v.filter(x => id(x) == null).length;
+  return bare(b) < bare(a) && b.length < a.length ? '' : null;
+}
 
 /**
  * The document after a token's write: a copy of `cur` with every key `sent` carries that the
@@ -234,13 +283,17 @@ export function mergeScoped(cur, sent, scopes) {
     if (BOOK.has(k)) continue;
     if (writable(k, scopes)) {
       if (!same(base[k], v)) {
+        if (DELETE_GUARDED.has(k) && guardsDeletes(scopes)) {
+          const gone = takenOut(k, base[k], v);
+          if (gone != null) throw new ScopeError(403, 'scope', `this token may not delete from ${k}${gone ? ` (${gone.slice(0, 60)})` : ''}`, { category: 'delete', level: 'apply' });
+        }
         if (v === undefined) delete next[k]; else next[k] = JSON.parse(JSON.stringify(v));
         for (const c of KEY_CATEGORY[k]) if (allows(scopes, c, 'apply')) touched.add(c);
       }
       continue;
     }
     if (readable(k, scopes) && same(base[k], v)) continue;
-    throw new ScopeError(403, 'scope', `this token may not change ${JSON.stringify(k).slice(0, 60)}`);
+    throw new ScopeError(403, 'scope', `this token may not change ${JSON.stringify(k).slice(0, 60)}`, { category: categoriesOf(k)[0] || null, level: 'apply' });
   }
   return { next, touched: [...touched] };
 }

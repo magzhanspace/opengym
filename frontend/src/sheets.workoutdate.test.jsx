@@ -10,6 +10,7 @@ import { useUI } from './store/useUI.js'
 import { workoutDateSheet, workoutDetailSheet, workoutDurationSheet } from './sheets.jsx'
 import { backfillStart } from './lib/backfill.js'
 import { startTimeOf } from './lib/workout-date.js'
+import { removeWorkout } from './lib/workout-patch.js'
 import { pickDate } from './components/DateField.test-util.js'
 import { workoutOption } from './lib/workout-options.test-util.js'
 
@@ -178,6 +179,34 @@ describe('changing the date of a saved workout', () => {
     const confirm = render(() => workoutOption(host, 'Delete workout').click())
     act(() => { button(confirm, 'Delete').click() })
     expect(history().map(w => w.name)).toEqual(['A', 'late'])
+  })
+
+  // The Delete of the MCP server's tool (lib/workout-patch.js removeWorkout), so both leave the same history.
+  it('Delete takes the kept weight and the record the workout stood on with it, as the MCP server does', () => {
+    const list = [
+      workout('first', '2026-08-18', '18:00', 60, [entry('bench', 80)], ['bench']),
+      workout('typo', '2026-08-20', '18:00', 60, [entry('bench', 200), entry('row', 50)], ['bench', 'row']),
+      workout('after', '2026-08-25', '18:00', 60, [entry('bench', 100)]),
+      workout('same sets', '2026-08-26', '18:00', 60, [entry('bench', 100)]),
+    ]
+    const exWeights = { bench: { w: 200, d: '2026-08-20' }, row: { w: 50, d: '2026-08-20' } }
+    const drop = i => {
+      useStore.setState(s => ({ S: { ...s.S, workouts: structuredClone(list), exWeights: structuredClone(exWeights) } }))
+      const host = render(() => workoutDetailSheet(history()[i]))
+      const confirm = render(() => workoutOption(host, 'Delete workout').click())
+      act(() => { button(confirm, 'Delete').click() })
+      const mcp = { workouts: structuredClone(list), exWeights: structuredClone(exWeights) }
+      removeWorkout(mcp, list[i].id)
+      const facts = ws => ws.map(({ _ts, _f, _u, ...w }) => w)
+      expect(facts(history())).toEqual(facts(mcp.workouts))
+      expect(useStore.getState().S.exWeights).toEqual(mcp.exWeights)
+    }
+    drop(1)
+    expect(history().map(w => [w.id, w.prs])).toEqual([['first', ['bench']], ['after', ['bench']], ['same sets', []]])
+    expect(useStore.getState().S.exWeights).toEqual({ bench: { w: 100, d: '2026-08-25' } })
+    // Of two sessions with the same sets, the one the sheet shows.
+    drop(2)
+    expect(history().map(w => w.id)).toEqual(['first', 'typo', 'same sets'])
   })
 
   it('does nothing when the workout was deleted from another sheet meanwhile', () => {

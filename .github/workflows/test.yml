@@ -17,6 +17,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # The mixed-version tests unpack the old app and server from this commit, and skip without it.
+      # A silent skip would look like a pass, so its absence fails the job.
+      - run: git cat-file -e "933fb38f9b8a1b20cef65d7aa3107ac5d772e3b9^{commit}"
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -31,13 +36,26 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # The mixed-version tests unpack the old app and server from this commit, and skip without it.
+      # A silent skip would look like a pass, so its absence fails the job.
+      - run: git cat-file -e "933fb38f9b8a1b20cef65d7aa3107ac5d772e3b9^{commit}"
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: frontend/package-lock.json
+          cache-dependency-path: |
+            frontend/package-lock.json
+            api/package-lock.json
+            mcp/package-lock.json
       - run: npm ci --no-audit --no-fund --ignore-scripts
         working-directory: frontend
+      # The end-to-end tests of the assistant run the app against the real api and MCP server.
+      - run: npm ci --no-audit --no-fund
+        working-directory: api
+      - run: npm ci --no-audit --no-fund
+        working-directory: mcp
       - name: Locale and source-string checks
         working-directory: frontend
         run: |
@@ -56,12 +74,25 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # The mixed-version tests unpack the old app and server from this commit, and skip without it.
+      # A silent skip would look like a pass, so its absence fails the job.
+      - run: git cat-file -e "933fb38f9b8a1b20cef65d7aa3107ac5d772e3b9^{commit}"
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: mcp/package-lock.json
+          cache-dependency-path: |
+            mcp/package-lock.json
+            api/package-lock.json
+      # The e2e tests start the real api/server.js, so they need its dependencies too.
       - run: npm ci --no-audit --no-fund
+        working-directory: api
+      - run: npm ci --no-audit --no-fund
+        working-directory: mcp
+      # vitest loads Vite-only modules that plain node, which runs the server, does not.
+      - run: npm run check:node-loadable
         working-directory: mcp
       - run: npm test
         working-directory: mcp

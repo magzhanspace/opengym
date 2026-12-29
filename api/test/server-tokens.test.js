@@ -99,7 +99,7 @@ test('reads only its categories, writes only its keys, over the exact revision, 
 
   const me = await h.call('GET', '/api/token/me', { headers: bearer(plans) });
   assert.equal(me.body.user.id, 'u_t_1');
-  assert.deepEqual(me.body.token.scopes, { workouts: 'view', plans: 'apply', bodyweight: 'off', measurements: 'off', notes: 'off' });
+  assert.deepEqual(me.body.token.scopes, { workouts: 'view', plans: 'apply', bodyweight: 'off', measurements: 'off', notes: 'off', session: 'off', delete: 'off' });
 
   const r = await h.call('GET', '/api/token/data', { headers: bearer(ro) });
   assert.equal(r.status, 200);
@@ -176,13 +176,13 @@ test('revoke, sign out everywhere, a disabled and a deleted account all end a to
 
 test('rate limited per token, and API_TOKENS=off takes the routes away', async t => {
   const h = await startServer(t, { TOKEN_READS_PER_MIN: '3', TOKEN_WRITES_PER_HOUR: '1' });
-  const { body: { token } } = await h.call('POST', '/api/tokens', { headers: page('u_t_1'), body: { scopes: { bodyweight: 'apply' } } });
+  const { body: { token } } = await h.call('POST', '/api/tokens', { headers: page('u_t_1'), body: { scopes: { bodyweight: 'apply', delete: 'apply' } } });
   for (let i = 0; i < 3; i++) assert.equal((await h.call('GET', '/api/token/data/rev', { headers: bearer(token) })).status, 200);
   const r = await h.call('GET', '/api/token/data', { headers: bearer(token) });
   assert.equal(r.status, 429);
   assert.ok(+r.headers.get('retry-after') > 0);
   // Writes have their own budget (a fresh token: every request spends the minute's too).
-  const { body: { token: wtok } } = await h.call('POST', '/api/tokens', { headers: page('u_t_1'), body: { scopes: { bodyweight: 'apply' } } });
+  const { body: { token: wtok } } = await h.call('POST', '/api/tokens', { headers: page('u_t_1'), body: { scopes: { bodyweight: 'apply', delete: 'apply' } } });
   const S = JSON.parse(fs.readFileSync(path.join(h.dataDir, 'state-u_t_1.json'), 'utf8'));
   const w = n => h.call('PUT', '/api/token/data', { headers: bearer(wtok), body: { state: { bodyweight: [...S.bodyweight, { d: '2026-11-0' + n, w: 79 }] }, baseRev: S._rev + (n - 2) } });
   assert.equal((await w(2)).status, 200);

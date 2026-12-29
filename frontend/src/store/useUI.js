@@ -449,6 +449,20 @@ export const useUI = create((set, get) => ({
     if (!tm || !(tm.forIdx >= at)) return
     set({ timer: { ...tm, forIdx: tm.forIdx + delta } })
   },
+  // Exercises or sets changed places all at once (lib/live-session.js): `place` says where one that
+  // stood at { idx, i } stands now, null when it is gone. The rest goes on counting beside its
+  // exercise, and ends with it, as when that exercise is removed by hand. One whose set is gone but
+  // whose exercise stays only lets go of the set, as after a swap.
+  moveOwners(place) {
+    const tm = get().timer
+    if (!tm || tm.forIdx == null) return
+    const to = place({ idx: tm.forIdx })
+    if (!to) { get().stopRest(); return }
+    const row = tm.forSet != null ? place({ idx: tm.forIdx, i: tm.forSet }) : null
+    if (to.idx === tm.forIdx && (tm.forSet == null || row?.i === tm.forSet)) return
+    const { forSet: _forSet, ...rest } = tm
+    set({ timer: { ...rest, forIdx: to.idx, ...(row ? { forSet: row.i } : {}) } })
+  },
   // Android: the rest notification's own Pause, −15 s and +15 s (#296) change the countdown there
   // first, and this brings the bar in the app to the same place — a pause stops the ticking here
   // too, a resume starts it again from the notification's end, and +15 s on a rest the app had

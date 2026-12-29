@@ -7,13 +7,26 @@ import { categoryLabel } from './scope-labels.js'
 
 export const TOKEN_CATEGORIES = [
   { id: 'workouts', max: 'apply' }, { id: 'plans', max: 'apply' }, { id: 'bodyweight', max: 'apply' },
-  { id: 'measurements', max: 'apply' }, { id: 'notes', max: 'view' },
+  { id: 'measurements', max: 'apply' }, { id: 'notes', max: 'view' }, { id: 'session', max: 'apply' },
+  { id: 'delete', max: 'apply', levels: ['off', 'apply'] },
 ]
+const SEEING = TOKEN_CATEGORIES.filter(c => c.id !== 'delete')
+/** The levels a category offers. */
+export const levelsOf = c => c.levels || (c.max === 'apply' ? ['off', 'view', 'apply'] : ['off', 'view'])
+/** The rows to offer: what this server knows (`known`, its own list), so an older one is never
+ *  asked for a right it would drop without a word. */
+export const categoriesFor = known => (Array.isArray(known) ? TOKEN_CATEGORIES.filter(c => known.some(k => k?.id === c.id)) : TOKEN_CATEGORIES)
+/** Whether this server can change the rights of a token that exists. */
+export const canEditScopes = known => Array.isArray(known) && known.some(k => k?.id === 'delete')
+/** Deleting alone shows nothing, so it does not count as something to see. */
+export const grantsNothing = scopes => SEEING.every(c => (scopes?.[c.id] || 'off') === 'off')
 export const TOKEN_DAYS = [7, 30, 90, 365, 0]
 
 export const tokensOn = (config, user, demo) => !!config?.api_tokens && !!user && !demo
 export const listTokens = () => api('/api/tokens')
 export const createToken = ({ name, scopes, days }) => api('/api/tokens', { method: 'POST', body: JSON.stringify({ name, scopes, days }) })
+/** New rights for a token or a connection that exists; it keeps its value. */
+export const setTokenScopes = (id, scopes) => api('/api/tokens/scopes', { method: 'POST', body: JSON.stringify({ id, scopes }) })
 export const revokeToken = id => api('/api/tokens/revoke', { method: 'POST', body: JSON.stringify(id ? { id } : {}) })
 
 /** Where the MCP endpoint is: the server's address plus /mcp (a paired phone's server, else the
@@ -23,13 +36,16 @@ export function mcpAddress(remote = remoteAuth(), loc = typeof location !== 'und
   return String(base).replace(/\/+$/, '') + '/mcp'
 }
 
+const DELETABLE = ['workouts', 'plans', 'bodyweight', 'measurements']
 /** "Sees: Workouts, Plans & routines. May change: Plans & routines" for a token's scopes. */
 export function tokenLine(scopes) {
-  const at = lv => TOKEN_CATEGORIES.filter(c => (lv === 'view' ? ['view', 'apply'].includes(scopes?.[c.id]) : scopes?.[c.id] === lv)).map(c => categoryLabel(c.id)).join(', ')
+  const at = lv => SEEING.filter(c => (lv === 'view' ? ['view', 'apply'].includes(scopes?.[c.id]) : scopes?.[c.id] === lv)).map(c => categoryLabel(c.id)).join(', ')
   const parts = []
   const sees = at('view'), changes = at('apply')
   if (sees) parts.push(t('Sees: {0}', sees))
   if (changes) parts.push(t('May change: {0}', changes))
+  // A token from before this right says nothing of it and deletes as it always could.
+  if (DELETABLE.some(id => scopes?.[id] === 'apply') && (scopes.delete === 'apply' || !('delete' in scopes))) parts.push(t('May delete entries'))
   return parts.join('. ') || t('Sees nothing right now')
 }
 

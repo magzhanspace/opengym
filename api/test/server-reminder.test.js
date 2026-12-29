@@ -15,6 +15,8 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { boundPort } from './helpers.mjs';
+import { dayRoutine } from '../queue.js';
+import { dayReminderPush } from '../push-messages.js';
 
 const API = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SECRET = crypto.randomBytes(32).toString('hex');
@@ -220,4 +222,19 @@ test('a disabled profile gets no reminder', async t => {
   await boundPort(child, () => log);
   await wait(1500);
   assert.equal(firings(log), 0, log);
+});
+
+test('a day of two routines is reminded of with both names, one routine as before', async t => {
+  const late = hhmmMinusMinutes(1);
+  if (!late.sameDay) return t.skip('just after midnight UTC — a same-day window cannot be set up');
+  const h = await startServer(t, [sub]);
+  const routines = [{ id: 'r1', name: 'Push', emoji: '💪', ex: [] }, { id: 'r2', name: 'Core', emoji: '🔥', ex: [] }];
+  const today = new Date().toISOString().slice(0, 10);
+  fs.writeFileSync(path.join(h.dataDir, 'state-u_test_1.json'), goodState(late.hhmm, { routines, dayPlan: { [today]: ['r1', 'r2'] } }));
+  const deadline = Date.now() + 30000;
+  while (Date.now() < deadline && !/reminder firing/.test(h.log)) await wait(300);
+  assert.match(h.log, /reminder firing u_test_1 r1\+r2\b/);
+  const title = ids => dayReminderPush('en', dayRoutine({ routines }, ids)).title;
+  assert.equal(title(['r1', 'r2']), '💪 Push + Core today');
+  assert.equal(title(['r1']), dayReminderPush('en', routines[0]).title);
 });

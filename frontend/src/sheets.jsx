@@ -23,6 +23,8 @@ import { beep, vibrate } from './lib/sound.js'
 import { t, tn, dateLocale, instrFor, instrTranslated, descFor, exerciseNameFor, exerciseNameClass, getLang, useLang } from './lib/i18n.js'
 import { nameIn, said } from './lib/a11y-name.js'
 import { nav, closeThenNav, navToWorkout } from './lib/nav.js'
+import { discardRunning } from './lib/live-session.js'
+import { markDiscarded } from './lib/watch-sync.js'
 import { buildStarterPlan, starterPlanDays, starterPlanOptions, AWAY_PLANS } from './lib/starter.js'
 import OwnExerciseMedia from './components/OwnExerciseMedia.jsx'
 import Media, { Thumb } from './components/Media.jsx'
@@ -117,6 +119,7 @@ import { buildCombinedEntries, deriveSessionName } from './lib/session-merge.js'
 import { leadEntries } from './lib/leftovers.js'
 import { workoutsOn, backfillStart, backfillEnd, completeBackfill, historyAsOf, sessionHistory } from './lib/backfill.js'
 import { moveWorkout, sameWorkout, startTimeOf, durationMinOf, setWorkoutDuration, rebuildPrHistory, MAX_DURATION_MIN, endsInFuture } from './lib/workout-date.js'
+import { removeWorkout } from './lib/workout-patch.js'
 import { editCompletedSession, editLeftEmpty, editedRecord, editChangesNothing } from './lib/session-edit.js'
 import { stampWorkout } from './lib/sync-merge.js'
 import { hrLabel } from './lib/heart-rate.js'
@@ -132,7 +135,8 @@ import { activityDays, activitiesOn } from './lib/activities.js'
 import { activitySheet, ActivityRow } from './components/ActivitySheet.jsx'
 import { StreakSummary, StreakLegend, WeekMark, WeekNote } from './components/StreakCalendar.jsx'
 import { copyText } from './lib/clipboard.js'
-import { queueRemaining, pinState } from './lib/queue.js'
+import { queueRemaining, queueSkipped, activePins, overrideOn } from './lib/queue.js'
+import { setDayPlan, pinSession, skipSession, moveDay } from './lib/day-plan.js'
 import { DAY_NOTE_TAGS, DAY_NOTE_LABEL, DAY_NOTE_ICON, dayNoteOf, dayNoteLine, canNoteDay, withDayNote } from './lib/day-notes.js'
 import { isOn } from './lib/modules.js'
 import { checkinMode, withForm, readForm, goLighter, canGoLighter, LIGHTER_KINDS } from './lib/daily-form.js'
@@ -2261,7 +2265,7 @@ function commitActiveSwap(index, ex, cfg) {
       }
     }
   }
-  const logged = (current.sets || []).some(set => set.done === true)
+  const logged = (current.sets || []).some(hasCompletedWork)
   if (!logged) { apply(); return }
 
   if (current.sg) {
@@ -3381,19 +3385,43 @@ function PlanImport({ bundle, close }) {
 }
 
 /* ============================ day override / assign ============================ */
+// Skipping a coach week's or loop's session, with an Undo. Skipping the last one of a loop starts
+// its next round, so while nothing else has changed the loop, Undo puts the whole of it back.
+function skipWithUndo(id) {
+  const { queue = null, rotation = null, dayPlan = {} } = S()
+  const was = structuredClone({ queue, rotation, dayPlan })
+  update(s => { skipSession(s, id) })
+  const markOf = s => JSON.stringify([s.queue ?? null, s.rotation ?? null])
+  const mark = markOf(S())
+  const left = structuredClone(S().dayPlan ?? {})
+  const undo = () => update(s => {
+    if (markOf(s) !== mark) { skipSession(s, id, false); return }
+    s.queue = was.queue
+    s.rotation = was.rotation
+    // Only the dates the skip itself touched, and only while nobody planned them again.
+    const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null)
+    Object.entries(was.dayPlan).forEach(([d, v]) => { if (!same(v, left[d]) && same(s.dayPlan[d], left[d])) s.dayPlan[d] = v })
+  })
+  ui().toast(t('“{0}” skipped.', S().routines.find(r => r.id === id)?.name ?? id), { action: t('Undo'), onAction: undo })
+}
 function DayOverride({ iso, close }) {
   const st = useStore(s => s.S)
   const hasOvr = st.dayPlan[iso] !== undefined
   // A fulfilled pin (a coach session pinned here and since done) reads as no override, as it does
   // everywhere else — the row to clear the leftover entry stays.
-  const changed = hasOvr && pinState(st, st.dayPlan[iso]) !== 'done'
+  const changed = !!overrideOn(st, iso)
   // The plan the day would have without its override — the weekday's routines, and in a coach
   // week the queue's session for the day in front of them, same as the Home row shows.
   const { [iso]: _ovr, ...noOvr } = st.dayPlan
-  const weeklyNames = effectiveRoutineIds({ ...st, dayPlan: noOvr }, iso).map(id => st.routines.find(r => r.id === id)?.name).filter(Boolean)
-  // A weekday can hold several routines; the per-date override stays single-pick, so picking
-  // one here collapses a combined day to it (docs/dev/COMBINE_ROUTINES.md §8). The check marks
-  // show everything currently planned for the day.
+  const baseIds = effectiveRoutineIds({ ...st, dayPlan: noOvr }, iso)
+  const weeklyNames = baseIds.map(id => st.routines.find(r => r.id === id)?.name).filter(Boolean)
+  // A tap trains that one instead, and the sheet is done. "Several routines" turns the taps into
+  // check marks, for a day with two or more (lib/day-plan.js stores a list then). A day that has
+  // passed can still be put right by hand (one routine or session, rest, back to the week), but
+  // nothing moves from it or is skipped on it.
+  const past = iso < todayISO()
+  const [severalOn, setSeveral] = useState(Array.isArray(st.dayPlan[iso]))
+  const several = severalOn && !past
   const effIds = effectiveRoutineIds(st, iso)
   // A planned day in the past with nothing logged was missed — or trained and never logged,
   // like a run you forgot to start the app for (#284). Logging it opens "Log a past workout" on
@@ -3411,25 +3439,61 @@ function DayOverride({ iso, close }) {
   // already pinned to another day says so in place of its exercise count. Done sessions and
   // your own routines follow in the plain list.
   const remaining = queueRemaining(st)
+  const skipped = queueSkipped(st)
   // Your own rotation's pass (its rotationId matches the saved rotation) is your loop, not a coach's week.
   const ownLoop = !!st.queue && !!st.rotation && st.queue.rotationId === st.rotation.id
-  const coach = remaining.map(id => st.routines.find(r => r.id === id)).filter(Boolean)
+  const coach = [...remaining, ...skipped].map(id => st.routines.find(r => r.id === id)).filter(Boolean)
   // Active pins straight from the plan (earliest day per session, today or later) — not the
   // row's 'pinned' items, which leave out the session pinned to today itself.
-  const pinnedOn = Object.entries(st.dayPlan).filter(([d, id]) => d >= todayISO() && remaining.includes(id)).sort()
-    .reduce((m, [d, id]) => (m[id] ? m : { ...m, [id]: d }), {})
-  const set = v => {
-    update(s => { if (!v) delete s.dayPlan[iso]; else s.dayPlan[iso] = v })
-    close()
-    toast(v === '' ? t('Back to weekly plan') : v === 'rest' ? t('{0} set to rest', fmtDate(iso)) : t('{0} planned for {1}', (st.routines.find(r => r.id === v) || {}).name, fmtDate(iso)))
+  const pinnedOn = activePins(st, remaining, todayISO()).sort((a, b) => (a.iso < b.iso ? -1 : 1))
+    .reduce((m, { iso: d, id }) => (m[id] ? m : { ...m, [id]: d }), {})
+  const nameOf = id => st.routines.find(r => r.id === id)?.name ?? id
+  // One write through lib/day-plan.js. Its one refusal a tap here can meet is a session already
+  // done this week, which no date can bring back.
+  const write = fn => {
+    let res
+    update(s => { res = fn(s) })
+    if (res.problems) toast(res.problems[0].code === 'session-done' ? t('Already done this week. You can still start it from Home.') : t('This day has passed, so its plan stays as it was.'))
+    return !res.problems
   }
-  const row = r => <div key={r.id} className="item" {...tappable(() => set(r.id))}>
-    <span className="lrow-i"><Icon name={glyphOf(r.emoji)} /></span>
-    <div className="grow"><div className="tt">{r.name}</div><div className="ss">{pinnedOn[r.id] && pinnedOn[r.id] !== iso ? fmtDate(pinnedOn[r.id], true) : exCount(r.ex.length)}</div></div>
-    {effIds.includes(r.id) && <Icon name="check" className="accent" />}</div>
+  const set = v => {
+    const ok = write(s => {
+      // lib/day-plan.js refuses a past date, for callers that only guess the day. Here the user picked it.
+      if (past) { if (v === '') delete s.dayPlan[iso]; else s.dayPlan[iso] = v; return {} }
+      if (v === '') return setDayPlan(s, iso, { clear: true })
+      if (v === 'rest') return setDayPlan(s, iso, { rest: true })
+      if (!remaining.includes(v) && !skipped.includes(v)) return setDayPlan(s, iso, { routine_ids: [v] })
+      setDayPlan(s, iso, { clear: true })
+      return pinSession(s, v, iso)
+    })
+    close()
+    if (ok) toast(v === '' ? t('Back to weekly plan') : v === 'rest' ? t('{0} set to rest', fmtDate(iso)) : t('{0} planned for {1}', nameOf(v), fmtDate(iso)))
+  }
+  // Back to exactly what the week says is no override at all, and nothing ticked is a rest day.
+  const toggle = id => {
+    const next = effIds.includes(id) ? effIds.filter(x => x !== id) : [...effIds, id]
+    write(s => setDayPlan(s, iso, next.join('\n') === baseIds.join('\n') ? { clear: true } : next.length ? { routine_ids: next } : { rest: true }))
+  }
+  const moveTo = to => {
+    if (to === iso) return
+    const ok = write(s => moveDay(s, iso, to))
+    close()
+    if (ok) toast(t('{0} planned for {1}', deriveSessionName(effIds.map(nameOf)), fmtDate(to)))
+  }
+  const row = r => {
+    const skip = skipped.includes(r.id)
+    // The row holds Skip or Bring back, so it is no button itself: the name is, stretched over it (index.css .tap-host).
+    return <div key={r.id} className="item tap-host">
+      <span className="lrow-i"><Icon name={glyphOf(r.emoji)} /></span>
+      <button type="button" className="grow item-open tap-main" aria-pressed={several ? effIds.includes(r.id) : undefined} onClick={() => (several ? toggle(r.id) : set(r.id))}><span className="tt">{r.name}</span><span className="ss">{skip ? t('Skipped') : pinnedOn[r.id] && pinnedOn[r.id] !== iso ? fmtDate(pinnedOn[r.id], true) : exCount(r.ex.length)}</span></button>
+      {effIds.includes(r.id) && <Icon name="check" className="accent" />}
+      {!past && !several && skip && <Button size="sm" variant="ghost" aria-label={t('Bring back {0}', r.name)} onClick={() => write(s => skipSession(s, r.id, false))}>{t('Bring back')}</Button>}
+      {!past && !several && remaining.includes(r.id) && <Button size="sm" variant="ghost" aria-label={t('Skip {0}', r.name)} onClick={() => { close(); skipWithUndo(r.id) }}>{t('Skip')}</Button>}
+    </div>
+  }
   return <>
     <h3>{fmtDate(iso, true)}</h3>
-    <div className="muted small" style={{ marginBottom: 12 }}>{t('Weekly plan:')} {weeklyNames.length ? deriveSessionName(weeklyNames) : t('Rest')}{changed && <span style={{ color: 'var(--orange-ink)' }}> · {t('changed for this day')}</span>}<br />{t('Sick, missed a day or want a different session? Pick what to train instead.')}</div>
+    <div className="muted small" style={{ marginBottom: 12 }}>{t('Weekly plan:')} {weeklyNames.length ? deriveSessionName(weeklyNames) : t('Rest')}{changed && <span style={{ color: 'var(--orange-ink)' }}> · {t('changed for this day')}</span>}<br />{several ? t('Pick one routine, or more to train them together.') : t('Sick, missed a day or want a different session? Pick what to train instead.')}</div>
     {missed && <div style={{ marginBottom: 14 }}><Button variant="primary" icon="checkCircle" onClick={logIt}>{t('Log this workout')}</Button></div>}
     {canNote && <div className="day-note" style={{ marginBottom: 14 }}>
       <div className="item day-note-row" {...tappable(() => dayNoteSheet(iso))}>
@@ -3463,10 +3527,17 @@ function DayOverride({ iso, close }) {
       <div className="list" style={{ marginBottom: 8 }}>{coach.map(row)}</div>
     </>}
     <div className="list">
-      {st.routines.filter(r => !remaining.includes(r.id)).map(row)}
+      {st.routines.filter(r => !coach.includes(r)).map(row)}
       <div className="item" {...tappable(() => set('rest'))}><span className="lrow-i" style={{ background: 'var(--surface-3)' }}><Icon name="moon" /></span><div className="grow"><div className="tt">{t('Rest / skip this day')}</div></div>{effIds.length === 0 && <Icon name="check" className="accent" />}</div>
       {hasOvr && <div className="item" {...tappable(() => set(''))}><span className="lrow-i" style={{ background: 'var(--surface-3)' }}><Icon name="reset" /></span><div className="grow"><div className="tt">{t('Back to weekly plan')}</div></div></div>}
     </div>
+    {!past && (several
+      ? <div style={{ marginTop: 12 }}><Button variant="primary" onClick={close}>{t('Done')}</Button></div>
+      : <div style={{ marginTop: 12 }}>
+        {effIds.length > 0 && <Row icon="calendar" title={t('Move to another day')}>
+          <DateField compact value={iso} min={todayISO()} onChange={moveTo} label={t('Move to another day')} /></Row>}
+        {st.routines.length > 1 && <Row icon="checkCircle" title={t('Several routines this day')} accessory="chevron" onClick={() => setSeveral(true)} />}
+      </div>)}
   </>
 }
 export const dayOverrideSheet = iso => ui().openSheet(close => <DayOverride iso={iso} close={close} />)
@@ -3776,8 +3847,9 @@ function WorkoutDetail({ w, close }) {
     shareRoutineSheet(routine)
   }
   // Matched the way the edits above are, not by id: a workout from before ids has none, and
-  // filtering on `x.id !== undefined` took every other one of them with it.
-  const deleteWorkout = () => confirmSheet({ title: t('Delete workout?'), message: t('This removes it from your history for good.') + mediaGoesToo(S().workouts.find(x => sameWorkout(x, w))), confirmText: t('Delete'), danger: true, onConfirm: () => { update(s => { s.workouts = s.workouts.filter(x => !sameWorkout(x, w)) }); close(); toast(t('Workout deleted')) } })
+  // filtering on `x.id !== undefined` took every other one of them with it. The kept weights and
+  // the records go with it as they do for the MCP server's delete (lib/workout-patch.js).
+  const deleteWorkout = () => confirmSheet({ title: t('Delete workout?'), message: t('This removes it from your history for good.') + mediaGoesToo(S().workouts.find(x => sameWorkout(x, w))), confirmText: t('Delete'), danger: true, onConfirm: () => { update(s => { removeWorkout(s, w) }); close(); toast(t('Workout deleted')) } })
   // The once-in-a-while things, in one menu over this sheet: when it happened, keeping it as a
   // routine, getting it out of the app (on paper: the browser's print dialog or the phone's
   // print sheet; .fit for Garmin Connect), and Delete on its own at the end.
@@ -3922,7 +3994,7 @@ function Calendar({ start, close, help = false }) {
   for (let d = 1; d <= daysIn; d++) {
     const iso = y + '-' + String(mo + 1).padStart(2, '0') + '-' + String(d).padStart(2, '0')
     // A fulfilled pin (a coach session pinned here and since done) reads as no override, as it does everywhere else.
-    const ws = byDay[iso], planned = effectiveRoutineIds(st, iso).length > 0, ovr = st.dayPlan[iso] !== undefined && pinState(st, st.dayPlan[iso]) !== 'done'
+    const ws = byDay[iso], planned = effectiveRoutineIds(st, iso).length > 0, ovr = !!overrideOn(st, iso)
     // A day off with a note on it (#261) shows the note's dot instead of the plan's, and its
     // note as the tooltip; tapping it opens the day sheet, where the note is.
     const note = !ws && dayNoteOf(st, iso)
@@ -4783,6 +4855,25 @@ export function finishWorkoutSheet({ onDiscard } = {}) {
 // `end` and `auto` (lib/forgotten-workout.js): a workout that ended by itself is saved ending at
 // its last set plus the usual rest, marked as such, and can be reopened for 24 hours.
 export const finishWorkoutNow = (opts) => doFinishWorkout(opts && typeof opts === 'object' && !opts.nativeEvent ? opts : undefined)
+// Discard once it is decided, from anywhere: the workout screen's own (views/Workout.jsx) leads home,
+// and so does this while that screen is open, or always with `home` (the forgotten workout's card).
+export const discardWorkoutNow = ({ home = false } = {}) => discardRunning({
+  useStore, useUI, markDiscarded,
+  leave: () => { if (home || String(window.location.hash || '').startsWith('#/workout')) nav('/home') },
+})
+// What an assistant may do to a workout as a whole (lib/live-session.js): the functions behind the
+// buttons. A start asks no weigh-in and takes the batch's id for the workout's, so the same start
+// arriving again is known. Restore brings back a workout discarded that way.
+export const liveSessionActions = {
+  start: (routineIds, { id }) => { if (!S().active) beginWorkout(routineIds, null, { id }) },
+  finish: () => finishWorkoutNow(),
+  discard: () => discardWorkoutNow(),
+  restore: session => {
+    if (S().active) return
+    update(s => { s.active = session })
+    navToWorkout()
+  },
+}
 function doFinishWorkout({ end: endAt, auto } = {}) {
   // A circuit's clock still running (store/useCircuit.js) stops first, so its result is saved too.
   useCircuit.getState().wrapUp()
@@ -4799,7 +4890,7 @@ function doFinishWorkout({ end: endAt, auto } = {}) {
   const autoEnd = !past && auto && Number(endAt) > 0 ? Math.max(Number(A.start) || 0, Math.min(Date.now(), Number(endAt))) : null
   // Finish tapped on a watch at `endAt` and heard of later (no `auto`): the workout ended as if
   // Finish had been tapped here at that moment, never before its last set.
-  const lastTick = Math.max(0, ...(A.entries || []).flatMap(e => e.sets || []).map(x => (x && x.done && Number.isFinite(x.at) ? x.at : 0)))
+  const lastTick = Math.max(0, ...(A.entries || []).flatMap(e => e.sets || []).map(x => (hasCompletedWork(x) && Number.isFinite(x.at) ? x.at : 0)))
   const tappedAt = !past && !auto && Number(endAt) > 0 ? Math.max(Number(A.start) || 0, lastTick, Math.min(Date.now(), Number(endAt))) : null
   const w = buildCompletedWorkout(A, {
     end: past ? backfillEnd(A) : autoEnd || (tappedAt ? sessionEnd(A, tappedAt) : sessionEnd(A)),

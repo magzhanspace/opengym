@@ -28,14 +28,16 @@ import { createDeviceLink, findDeviceLink, burnDeviceLink, dropDeviceLinks, reco
 import { startAdminSocket } from './admin-socket.js';
 import { createMediaStore, mediaLimits, mediaConfig, MediaError, HASH_RE } from './media.js';
 import { voiceConfig, readRaw, transcribe, hintOf, clipExtension } from './transcribe.js';
-import { effectiveRoutineId } from './queue.js';
+import { effectiveRoutineIds, dayRoutine } from './queue.js';
 import { stampPut, highestStamp } from './sync-stamps.js';
 import { atomicWrite as durableWrite } from './durable.js';
 import { ipv6Groups, guardedLookup, pushEndpointError, MAX_PUSH_ENDPOINT, outboundLookup } from './net-guard.js';
-import { excusedOn, nudgeFor, nudgeWindowOpen, toneOf } from './nudge.js';
+import { excusedOn, nudgeFor, nudgeIdsFor, nudgeWindowOpen, toneOf } from './nudge.js';
 import { wrappedPushYear, wrappedSummary, wrappedPushOwed, wrappedPush } from './wrapped.js';
-import { createToken, findToken, touchToken, listTokens, revokeTokens, scopedState, mergeScoped, ScopeError, TOKEN_CATEGORIES, TOKEN_DAYS, DEFAULT_DAYS, TOKEN_PREFIX } from './tokens.js';
+import { createToken, findToken, touchToken, listTokens, revokeTokens, setScopes, scopedState, mergeScoped, allows, ScopeError, TOKEN_CATEGORIES, TOKEN_DAYS, DEFAULT_DAYS, TOKEN_PREFIX } from './tokens.js';
 import * as oauth from './oauth.js';
+import { createActiveStore, idemOf, DONE as LIVE_DONE } from './active-session.js';
+import { createJournal, cleanChange, undoState, otherUnit } from './changes.js';
 
 const PORT = +(process.env.PORT || 3000);
 const DATA = process.env.DATA_DIR || '/data';
@@ -189,6 +191,13 @@ const stateFile = uid => path.join(DATA, 'state-' + uid.replace(/[^a-zA-Z0-9_-]/
 // The old Zepp OS watch relay's mailbox of a profile (the relay is gone; an account deletion still
 // removes a file an older version left).
 const watchFile = uid => path.join(DATA, 'watch-' + uid.replace(/[^a-zA-Z0-9_-]/g, '') + '.json');
+// The workout in progress and what is queued for it (active-session.js), never in the document.
+const activeFile = uid => path.join(DATA, 'active-' + uid.replace(/[^a-zA-Z0-9_-]/g, '') + '.json');
+// Who changed what in it, and what it was before (changes.js).
+const JOURNAL = createJournal({
+  fileOf: uid => path.join(DATA, 'changes-' + uid.replace(/[^a-zA-Z0-9_-]/g, '') + '.json'),
+  write: (f, content) => atomicWrite(f, content, 0o600)
+});
 // When a profile last fetched its document (GET /api/data). The document's own `_ts` moves only
 // on a push, so a device that only ever read — a second phone, a profile that trains elsewhere
 // and just looks — showed "last sync never" in the admin dashboard (QA 1.3.9). Kept on the user
@@ -374,7 +383,7 @@ function cancelRestTimer(userId, deviceId) {
 const deviceIdOf = v => (typeof v === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(v) ? v : undefined);
 
 // "Workout planned today" reminder — one per user per day, at their chosen time.
-// effectiveRoutineId (queue-aware) lives in ./queue.js — see there for the DONE RULE.
+// effectiveRoutineIds (queue-aware) lives in ./queue.js — see there for the DONE RULE.
 // Computes "now" in an arbitrary IANA zone (e.g. "Europe/Lisbon") instead of the server's own —
 // each user's reminder fires by their own clock, wherever they and their phone actually are.
 function userNow(tz) {
@@ -441,8 +450,10 @@ function readStateCached(uid) {
 // The write every route that replaces a profile's document ends in: PUT /api/data, and a scoped
 // token's PUT /api/token/data (tokens.js). `cur` is the stored document, `state` the one to store
 // (mutated), `overRead` whether the writer sent the revision it read and it is the current one.
+// `by` is who writes and `change` what it says of it, for the journal (changes.js); `undoes` the
+// entry an undo takes back; `knows` as in stampPut.
 // → { status, body } for the answer.
-function commitState(uid, cur, state, { overRead = false, stamped = false } = {}) {
+function commitState(uid, cur, state, { overRead = false, stamped = false, knows = false, by = { kind: 'app' }, change = null, undoes = null } = {}) {
   const curRev = cur?._rev || 0;
   delete state.active;              // in-progress workouts stay device-local
   // "Reset everything" stamps the profile (`resetAt`, with `resetIds`: what it wiped). The stamp
@@ -461,7 +472,7 @@ function commitState(uid, cur, state, { overRead = false, stamped = false } = {}
   // undone by the next device that merges (sync-stamps.js).
   // A document nested too deep to compare is the bad request the stringify below refuses too.
   const report = {};
-  try { stampPut(cur, state, { overRead, stamped, report }); }
+  try { stampPut(cur, state, { overRead, stamped, knows, report }); }
   catch (e) { if (e instanceof RangeError) return { status: 400, body: { error: 'invalid state' } }; throw e; }
   state._rev = curRev + 1;          // server-owned; whatever the client sent is ignored
   // A writer that does not stamp (an older app) takes the revision it is told for the document it
@@ -478,7 +489,19 @@ function commitState(uid, cur, state, { overRead = false, stamped = false } = {}
   let text;
   try { text = JSON.stringify(state); }
   catch (e) { if (e instanceof RangeError) return { status: 400, body: { error: 'invalid state' } }; throw e; }
-  atomicWrite(stateFile(uid), text);
+  // The journal goes first, so a write that is on disk is never without its line (and its
+  // idempotency key); a line without its write is taken out again, or dropped when read back.
+  let noted = null, lost = false;
+  try { LIVE.settle(uid); noted = JOURNAL.record(uid, cur, state, { by, change, undoes }); }
+  catch (e) { lost = true; console.error('journal: change not noted', e.message); }
+  // A writer that promises a way back (a deletion by an assistant) has it on disk, or saves nothing.
+  if (change?.require_journal && (lost || (noted && !noted.kept))) {
+    noted?.rollback();
+    return { status: 503, body: { error: 'the way back from this change could not be stored, so nothing was saved', code: 'ENOJOURNAL', rev: curRev } };
+  }
+  try { atomicWrite(stateFile(uid), text); }
+  catch (e) { noted?.rollback(); throw e; }
+  noted?.commit();
   // The stat cache cannot see this write on its own: mtime granularity is 4 ms here (ext4 on
   // this kernel — 3901 of 3999 back-to-back same-size writes shared one timestamp), and a
   // `_rev` going from 7 to 8 does not change the file's size, so two writes inside one 4 ms
@@ -492,24 +515,23 @@ function commitState(uid, cur, state, { overRead = false, stamped = false } = {}
   if (MEDIA_ON) {
     try { MEDIA.noteState(uid, state); } catch (e) { console.error('media noteState', e); }
   }
-  return { status: 200, body: { ok: true, ts: state._ts || null, rev: curRev + 1, wid: state._wid } };
+  return { status: 200, body: { ok: true, ts: state._ts || null, rev: curRev + 1, wid: state._wid, ...(noted?.written ? { change_id: noted.id } : {}) } };
 }
 // Missed-workout nudge (nudge.js): opt-in on top of the reminder, so it needs everything the
 // reminder does (a push subscription, the reminder on, a zone). Owed from 20:00 — or 2 h after the
 // reminder — until 21:30 on the user's clock, the same catch-up idea as the reminder's window: a
 // restart inside the evening still sends it. Once per local date (`user.lastNudge`), never while
-// a workout is on screen, and nudgeFor() decides the day and the back-off.
+// a workout is on screen, and nudgeIdsFor() decides the day and the back-off.
 function nudgeTick(user, S, now) {
   if (!S.reminder.nudge || user.lastNudge === now.date) return;
   if (!nudgeWindowOpen(S.reminder.time, now.hhmm)) return;
   if (livePresence(user.id)) return; // a session is under way — today's workout in the making
-  const rid = nudgeFor(S, now.date);
-  if (!rid) return;
-  const routine = (S.routines || []).find(r => r?.id === rid);
-  console.log('nudge firing', user.id, rid);
+  const ids = nudgeIdsFor(S, now.date);
+  if (!ids) return;
+  console.log('nudge firing', user.id, ids.join('+'));
   user.lastNudge = now.date;
   saveDb();
-  sendPush(user.id, nudgePush(S.lang, toneOf(S.reminder), routine, now.date));
+  sendPush(user.id, nudgePush(S.lang, toneOf(S.reminder), dayRoutine(S, ids), now.date));
 }
 // What the tick needs to know before it reads a whole state: the reminder settings, kept per user against the state file's mtime and size. The state cache
 // above holds at most STATE_CACHE_MAX documents, and the tick walks every subscribed user in the
@@ -591,13 +613,12 @@ setInterval(() => {
       // holds until the file changes (which drops the summary) or the date does.
       if ((S.workouts || []).some(w => w?.d === now.date)) { sum.settled = now.date; continue; }
       if (excusedOn(S, now.date)) { sum.settled = now.date; continue; } // noted as sick, away, … (nudge.js excusedOn)
-      const rid = effectiveRoutineId(S, now.date);
-      if (!rid) { sum.settled = now.date; continue; } // rest day — nothing planned
-      const routine = (S.routines || []).find(r => r?.id === rid);
-      console.log('reminder firing', user.id, rid);
+      const ids = effectiveRoutineIds(S, now.date);
+      if (!ids.length) { sum.settled = now.date; continue; } // rest day — nothing planned
+      console.log('reminder firing', user.id, ids.join('+'));
       user.lastReminder = now.date;
       saveDb();
-      sendPush(user.id, dayReminderPush(S.lang, routine));
+      sendPush(user.id, dayReminderPush(S.lang, dayRoutine(S, ids)));
     } catch (e) {
       console.error('reminder tick', user.id, e);
     }
@@ -762,7 +783,7 @@ const clearCookie = COOKIE === LEGACY_COOKIE
 // Authorization header is the only credential the route reads, and no browser attaches one.
 // The connector's OAuth registration and token exchange (oauth.js) are called by the assistant's
 // own server: the code and verifier in the body are the credential, and no cookie is read.
-const CSRF_EXEMPT = new Set(['POST /api/oauth/register', 'POST /api/oauth/token', 'POST /api/oauth/revoke', 'POST /api/pair/redeem', 'PUT /api/token/data']);
+const CSRF_EXEMPT = new Set(['POST /api/oauth/register', 'POST /api/oauth/token', 'POST /api/oauth/revoke', 'POST /api/pair/redeem', 'PUT /api/token/data', 'POST /api/token/live-session/ops', 'POST /api/token/changes/undo']);
 // The routes that answer to the credential in the body and never to a Bearer. No Bearer is the
 // credential that acts there, so none buys the shortcut below: any valid token would do, the
 // attacker's own included.
@@ -1202,6 +1223,187 @@ function tokenAuth(req, res) {
   return { row, user };
 }
 
+/* ---------- the workout in progress (active-session.js) ---------- */
+const unread = (uid, S) => !S && fs.existsSync(stateFile(uid));
+const LIVE = createActiveStore({
+  fileOf: activeFile, write: (f, content) => atomicWrite(f, content, 0o600),
+  // What the phone applied gets its line in the journal, and is undone through the phone too.
+  onResult: (uid, r) => {
+    const S = readStateCached(uid);
+    if (unread(uid, S)) throw new Error('the profile cannot be read');   // told again later
+    JOURNAL.recordSession(uid, S, { ...r, unit: S?.unit === 'lb' ? 'lb' : 'kg' });
+  },
+  // By which reset, not by when: that stamp is the clock of the device that reset.
+  eraOf: uid => { const S = readStateCached(uid); return unread(uid, S) ? null : Number(S?.resetAt) || 0; },
+  waitMs: Math.max(50, +(process.env.LIVE_WAIT_MS || 25000) || 25000)
+});
+// The phone's own calls: a wait every 25 s and a push per change stay far below it, a client
+// stuck in a loop does not. Operations have their own hourly budget per token, apart from
+// TOKEN_WRITES: correcting a workout as it goes takes many small ones.
+const LIVE_CALLS = createWindow({ max: 300, windowMs: 60000 });
+const LIVE_OPS = createWindow({ max: Math.max(1, +(process.env.TOKEN_LIVE_OPS_PER_HOUR || 240) || 240), windowMs: 3600000 });
+setInterval(() => { LIVE_CALLS.sweep(); LIVE_OPS.sweep(); }, 60000).unref();
+const answer = (res, r) => { if (r.status === 204) { res.writeHead(204, { 'Cache-Control': 'no-store' }); res.end(); } else json(res, r.status, r.body); };
+// Ends a held request the moment its client hangs up.
+function goneSignal(res) {
+  const c = new AbortController();
+  res.once('close', () => c.abort());
+  return c.signal;
+}
+const query = req => new URL(req.url, 'http://x').searchParams;
+// The session of a phone route, within its budget; null once answered.
+function liveUser(req, res) {
+  const user = readSession(req);
+  if (!user) { json(res, 401, { error: 'not signed in' }); return null; }
+  const wait = LIVE_CALLS.take(user.id);
+  if (wait) { tooMany(res, wait); return null; }
+  return user;
+}
+/* The client's side (the MCP server), the same for a scoped token and a paired session. "who"
+   authenticates and answers a refusal itself: { user, by, key, again } where again() says whether
+   the credential still holds after a wait. */
+const liveView = who => async (req, res) => {
+  const w = who(req, res, 'view'); if (!w) return;
+  json(res, 200, LIVE.view(w.user.id, { onScreen: !!livePresence(w.user.id) }));
+};
+const liveOps = who => async (req, res) => {
+  const w = who(req, res, 'apply'); if (!w) return;
+  const body = await readBody(req);
+  if (!w.again()) return json(res, 401, { error: 'not signed in' });
+  const wait = LIVE_OPS.take(w.key);
+  if (wait) return tooMany(res, wait);
+  const r = LIVE.enqueue(w.user.id, body, { by: w.by, onScreen: !!livePresence(w.user.id) });
+  if (r.status === 202 && !r.body.replayed) audit(req, 'live.ops', { user: w.user, msg: w.by.name });
+  answer(res, r);
+};
+const liveResult = who => async (req, res) => {
+  const w = who(req, res, 'view'); if (!w) return;
+  const q = query(req);
+  const r = await LIVE.waitResult(w.user.id, q.get('id') || '', { ms: +q.get('wait_ms') || 0, signal: goneSignal(res) });
+  if (res.destroyed) return;
+  if (!w.again()) return json(res, 401, { error: 'not signed in' });
+  answer(res, r);
+};
+const liveSession = (req, res) => {
+  const user = liveUser(req, res);
+  return user && { user, by: { kind: 'mcp', name: 'MCP', id: 'session' }, key: 'u:' + user.id, again: () => readSession(req) === user };
+};
+const liveToken = (req, res, level) => {
+  const t = tokenAuth(req, res);
+  if (!t) return null;
+  if (!allows(t.row.scopes, 'session', level)) { scopeRefused(req, res, t, 'session', level); return null; }
+  return {
+    user: t.user, by: { kind: 'mcp', name: t.row.name, id: t.row.id }, key: t.row.id,
+    // The row is the live one: revoked, or its rights taken back, and this turns false.
+    again: () => db.apiTokens.includes(t.row) && userById(t.user.id) === t.user && !t.user.disabled && (t.user.sv || 0) === t.row.sv && allows(t.row.scopes, 'session', level)
+  };
+};
+/* ---------- the journal (changes.js) ---------- */
+// A repeat of a request the journal knows by its key is answered from there, before anything else
+// is judged: the revision it was made over is gone by then. True once answered.
+function replayed(res, uid, cur, change, who, scopes = null) {
+  const hit = JOURNAL.replay(uid, cur, change?.idem, who);
+  if (!hit) return false;
+  if (hit.mismatch) json(res, 422, { error: 'this idempotency key was used for another request', code: 'idempotency-mismatch' });
+  else json(res, 200, { ok: true, replayed: true, result: JOURNAL.sees(hit.entry, scopes) ? hit.entry.result ?? null : null, change_id: hit.entry.id, ...(hit.entry.undoes ? { undoes: hit.entry.undoes, undone: hit.entry.undoes } : {}), rev: cur?._rev || 0, ...(cur?._wid ? { wid: cur._wid } : {}) });
+  return true;
+}
+const badChange = res => json(res, 400, { error: 'change has to be { via, tool, summary, idem: { key, hash }, result, require_journal, restores: { type: "workout" or "routine", id } }', code: 'change' });
+// "restores": what is put back still lies in the bin of the revision it is written over. After a
+// reset, or once somebody else brought it back, it does not. True once answered.
+function notInBin(res, uid, cur, change, scopes = null) {
+  if (!change?.restores || JOURNAL.holds(uid, cur, change.restores, scopes)) return false;
+  json(res, 410, { error: 'what this brings back is not among the deleted entries any more; nothing was saved', code: 'EGONE', rev: cur?._rev || 0 });
+  return true;
+}
+// The stored document just read (readStateStrict), or null after answering that it cannot be.
+function docOr503(res, uid, cur) {
+  if (cur !== UNREADABLE) return { cur };
+  console.error('state file unreadable for', uid);
+  json(res, 503, { error: 'state unreadable' });
+  return null;
+}
+const changesOf = who => async (req, res) => {
+  const w = who(req, res); if (!w) return;
+  const q = query(req);
+  LIVE.settle(w.user.id);
+  json(res, 200, JOURNAL.read(w.user.id, readStateCached(w.user.id), {
+    limit: q.get('limit'), idem: q.get('idem'), deleted: q.get('deleted') === '1', scopes: w.scopes, who: w.id
+  }));
+};
+const undoChange = who => async (req, res) => {
+  const w = who(req, res); if (!w) return;
+  const body = await readBody(req);
+  if (!w.again()) return json(res, 401, { error: 'not signed in' });
+  const change = cleanChange(body.change, idemOf);
+  if (change === false) return badChange(res);
+  if (body.id != null && typeof body.id !== 'string') return json(res, 400, { error: 'id has to be text', code: 'id' });
+  // Both kinds of undo are found by the same key, so it says the same in both places.
+  if (change?.idem && !change.idem.hash) change.idem.hash = 'undo:' + (body.id ?? '');
+  const uid = w.user.id;
+  const doc = docOr503(res, uid, readStateStrict(uid)); if (!doc) return;
+  const { cur } = doc, rev = cur?._rev || 0;
+  // Before anything is picked to undo: a repeat is about the change its key took back, in the
+  // profile or on the phone, never the one before it.
+  LIVE.settle(uid);
+  if (replayed(res, uid, cur, change, w.id, w.scopes)) return;
+  const asked = LIVE.replay(uid, change?.idem, w.id);
+  if (asked) return json(res, asked.status, asked.status === 202 ? { ...asked.body, queued: !LIVE_DONE.has(asked.body.status) } : asked.body);
+  const found = JOURNAL.target(uid, cur, { id: body.id ?? null, scopes: w.scopes });
+  if (found.miss) return scopeRefused(req, res, w, found.miss.category, found.miss.level);
+  if (found.refuse) return json(res, found.refuse.status, found.refuse.body);
+  if (body.expectedRev != null && body.expectedRev !== rev) {
+    return json(res, 409, { error: 'conflict', code: 'conflict', rev, state: w.scopes ? scopedState(cur, w.scopes) : forClient(cur) });
+  }
+  const { entry, loads } = found;
+  const by = { kind: change?.via === 'mcp' ? 'mcp' : w.kind, name: w.name, id: w.id };
+  const said = { ...change, summary: change?.summary || ('undo: ' + entry.summary).slice(0, 300) };
+  const unit = cur?.unit === 'lb' ? 'lb' : 'kg';
+  if (otherUnit(cur, entry)) return json(res, 409, { error: `this change was made in ${entry.unit} and the profile is in ${unit} now; nothing was undone`, code: 'EUNIT', change_id: entry.id, rev, unit, was: entry.unit });
+  // The workout in progress is the phone's: its own way back goes to it like any other change.
+  if (entry.batch) {
+    if (LIVE.undoing(uid, entry.id)) return json(res, 409, { error: 'this undo is waiting for the phone already', code: 'undo-pending', change_id: entry.id });
+    // The phone's own way back, or, where that did not come with its answer, the workout as it was
+    // last seen: a start that carries a session puts it back (session-ops.js).
+    const ops = entry.inverse || [{ op: 'start', session: { ...entry.discarded, id: entry.discarded.id ?? entry.items[0].id } }];
+    const restore = ops[0]?.op === 'start';
+    const r = LIVE.enqueue(uid, { ops, sessionId: restore ? null : entry.items[0].id, summary: said.summary, idem: change?.idem }, {
+      by, inverse: true, restore, undoes: entry.id, onScreen: !!livePresence(uid)
+    });
+    return json(res, r.status, r.status === 202 ? { ...r.body, queued: true, undoes: entry.id } : r.body);
+  }
+  const { next, conflicts } = undoState(cur, entry, Math.max(Date.now(), highestStamp(cur) + 1), loads);
+  if (conflicts) return json(res, 409, { error: 'some of it was changed again since', code: 'undo-conflict', change_id: entry.id, rev, conflicts });
+  const wait = w.spend();
+  if (wait) return tooMany(res, wait);
+  const done = commitState(uid, cur, next, { overRead: true, knows: true, by, change: said, undoes: entry.id });
+  if (done.status === 200) {
+    if (w.row) audit(req, 'token.write', { user: w.user, msg: `${w.row.name}: undo` });
+    done.body.undone = entry.id;
+    done.body.changed = entry.items.map(({ key, id, what, label }) => ({ key, id, what, label }));
+  }
+  json(res, done.status, done.body);
+};
+const journalSession = (req, res) => {
+  const user = readSession(req);
+  if (!user) { json(res, 401, { error: 'not signed in' }); return null; }
+  return { user, id: 'session', kind: 'app', name: 'openGym', scopes: null, spend: () => 0, again: () => readSession(req) === user };
+};
+const journalToken = (req, res) => {
+  const t = tokenAuth(req, res);
+  if (!t) return null;
+  return {
+    ...t, id: t.row.id, kind: 'api', name: t.row.name, scopes: t.row.scopes, spend: () => TOKEN_WRITES.take(t.row.id),
+    again: () => db.apiTokens.includes(t.row) && userById(t.user.id) === t.user && !t.user.disabled && (t.user.sv || 0) === t.row.sv
+  };
+};
+// The one refusal of a missing right: which category, and what level it takes.
+function scopeRefused(req, res, t, category, level) {
+  auditFail(req, 'token.denied', { ok: false, user: t.user, msg: t.row.name });
+  const error = category ? `this token may not do that: it needs "${category}" at "${level}" (Settings, API tokens)` : 'no token may change that';
+  json(res, 403, { error, code: 'scope', category, level });
+}
+
 /* ---------- password sign-in (#118) ---------- */
 // Optional, per instance (PASSWORD_LOGIN) and per profile: nobody has a password until they set
 // one. Passkeys stay the default and the recommended way in. What a password needs that a
@@ -1439,6 +1641,8 @@ function removeAccount(u) {
   // The training history, outside db.json.
   try { fs.unlinkSync(stateFile(u.id)); } catch { /* already gone */ }
   try { fs.unlinkSync(watchFile(u.id)); } catch { /* never had a watch */ }
+  LIVE.drop(u.id);
+  JOURNAL.drop(u.id);
   // Their photos and videos — the one place a profile's folder under uploads/ is removed.
   try { MEDIA.removeUser(u.id); } catch (e) { console.error('media: could not remove uploads of', u.id, e.message); }
   saveDb();
@@ -2663,6 +2867,22 @@ const routes = {
       audit(req, 'auth.token.create', { user, msg: made.row.name });
       json(res, 200, { token: made.token, tokens: listTokens(db, user), id: made.row.id });
     },
+    // Other rights for a token or a connection that is in use: the same credential holds them from
+    // its next request on. A session route, so no token can widen itself.
+    'POST /api/tokens/scopes': async (req, res) => {
+      const user = readSession(req);
+      if (!user) return json(res, 401, { error: 'not signed in' });
+      const body = await readBody(req);
+      if (readSession(req) !== user) return json(res, 401, { error: 'not signed in' });
+      if (!body.scopes || typeof body.scopes !== 'object' || Array.isArray(body.scopes)) return json(res, 400, { error: 'scopes required', code: 'scopes' });
+      let row;
+      try { row = setScopes(db, user, text(body.id), body.scopes); }
+      catch (e) { if (e instanceof ScopeError) return json(res, e.status, { error: e.message, code: e.code }); throw e; }
+      if (!row) return json(res, 404, { error: 'no such token', code: 'unknown-token' });
+      saveDb();
+      audit(req, 'auth.token.scopes', { user, msg: row.name });
+      json(res, 200, { ok: true, tokens: listTokens(db, user) });
+    },
     'POST /api/tokens/revoke': async (req, res) => {
       const user = readSession(req);
       if (!user) return json(res, 401, { error: 'not signed in' });
@@ -2692,6 +2912,12 @@ const routes = {
       if (state === UNREADABLE) { console.error('state file unreadable for', t.user.id); return json(res, 503, { error: 'state unreadable' }); }
       json(res, 200, { state: state ? scopedState(state, t.row.scopes) : null, rev: state?._rev || 0, ...(state?._wid ? { wid: state._wid } : {}) });
     },
+    // The workout in progress, for a token that holds it (category session).
+    'GET /api/token/live-session': liveView(liveToken),
+    'POST /api/token/live-session/ops': liveOps(liveToken),
+    'GET /api/token/live-session/ops': liveResult(liveToken),
+    'GET /api/token/changes': changesOf(journalToken),
+    'POST /api/token/changes/undo': undoChange(journalToken),
     'GET /api/token/data/rev': async (req, res) => {
       const t = tokenAuth(req, res); if (!t) return;
       const doc = readStateCached(t.user.id);
@@ -2705,17 +2931,21 @@ const routes = {
       const body = await readBody(req);
       if (!body.state || typeof body.state !== 'object' || Array.isArray(body.state)) return json(res, 400, { error: 'state required' });
       if (!Number.isInteger(body.baseRev)) return json(res, 400, { error: 'baseRev required: write over the revision you read', code: 'base-rev' });
-      const cur = readStateStrict(t.user.id);
-      if (cur === UNREADABLE) { console.error('state file unreadable for', t.user.id); return json(res, 503, { error: 'state unreadable' }); }
+      const change = cleanChange(body.change, idemOf);
+      if (change === false) return badChange(res);
+      const doc = docOr503(res, t.user.id, readStateStrict(t.user.id)); if (!doc) return;
+      const { cur } = doc;
+      if (cur && replayed(res, t.user.id, cur, change, t.row.id, t.row.scopes)) return;
       if (!cur) return json(res, 409, { error: 'this profile has not synced from a device yet', code: 'not-synced' });
       const curRev = cur._rev || 0;
       if (body.baseRev !== curRev || (typeof body.baseWid === 'string' && cur._wid && body.baseWid !== cur._wid)) {
         return json(res, 409, { error: 'conflict', rev: curRev, state: scopedState(cur, t.row.scopes), ...(cur._wid ? { wid: cur._wid } : {}) });
       }
+      if (notInBin(res, t.user.id, cur, change, t.row.scopes)) return;
       let merged;
       try { merged = mergeScoped(cur, body.state, t.row.scopes); }
       catch (e) {
-        if (e instanceof ScopeError) { auditFail(req, 'token.denied', { ok: false, user: t.user, msg: t.row.name }); return json(res, e.status, { error: e.message, code: e.code }); }
+        if (e instanceof ScopeError) { auditFail(req, 'token.denied', { ok: false, user: t.user, msg: t.row.name }); return json(res, e.status, { error: e.message, code: e.code, ...e.need }); }
         throw e;
       }
       if (!merged.touched.length) return json(res, 200, { ok: true, unchanged: true, rev: curRev, ...(cur._wid ? { wid: cur._wid } : {}) });
@@ -2725,7 +2955,9 @@ const routes = {
       for (const k of ['workouts', 'routines']) if (Array.isArray(next[k])) next[k] = records(next[k]);
       const wait = TOKEN_WRITES.take(t.row.id);
       if (wait) return tooMany(res, wait);
-      const done = commitState(t.user.id, cur, next, { overRead: true, stamped: false });
+      const done = commitState(t.user.id, cur, next, {
+        overRead: true, stamped: false, knows: change?.via === 'mcp', change, by: { kind: change?.via === 'mcp' ? 'mcp' : 'api', name: t.row.name, id: t.row.id }
+      });
       if (done.status === 200) {
         audit(req, 'token.write', { user: t.user, msg: `${t.row.name}: ${merged.touched.join(', ')}` });
       }
@@ -2824,8 +3056,11 @@ const routes = {
     // before revisions, or a deliberate replace such as a backup import) overwrites, as before.
     // readState and atomicWrite are synchronous with nothing awaited between them, so the
     // compare-and-write is atomic for this process.
-    const cur = readStateStrict(user.id);
-    if (cur === UNREADABLE) { console.error('state file unreadable for', user.id); return json(res, 503, { error: 'state unreadable' }); }
+    const change = cleanChange(body.change, idemOf);
+    if (change === false) return badChange(res);
+    const doc = docOr503(res, user.id, readStateStrict(user.id)); if (!doc) return;
+    const { cur } = doc;
+    if (replayed(res, user.id, cur, change, 'session')) return;
     const curRev = cur?._rev || 0;
     // `_rev` is a counter, so after the data directory went back in time (a restored backup, a
     // write lost to a power cut) the same number names a different document. Every write also gets
@@ -2836,9 +3071,42 @@ const routes = {
         (body.baseRev != null && typeof body.baseWid === 'string' && cur?._wid && body.baseWid !== cur._wid)) {
       return json(res, 409, { error: 'conflict', rev: curRev, state: forClient(cur) });
     }
-    const done = commitState(user.id, cur, body.state, { overRead: body.baseRev != null && body.baseRev === curRev, stamped: body.stamped === true });
+    if (notInBin(res, user.id, cur, change)) return;
+    const overRead = body.baseRev != null && body.baseRev === curRev;
+    const mcp = change?.via === 'mcp';
+    const done = commitState(user.id, cur, body.state, {
+      overRead, stamped: body.stamped === true, knows: mcp, change,
+      by: { kind: mcp ? 'mcp' : 'app', name: mcp ? 'MCP' : sessionOf(req)?.bearer ? 'phone' : 'browser', id: 'session' }
+    });
     json(res, done.status, done.body);
   },
+
+  // The journal (changes.js): who changed what, and taking one change back.
+  'GET /api/changes': changesOf(journalSession),
+  'POST /api/changes/undo': undoChange(journalSession),
+
+  // The workout in progress (active-session.js). A device says here what is on its screen, gets
+  // the changes waiting for it, and reports what it made of them; the document above never carries
+  // any of it, so an app that does not know these routes changes nothing here.
+  'PUT /api/live-session': async (req, res) => {
+    const user = liveUser(req, res); if (!user) return;
+    const body = await readBody(req);
+    if (readSession(req) !== user) return json(res, 401, { error: 'not signed in' });
+    answer(res, LIVE.putSnapshot(user.id, body));
+  },
+  'GET /api/live-session/wait': async (req, res) => {
+    const user = liveUser(req, res); if (!user) return;
+    const q = query(req);
+    const srev = /^\d+$/.test(q.get('srev') || '') ? +q.get('srev') : null;
+    const r = await LIVE.wait(user.id, { device: q.get('device') || '', srev, signal: goneSignal(res) });
+    if (res.destroyed) return;
+    if (readSession(req) !== user) return json(res, 401, { error: 'not signed in' });
+    answer(res, r);
+  },
+  // The other side of it for the owner's own MCP server, which holds a paired session.
+  'GET /api/live-session/remote': liveView(liveSession),
+  'POST /api/live-session/remote/ops': liveOps(liveSession),
+  'GET /api/live-session/remote/ops': liveResult(liveSession),
 
   'GET /api/push/public-key': async (req, res) => json(res, 200, { key: vapid.publicKey }),
 
@@ -3338,6 +3606,17 @@ server.headersTimeout = 60000;
 // (the tests spawn the server that way, and so does anyone running two instances on one box) has
 // no other way to learn it.
 server.listen(PORT, () => console.log(`gym-api on :${server.address().port} (rpID=${RP_ID}, origin=${ORIGIN})`));
+
+let inFlight = 0;
+server.on('request', (req, res) => { inFlight++; res.once('close', () => { inFlight--; }); });
+// docker stop: held requests are answered, what is under way gets a few seconds, then it exits.
+process.once('SIGTERM', () => {
+  LIVE.close();
+  server.close();
+  // A keep-alive socket with nothing asked on it is no reason to stay.
+  setInterval(() => { if (!inFlight) process.exit(0); }, 50);
+  setTimeout(() => process.exit(0), 8000);
+});
 
 // The server's own command for a locked-out owner or admin (#584, recover.js): asked over a local
 // socket only this process's user can open (admin-socket.js explains why not by editing db.json).

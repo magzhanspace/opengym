@@ -270,6 +270,43 @@ describe('get_week_plan', () => {
     })
   })
 
+  test('today is the user\'s date by the profile\'s time zone, not this server\'s, in every tool that says today', () => {
+    // 11:00 UTC on the 27th is 01:00 on Tuesday the 28th on Kiritimati (UTC+14).
+    vi.setSystemTime(Date.UTC(2026, 6, 27, 11))
+    try {
+      const pull = S.routines.find(x => x.name === 'Pull Day')
+      S.reminder = { on: true, time: '08:00', tz: 'Pacific/Kiritimati' }
+      S.week = { 2: [pull.id] }
+      S.workouts.push({ id: 'w-tue', d: '2026-07-28', start: Date.now() - 600000, end: Date.now(), name: 'Early', entries: [] })
+      const r = call('get_week_plan')
+      expect(r).toMatchObject({ today: '2026-07-28', time_zone: 'Pacific/Kiritimati', today_routine_name: 'Pull Day' })
+      expect(r.date_warning).toBeUndefined()
+      expect(call('preview_session')).toMatchObject({ date: '2026-07-28', routine_name: 'Pull Day', planned_by: 'weekday' })
+      expect(call('get_programme').today).toBe('2026-07-28')
+      expect(call('list_workouts').workouts[0].id).toBe('w-tue')
+    } finally {
+      vi.setSystemTime(new Date(FAKE_TODAY_ISO + 'T12:00:00'))
+    }
+  })
+
+  test('a profile without a time zone: the answer names the date and warns that it is the server\'s', () => {
+    S.reminder = {}; S.checkinReminder = {}
+    for (const r of [call('get_week_plan'), call('preview_session'), call('preview_session', { date: '2026-07-28' })]) {
+      expect(r.date_warning).toContain(FAKE_TODAY_ISO)
+      expect(r.date_warning).toContain('no time zone')
+    }
+    expect(call('preview_session', { date: '2026-07-28', routine_id: S.routines[0].id }).date_warning).toBeUndefined()
+  })
+
+  test('several routines set for today: the override is their list, in order', () => {
+    const [legs, pull] = ['Leg Day', 'Pull Day'].map(n => S.routines.find(x => x.name === n).id)
+    S.dayPlan[FAKE_TODAY_ISO] = [legs, pull]
+    const r = call('get_week_plan')
+    expect(r).toMatchObject({ today_routine_id: legs, today_routine_ids: [legs, pull], today_routine_names: ['Leg Day', 'Pull Day'] })
+    expect(r.days[0]).toMatchObject({ routine_ids: [legs, pull], planned_by: 'override' })
+    expect(r.weekdays.find(d => d.weekday === 1).override_for_today_or_null).toEqual([legs, pull])
+  })
+
   test('a "rest" override on today cancels the scheduled routine', () => {
     // Sanity check first — without the override, today has a routine.
     const before = call('get_week_plan')
@@ -854,6 +891,18 @@ describe('estimate_1rm', () => {
 /* ---------- muscle_balance ---------- */
 
 describe('muscle_balance', () => {
+  test('the days are the user\'s, whatever the clock of this server says', () => {
+    // These two never share a date, so one of them is not the date of the machine the test runs on.
+    for (const tz of ['Pacific/Kiritimati', 'Pacific/Pago_Pago']) {
+      S.tz = tz
+      const today = new Date(Date.now()).toLocaleDateString('en-CA', { timeZone: tz })
+      const back = n => new Date(Date.parse(today + 'T12:00:00Z') - n * 86400000).toISOString().slice(0, 10)
+      S.workouts = [0, 6, 7, 29, 30].map(n => ({ id: 'd' + n, d: back(n), prs: [], entries: [] }))
+      _seedStateForTests(S)
+      expect(call('muscle_balance', { period: 'week' })).toMatchObject({ cutoff_iso: back(6), workouts_in_period: 2 })
+      expect(call('muscle_balance', { period: 'month' })).toMatchObject({ cutoff_iso: back(29), workouts_in_period: 4 })
+    }
+  })
   test('reports worked + neglected muscles in head-to-toe order over all time', () => {
     const r = call('muscle_balance', { period: 'all' })
     expect(r.period).toBe('all')
@@ -1191,6 +1240,34 @@ describe('preview_session', () => {
     S.routines.push(other)
     _seedStateForTests(S)
     expect(call('preview_session', { routine_id: 'r-other' }).routine_name).toBe('Other')
+  })
+
+  test('a day with several routines previews them all as one session; the old fields are the first one\'s', () => {
+    only({ id: '0025', sets: 3, reps: 8, weight: 50 }, { prog: 'off' })
+    S.routines.push({ id: 'r-other', name: 'Other', prog: 'linear', ex: [{ id: '0043', sets: 5, reps: 5, weight: 80 }, { id: '0025', sets: 1, reps: 5, weight: 40 }] })
+    S.dayPlan = { [FAKE_TODAY_ISO]: ['r-other', 'r-preview'] }
+    _seedStateForTests(S)
+    const r = call('preview_session')
+    expect(r).toMatchObject({ routine_id: 'r-other', routine_name: 'Other', policy: 'linear', session_name: 'Other + Preview', planned_by: 'override' })
+    expect(r.routines).toEqual([
+      expect.objectContaining({ routine_id: 'r-other', routine_name: 'Other', policy: 'linear', exercise_count: 2 }),
+      expect.objectContaining({ routine_id: 'r-preview', routine_name: 'Preview', policy: 'off', exercise_count: 1 }),
+    ])
+    expect(r.exercises.map(e => [e.position, e.routine_id, e.id, e.opening_sets.filter(s => s.phase === 'work').length]))
+      .toEqual([[1, 'r-other', '0043', 5], [2, 'r-other', '0025', 1], [3, 'r-preview', '0025', 3]])
+    // Naming one still previews that one alone.
+    expect(call('preview_session', { routine_id: 'r-preview' }).exercises).toHaveLength(1)
+  })
+
+  test('a day whose only session was skipped says so', () => {
+    only({ id: '0025', sets: 3, reps: 8, weight: 50 })
+    const at = Date.now() - 1000
+    S.week = {}
+    S.queue = { ids: ['r-preview'], since: at - 1000, startsOn: FAKE_TODAY_ISO, label: 'W1', skipped: [{ id: 'r-preview', at }] }
+    S.dayPlan = { [FAKE_TODAY_ISO]: 'r-preview' }
+    _seedStateForTests(S)
+    expect(call('preview_session')).toMatchObject({ rest_day: true, planned_by: 'skipped', exercises: [] })
+    expect(call('get_week_plan').coach_week.sessions[0].state).toBe('skipped')
   })
 
   test('a rest day returns no exercises rather than an error', () => {

@@ -12,6 +12,10 @@
 //                           the DONE RULE is off. Plan's "Start new pass" sets it: the new pass
 //                           starts at that moment, and a session logged earlier the same day was
 //                           the old pass's, whatever its name says.
+//     skipped?: [{ id, at }]  sessions let go of this week (lib/day-plan.js skipSession), `at` in ms.
+//                           Not done and not to do either: the queue moves on past them. Counts
+//                           only from `since` on, so a new week or pass starts with none, and a
+//                           session trained after all is simply done.
 //     rotationId?: string   set only by the in-app rotation editor (lib/rotation.js): this pass
 //                           is managed here and refills itself when complete. A planner's queue
 //                           omits it and is never rewritten by the app.
@@ -29,6 +33,11 @@
 // override. A pin on a past date is stale: the session floats again. Pins change which session
 // is NEXT, never what counts as DONE, so weekTally, the reminders' tally and whatever a planner
 // reads back are untouched.
+//
+// SEVERAL ON ONE DATE — `S.dayPlan[iso]` is one routine id, 'rest', or a list of ids. One id reads
+// as it always did (a pinned session has the weekday's own routines beside it). A list is the
+// day's plan as written: its sessions still to do and its own routines, in that order, nothing
+// added. overrideOn below is the one reader of that value; nobody else looks at its shape.
 //
 // DONE RULE — kept word for word with the api's reminder copy (api/queue.js), and the rule a
 // planner has to mirror, so nobody disagrees about which session is next: a session is done
@@ -92,6 +101,9 @@ const countsFor = (S, q, w, id, today) => routineIdsOf(w).includes(id)
   && ((q.since > 0 && (w.start ?? 0) >= q.since)
     || (q.strict !== true && String(w.d || '') >= q.startsOn && String(w.d || '') <= today && namesRoutine(w, S.routines.find(r => r.id === id)?.name)))
 const isDone = (S, q, id, today) => S.workouts.some(w => countsFor(S, q, w, id, today))
+// Skipped in this week: a skip from before `since` was the old week's.
+const isSkipped = (q, id) => Array.isArray(q.skipped)
+  && q.skipped.some(x => x?.id === id && (!(q.since > 0) || Number(x.at) >= q.since))
 
 /** The week's sessions already done as of `today`, in slot order. `[]` without a queue. */
 export function queueDone(S, today = todayISO()) {
@@ -102,7 +114,13 @@ export function queueDone(S, today = todayISO()) {
 /** The sessions still to do as of `today`, in slot order — the first is the next one. `[]` without a queue. */
 export function queueRemaining(S, today = todayISO()) {
   const q = queueOf(S)
-  return q ? q.ids.filter(id => !isDone(S, q, id, today)) : []
+  return q ? q.ids.filter(id => !isSkipped(q, id) && !isDone(S, q, id, today)) : []
+}
+
+/** The sessions skipped this week and not trained after all, in slot order. `[]` without a queue. */
+export function queueSkipped(S, today = todayISO()) {
+  const q = queueOf(S)
+  return q ? q.ids.filter(id => isSkipped(q, id) && !isDone(S, q, id, today)) : []
 }
 
 /**
@@ -121,10 +139,38 @@ export function queueNext(S, iso, today) {
   return nextOn(S, queueRemaining(S, today), on, today)
 }
 
+/** The routine ids a per-date override names, each once: one id, a list of them, or none ('rest'). */
+export const overrideIds = v => (Array.isArray(v) ? v : [v])
+  .filter((id, i, all) => typeof id === 'string' && id !== '' && id !== 'rest' && all.indexOf(id) === i)
+
+/** An override without `ids`, as it is stored: a list, one id, or undefined when none is left. */
+export const overrideWithout = (v, ids) => {
+  if (!overrideIds(v).some(id => ids.includes(id))) return v
+  const left = overrideIds(v).filter(id => !ids.includes(id))
+  return left.length > 1 ? left : left[0]
+}
+
+/**
+ * What the per-date override on `iso` says as of `today`, or null when it says nothing (none, only
+ * sessions done or skipped since, only routines that are gone):
+ *   { kind: 'rest' | 'pinned' | 'override', ids, exact }
+ * 'pinned' names coach sessions still to do and nothing else. `exact` is false for one pinned
+ * session alone, which has the weekday's own routines beside it; everything else is the whole day.
+ */
+export function overrideOn(S, iso, today = todayISO()) {
+  const v = S.dayPlan?.[iso]
+  if (v === 'rest') return { kind: 'rest', ids: [], exact: true }
+  const states = overrideIds(v).filter(id => S.routines.some(r => r.id === id)).map(id => [id, pinState(S, id, today)])
+    .filter(([, state]) => state === null || state === 'open')
+  if (!states.length) return null
+  const pinned = states.every(([, state]) => state === 'open')
+  return { kind: pinned ? 'pinned' : 'override', ids: states.map(([id]) => id), exact: Array.isArray(v) || !pinned }
+}
+
 /** Active pins, `[{ iso, id }]`: dayPlan entries naming a session still to do, dated today or later. */
-const activePins = (S, remaining, today) => Object.entries(S.dayPlan || {})
-  .filter(([iso, id]) => iso >= today && remaining.includes(id))
-  .map(([iso, id]) => ({ iso, id }))
+export const activePins = (S, remaining, today) => Object.entries(S.dayPlan || {})
+  .filter(([iso]) => iso >= today)
+  .flatMap(([iso, v]) => overrideIds(v).filter(id => remaining.includes(id)).map(id => ({ iso, id })))
 
 /** The queue's session for the date `on`: the one pinned there, else the first undone one not pinned to another day. */
 const nextOn = (S, remaining, on, today) => {
@@ -146,26 +192,34 @@ export function queueLiveOn(S, iso, today) {
 
 /**
  * What a per-date override pointing at `id` means for the queue as of `today`: 'open' — a pin on
- * a session still to do (its day's session, skipped elsewhere); 'done' — a fulfilled pin, to be
- * read as no override; null — not a queue session (or no queue), the plain override rules apply.
+ * a session still to do (its day's session, passed over elsewhere); 'done' — a fulfilled pin, and
+ * 'skipped' — a session let go of this week, both to be read as no override; null — not a queue
+ * session (or no queue), the plain override rules apply. For a list of ids, the state they all
+ * share or, with one still to do, 'open'; null as soon as one is not a queue session.
  */
 export function pinState(S, id, today = todayISO()) {
+  if (Array.isArray(id)) {
+    const states = overrideIds(id).map(x => pinState(S, x, today))
+    if (!states.length || states.includes(null)) return null
+    return states.includes('open') ? 'open' : states.includes('done') ? 'done' : 'skipped'
+  }
   const q = queueOf(S)
   if (!q || !id || !q.ids.includes(id)) return null
-  return isDone(S, q, id, today) ? 'done' : 'open'
+  return isDone(S, q, id, today) ? 'done' : isSkipped(q, id) ? 'skipped' : 'open'
 }
 
 /**
  * Everything Home's progress row shows, derived once. `items` keep slot order; `state` is
  * 'done', 'next' (the session for the day the queue answers on — pinned there, or the first
  * undone one not pinned to another day — whether or not the queue is active yet), 'pinned'
- * (given another day, carried as `on`; the earliest such day when there are several) or
- * 'later'. `waiting` = the queue is sitting on a future `startsOn`. null without a queue.
+ * (given a day, carried as `on`; the earliest such day when there are several; today's too, for
+ * the second session of a day that has two), 'skipped' or 'later'. `waiting` = the queue is sitting on a future `startsOn`. null without a queue.
  */
 export function queueView(S, today) {
   const q = queueOf(S)
   if (!q) return null
   const remaining = queueRemaining(S, today)
+  const skipped = queueSkipped(S, today)
   const on = today > q.startsOn ? today : q.startsOn
   const next = nextOn(S, remaining, on, today)
   const pins = activePins(S, remaining, today).sort((a, b) => (a.iso < b.iso ? -1 : a.iso > b.iso ? 1 : 0))
@@ -174,10 +228,10 @@ export function queueView(S, today) {
   return {
     label: q.label || '',
     items: q.ids.map(id => {
-      const pin = id !== next && pins.find(p => p.id === id && p.iso !== on)
+      const pin = id !== next && pins.find(p => p.id === id)
       return {
         id, name: nameOf(id),
-        state: !remaining.includes(id) ? 'done' : id === next ? 'next' : pin ? 'pinned' : 'later',
+        state: skipped.includes(id) ? 'skipped' : !remaining.includes(id) ? 'done' : id === next ? 'next' : pin ? 'pinned' : 'later',
         ...(pin ? { on: pin.iso } : {}),
       }
     }),
@@ -193,8 +247,8 @@ export function queueView(S, today) {
  * is the calendar week's finished workouts over the weekdays that hold a plan of routines that
  * still exist (a combined day is one day, one workout). With an active queue the coach week is the
  * unit, and your own training counts beside it: `planned` is the queue's sessions plus the
- * weekdays you plan yourself (a weekday whose routines the queue already covers adds nothing),
- * and `done` is the queue's finished sessions plus this calendar week's workouts on top of them
+ * weekdays you plan yourself (a weekday whose routines the queue already covers adds nothing;
+ * a skipped session is not planned any more, so it is neither done nor left), and `done` is the queue's finished sessions plus this calendar week's workouts on top of them
  * — your own days, freestyle sessions, a redo of a session already done, a queue-routine workout
  * from before the apply. A merged 'US W1 D2 + Core' session counts for both sides: the queue's
  * session through the queue, your Core day as training on top, the two units `planned` added.
@@ -225,5 +279,5 @@ export function weekTally(S, today) {
   // does: a workout dated later this week counts from its own day on, so the card cannot count
   // one the progress row still shows as to do.
   const other = thisWeek.filter(w => String(w.d || '') <= today && (!credited.has(w) || routineIdsOf(w).some(unqueued))).length
-  return { done: queueDone(S, today).length + other, planned: q.ids.length + ownDays }
+  return { done: queueDone(S, today).length + other, planned: q.ids.length - queueSkipped(S, today).length + ownDays }
 }

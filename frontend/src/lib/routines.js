@@ -1,4 +1,5 @@
 import { uid } from './format.js'
+import { overrideIds, overrideWithout } from './queue.js'
 import { defaultConfig, isBw, modeOf, MAX_PLANNED_WARMUPS, NOTE_MAX } from './history.js'
 import { isAssisted, isBodyweightEq, isCardio } from './exercises.js'
 import { sessionsFor } from './progression.js'
@@ -26,11 +27,12 @@ export function copyRoutine(routine, suffix = 'Copy') {
  * routine ids, so the deleted one is pulled from each day and the key dropped when it empties
  * (never store []); a day that never named it is left exactly as it was. A per-date reschedule
  * (dayPlan) naming it goes too: left behind, the day still counts as overridden and wears a
- * "rescheduled" badge for good with no way to clear it.
+ * "rescheduled" badge for good with no way to clear it. A date that holds other routines too keeps
+ * those.
  *
  * Plan's swipe, RoutineEdit's button and the Coach's remove-routine all delete through here, so
  * the next thing that learns to point at a routine is cleaned up in one place, not three.
- * Returns the dropped dayPlan entries ({ iso: id }), which the Coach records so a revert can put
+ * Returns the dates it was dropped from ({ iso: id }), which the Coach records so a revert can put
  * them back.
  */
 export function deleteRoutine(s, id) {
@@ -43,7 +45,10 @@ export function deleteRoutine(s, id) {
   })
   const dropped = {}
   Object.keys(s.dayPlan || {}).forEach(iso => {
-    if (s.dayPlan[iso] === id) { dropped[iso] = id; delete s.dayPlan[iso] }
+    if (!overrideIds(s.dayPlan[iso]).includes(id)) return
+    dropped[iso] = id
+    const left = overrideWithout(s.dayPlan[iso], [id])
+    if (left === undefined) delete s.dayPlan[iso]; else s.dayPlan[iso] = left
   })
   return dropped
 }
@@ -51,7 +56,8 @@ export function deleteRoutine(s, id) {
 /**
  * Everything deleteRoutine is about to take away, so an Undo can put the routine back where it
  * was (Plan's swipe and minus, v1.3.11): the routine itself and its place in the list, its place
- * on each weekday that holds it, the reschedules that name it, and its places in the saved loop
+ * on each weekday that holds it, the reschedules that name it (a date with several routines whole,
+ * so it can go back in its place), and its places in the saved loop
  * and the live queue. deleteRoutine leaves the last two alone (an id that no longer resolves is
  * skipped where they are read), but a save in between may have dropped it, so they are kept too.
  * Null when there is no such routine.
@@ -65,12 +71,14 @@ export function routineSnapshot(S, id) {
     if (at >= 0) week[d] = at
   })
   const dayPlan = {}
-  Object.keys(S.dayPlan || {}).forEach(iso => { if (S.dayPlan[iso] === id) dayPlan[iso] = id })
+  Object.keys(S.dayPlan || {}).forEach(iso => { if (overrideIds(S.dayPlan[iso]).includes(id)) dayPlan[iso] = clone(S.dayPlan[iso]) })
   const seqAt = Array.isArray(S.rotation?.sequence) ? S.rotation.sequence.indexOf(id) : -1
   const queueAt = Array.isArray(S.queue?.ids) ? S.queue.ids.indexOf(id) : -1
   return { routine: structuredClone(S.routines[index]), index, week, dayPlan, seqAt, queueAt }
 }
 
+const clone = v => (Array.isArray(v) ? v.slice() : v)
+const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i])
 const putBack = (list, at, id) => {
   if (list.includes(id)) return list
   const next = list.slice()
@@ -81,7 +89,7 @@ const putBack = (list, at, id) => {
 /**
  * Undo for deleteRoutine, in place on a store draft, from a routineSnapshot taken just before it.
  * Each pointer goes back to its old position, or to the end of a list that has since got
- * shorter; a reschedule only where that date has not been planned again since. False, and nothing
+ * shorter; a reschedule only where that date still is what the removal left. False, and nothing
  * changed, when a routine with that id exists again (another device put it back first).
  */
 export function restoreRoutine(s, snap) {
@@ -94,7 +102,13 @@ export function restoreRoutine(s, snap) {
     s.week[d] = putBack(s.week[d] == null ? [] : [].concat(s.week[d]), at, id)
   })
   if (Object.keys(snap.dayPlan).length) s.dayPlan = s.dayPlan || {}
-  Object.keys(snap.dayPlan).forEach(iso => { if (s.dayPlan[iso] == null) s.dayPlan[iso] = id })
+  Object.entries(snap.dayPlan).forEach(([iso, was]) => {
+    const cur = s.dayPlan[iso]
+    // Another routine of that date deleted since stays out: only what is there now, and this one.
+    const back = overrideIds(was).filter(x => x === id || s.routines.some(r => r.id === x))
+    const left = back.filter(x => x !== id)
+    if (cur == null || (left.length && same(overrideIds(cur), left))) s.dayPlan[iso] = back.length > 1 ? back : back[0]
+  })
   if (snap.seqAt >= 0 && Array.isArray(s.rotation?.sequence)) {
     s.rotation = { ...s.rotation, sequence: putBack(s.rotation.sequence, snap.seqAt, id) }
   }

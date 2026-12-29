@@ -77,8 +77,8 @@ describe('active exercise swap sheet flow', () => {
     expect(callback).not.toHaveBeenCalled()
     expect(active.entries.map(value => value.id)).toEqual([ids[0], ids[2], ids[1]])
     expect(active.entries[1].target).toMatchObject({ mode: 'reps', sets: 2, reps: 8, weight: 30, note: 'New target' })
-    expect(active.entries[0].sets).toEqual([{ w: 40, r: 5, done: false }])
-    expect(active.entries[2].sets).toEqual([{ w: 40, r: 5, done: false }])
+    expect(active.entries[0].sets).toMatchObject([{ w: 40, r: 5, done: false }])
+    expect(active.entries[2].sets).toMatchObject([{ w: 40, r: 5, done: false }])
     expect(active.cur).toBe(1)
   })
 })
@@ -108,6 +108,36 @@ describe('a rest running through a swap', () => {
     expect(rest).not.toBeNull()
     expect(rest.forIdx).toBe(2)
     expect(rest.forSet).toBe(0)
+  })
+})
+
+// A set per side with one side done holds logged work: the swap asks first, as for any logged set.
+describe('swapping an exercise with one side of a set done', () => {
+  const half = { sides: { L: { w: 20, r: 8, done: true }, R: { w: 20, r: 6, done: false } }, w: 20, r: 14, done: false }
+  const install = more => {
+    const S = useStore.getState().S
+    useStore.setState({ S: { ...S, active: { ...S.active, entries: [{ ...entry(ids[0]), sets: [half], ...more }, { ...entry(ids[1]), ...more }] } } })
+  }
+
+  it('asks, and puts the replacement after it', () => {
+    install()
+    submitSwap(0, EXDB[2], { mode: 'reps', sets: 1, reps: 8, weight: 30 })
+    expect(useStore.getState().S.active.entries.map(e => e.id)).toEqual([ids[0], ids[1]])
+    const confirm = useUI.getState().sheets.at(-1)
+    act(() => confirm.render(confirm.close).props.onConfirm())
+    const { entries } = useStore.getState().S.active
+    expect(entries.map(e => e.id)).toEqual([ids[0], ids[2], ids[1]])
+    expect(entries[0].sets).toMatchObject([half])
+  })
+
+  it('asks for the place in a superset', () => {
+    install({ sg: 'pair' })
+    submitSwap(0, EXDB[2], { mode: 'reps', sets: 1, reps: 8, weight: 30 })
+    const keep = [...renderTop().querySelectorAll('button')].find(b => b.textContent === 'Keep replacement in this group')
+    act(() => keep.click())
+    const { entries } = useStore.getState().S.active
+    expect(entries.map(e => [e.id, e.sg])).toEqual([[ids[0], 'pair'], [ids[2], 'pair'], [ids[1], 'pair']])
+    expect(entries[0].sets).toMatchObject([half])
   })
 })
 

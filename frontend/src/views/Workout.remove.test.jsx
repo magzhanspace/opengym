@@ -94,6 +94,20 @@ describe('active-session exercise removal', () => {
     expect(removeButton().disabled).toBe(true)
   })
 
+  it('warns that logged work goes when only one side of a set was done', () => {
+    const text = sets => {
+      renderWorkout([{ ...entry('1001'), sets }, entry('1002')])
+      act(() => removeButton().click())
+      const shown = renderTopSheet().textContent
+      act(() => root.unmount())
+      container.remove()
+      return shown
+    }
+    const side = done => ({ w: 20, r: 5, done })
+    expect(text([{ w: 20, r: 10, done: false, sides: { L: side(true), R: side(false) } }])).toContain('The sets you logged for this exercise in this session will be lost.')
+    expect(text([{ w: 20, r: 10, done: false, sides: { L: side(false), R: side(false) } }])).toContain('This removes the exercise from your current session.')
+  })
+
   it('cancels a pending timed callback before indexes shift and cleans a one-member group', () => {
     setActive([entry('1001', 'sg-1'), entry('1002', 'sg-1'), entry('1003')], 1)
     expect(useStore.getState().S.active.cur).toBe(1)

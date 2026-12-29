@@ -267,6 +267,24 @@ describe('Home — a session pinned to a day', () => {
     expect(todayTitle()).toBe('US W1 D3 · rescheduled')
   })
 
+  it('a skipped session says so, is not counted as done and yields the light; it can still be started', () => {
+    setS({ queue: queue({ skipped: [{ id: 'd1', at: SINCE + 1000 }] }), workouts: [logged('d2')] })
+    mount()
+    expect(chipTexts()).toEqual(['US W1 D1Skipped', 'US W1 D2Done', 'US W1 D3Up next'])
+    expect(host.querySelectorAll('.queue .row .small')[1].textContent).toBe('1 / 3')
+    expect(todayTitle()).toBe('US W1 D3')
+    act(() => { chips()[0].click() })
+    expect(startFlow).toHaveBeenCalledWith(['d1'])
+  })
+
+  it('several routines planned for today name the row together and start together', () => {
+    setS({ queue: null, dayPlan: { [todayISO()]: ['d2', 'own'] } })
+    mount()
+    expect(todayTitle()).toBe('US W1 D2 + Core · rescheduled')
+    act(() => host.querySelector('.today-row').click())
+    expect(startFlow).toHaveBeenCalledWith(['d2', 'own'])
+  })
+
   it('every session pinned ahead: no chip is lit, the line names the soonest with its day, today rests', () => {
     const d1 = daysFromToday(1), d2 = daysFromToday(3), d3 = daysFromToday(2)
     setS({ dayPlan: { [d1]: 'd1', [d2]: 'd2', [d3]: 'd3' } })

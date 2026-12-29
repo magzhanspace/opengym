@@ -12,6 +12,8 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { boundPort } from './helpers.mjs';
+import { dayRoutine } from '../queue.js';
+import { nudgePush } from '../push-messages.js';
 
 const API = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SECRET = crypto.randomBytes(32).toString('hex');
@@ -78,6 +80,18 @@ test('fires once on the evening of a missed planned day, in the user\'s zone', a
   assert.equal(h.db().users[0].lastNudge, dateIn(tz));
   // the plain reminder (08:00 there) is long past its window and stays out of it
   assert.doesNotMatch(h.log, /reminder firing/);
+});
+
+test('a day of two routines names both, one routine reads as before', async t => {
+  const tz = zoneAt(20);
+  const h = await startServer(t);
+  const S = missedToday(tz, { routines: [...routines, { id: 'r2', name: 'Core', emoji: '🔥', ex: [] }], dayPlan: { [dateIn(tz)]: ['r2', 'r1'] } });
+  h.write(S);
+  await until(() => /nudge firing/.test(h.log));
+  assert.match(h.log, new RegExp(`nudge firing ${UID} r2\\+r1\\b`));
+  const text = ids => nudgePush('en', 'drill', dayRoutine(S, ids), '2026-12-29');
+  assert.match(text(['r2', 'r1']).body, /Core \+ Push Day/);
+  assert.deepEqual(text(['r1']), nudgePush('en', 'drill', S.routines[0], '2026-12-29'));
 });
 
 test('silent outside the evening, on a rest day, on a trained day, and when switched off', async t => {

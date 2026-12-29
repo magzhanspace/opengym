@@ -6,7 +6,7 @@
 //
 // One small proxy plays the web container: /mcp to the mcp handler, everything else to the real
 // api/server.js in a child process, all on one origin as in production.
-import { describe, test, expect, beforeAll, afterAll } from 'vitest'
+import { describe, test, expect, beforeAll, afterAll, onTestFailed } from 'vitest'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -60,8 +60,9 @@ describe.skipIf(!HAVE_API)('the connector sign-in with the official MCP client',
     let apiPort = 0, handle = null
     front = http.createServer((req, res) => {
       if (req.url.split('?')[0] === '/mcp') return handle(req, res)
+      const t0 = Date.now()
       const up = http.request({ host: '127.0.0.1', port: apiPort, path: req.url, method: req.method, headers: req.headers }, r => { res.writeHead(r.statusCode, r.headers); r.pipe(res) })
-      up.on('error', () => { res.writeHead(502); res.end() })
+      up.on('error', e => { log += `proxy: ${req.method} ${req.url}: ${e.code || e.message}, reused socket: ${up.reusedSocket}, ${Date.now() - t0} ms\n`; res.writeHead(502); res.end() })
       req.pipe(up)
     })
     await new Promise(r => front.listen(0, '127.0.0.1', r))
@@ -87,6 +88,8 @@ describe.skipIf(!HAVE_API)('the connector sign-in with the official MCP client',
   afterAll(() => { child?.kill('SIGKILL'); front?.close(); fs.rmSync(dataDir, { recursive: true, force: true }) })
 
   test('401, discovery, registration, consent, code, tools, and a silent refresh', async () => {
+    // What the api and the proxy in front of it said: a 502 alone does not tell which of them it was.
+    onTestFailed(() => console.error(log))
     const me = assistant()
     const url = new URL(origin + '/mcp')
     const first = new StreamableHTTPClientTransport(url, { authProvider: me })
@@ -145,5 +148,32 @@ describe.skipIf(!HAVE_API)('the connector sign-in with the official MCP client',
     expect(rows).toHaveLength(1)
     expect(rows[0].connector.assistant).toBe('claude')
     expect(rows[0].used).toBeTruthy()
+
+    // The person changes its rights in Settings. The token it holds has them from its next request;
+    // what it was told at sign-in it still remembers, until a refresh names the new scope.
+    const call = async (name, args = {}) => {
+      const c = new Client({ name: 'Claude', version: '1' })
+      await c.connect(new StreamableHTTPClientTransport(url, { authProvider: me }))
+      try { const a = await c.callTool({ name, arguments: args }); return a.isError ? { error: JSON.parse(a.content[0].text) } : JSON.parse(a.content[0].text) } finally { await c.close() }
+    }
+    const allow = scopes => fetch(origin + '/api/tokens/scopes', { method: 'POST', headers: consent, body: JSON.stringify({ id: rows[0].id, scopes }) })
+    const log = { date: '2026-10-01', exercises: [{ exercise: '0025', sets: [{ reps: 5, weight: 50 }] }], dry_run: true }
+    expect((await call('log_workout', log)).error).toMatchObject({ code: 'ESCOPE', needs: [{ category: 'workouts', level: 'apply' }] })
+    const held = me.s.tokens
+    expect(held.scope).not.toContain('workouts:apply')
+    expect((await allow({ workouts: 'apply', plans: 'view', session: 'view', delete: 'off' })).status).toBe(200)
+    expect((await call('log_workout', log)).would_log).toBeTruthy()
+    expect(me.s.tokens).toBe(held)
+    me.s.tokens = { ...held, access_token: 'ogt_' + 'y'.repeat(43) }
+    expect((await call('log_workout', log)).would_log).toBeTruthy()
+    expect(me.s.tokens.scope.split(' ')).toEqual(expect.arrayContaining(['workouts:apply', 'plans:view', 'session:view']))
+    expect(me.s.tokens.scope).not.toMatch(/plans:apply|bodyweight|delete/)
+    // A right taken away is gone at once, before any refresh and after it.
+    expect((await allow({ plans: 'view', delete: 'off' })).status).toBe(200)
+    expect((await call('log_workout', log)).error.code).toBe('ESCOPE')
+    me.s.tokens = { ...me.s.tokens, access_token: 'ogt_' + 'x'.repeat(43) }
+    expect((await call('log_workout', log)).error.code).toBe('ESCOPE')
+    expect(me.s.tokens.scope).not.toContain('workouts')
+    expect((await call('list_routines')).error).toBeUndefined()
   }, 30000)
 })

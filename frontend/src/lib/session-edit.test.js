@@ -47,10 +47,24 @@ describe('saved workout editing', () => {
     saveWorkoutEdit(state)
     // The kept 40 came from this very session, and the edit took it away.
     expect(state.exWeights['0025']).toEqual({ w: 30, d: '2026-09-02' })
-    // Still the first 20 ever. The later 30 never had a badge, and a session that was not
-    // edited is never handed one (the rule a date move follows too, lib/workout-date.js).
+    // Still the first 20 ever. The later 30 used to stay without a badge, as after a date move.
+    // Changed on purpose: a correction now acts as a delete does. The 40 held the badge and stood
+    // in front of the 30, which is the record it always was once the 40 turns out to be a typo.
     expect(state.workouts[0].prs).toEqual(['0025'])
-    expect(state.workouts[1].prs).toEqual([])
+    expect(state.workouts[1].prs).toEqual(['0025'])
+  })
+
+  it('hands no badge on when the corrected session held none, as in imported history', () => {
+    const state = fixture()
+    state.workouts[0].prs = []
+    state.workouts.unshift({ id: 'before', d: '2026-08-30', start: 10, end: 20, entries: [entry(25)], prs: [] })
+    state.workouts.push({ id: 'later', d: '2026-09-02', start: 3000, end: 4000, entries: [entry(30)], prs: [] })
+    const later = state.workouts[2]
+    editCompletedSession(state, 'workout')
+    state.active.entries[0].sets[0].w = 20
+    saveWorkoutEdit(state)
+    expect(state.workouts.map(w => w.prs)).toEqual([[], [], []])
+    expect(state.workouts[2]).toBe(later)
   })
 
   it('takes a badge from a later session the edit raised the bar above, and leaves a kept load from elsewhere', () => {
@@ -100,10 +114,11 @@ describe('saved workout editing', () => {
     state.workouts[0].entries = [{
       ...entry(20), rid: 'routine', occurrenceId: 'partial',
       sets: [{ w: 20, r: 8, done: false, sides: {
-        L: { w: 20, r: 4, done: true }, R: { w: 17.5, r: 4, done: false },
+        L: { w: 22, r: 4, done: true }, R: { w: 17.5, r: 4, done: false },
       } }],
     }]
     editCompletedSession(state, 'workout')
+    state.active.entries[0].sets[0].sides.L.w = 20
     const saved = saveWorkoutEdit(state)
     expect(saved.entries[0]).toMatchObject({ rid: 'routine', occurrenceId: 'partial' })
     expect(saved.entries[0].sets[0].sides).toEqual({
@@ -292,6 +307,15 @@ describe('an edit that leaves no set', () => {
     expect(state.workouts.map(w => w.id)).toEqual(['other'])
   })
 
+  it('hands the record it held to the session that leads now', () => {
+    const state = fixture()
+    state.workouts.push({ id: 'later', d: '2026-09-02', start: 3000, end: 4000, entries: [entry(30)], prs: [] })
+    editCompletedSession(state, 'workout')
+    state.active.entries = []
+    deleteEditedWorkout(state)
+    expect(state.workouts.map(w => [w.id, w.prs])).toEqual([['later', ['0025']]])
+  })
+
   it('deletes a workout from before ids by the key the editor opened it with', () => {
     const state = fixture()
     delete state.workouts[0].id
@@ -355,5 +379,48 @@ describe('editChangesNothing', () => {
     gone.workouts = []
     expect(editChangesNothing(gone)).toBe(false)
     expect(editChangesNothing({ active: null, workouts: [] })).toBe(false)
+  })
+})
+
+// The ids of the exercises and sets (lib/session-ids.js) in the editor of a workout from before them.
+describe('a saved workout without ids', () => {
+  const full = () => ({ ...fixture(), workouts: [{ id: 'workout', d: '2026-09-01', start: 1000, end: 2000, name: 'Legs', routineIds: [], routineId: null, bw: null, entries: [{ ...entry(40), topW: 40 }, { ...entry(30), topW: 30 }], prs: [], vol: 350 }] })
+  it('opens with ids by place, the ones a reader was shown', () => {
+    const state = full()
+    editCompletedSession(state, 'workout')
+    expect(state.active.entries.map(e => [e.eid, e.sets[0].sid])).toEqual([['e~0', 's~0.0'], ['e~1', 's~1.0']])
+    expect(state.workouts[0].entries[0]).not.toHaveProperty('eid')
+    expect(editChangesNothing(state)).toBe(true)
+  })
+  it('saved without a change it is byte for byte what it was, whatever build wrote it', () => {
+    const plain = full()
+    const old = fixture()                       // no topW, name, volume or routine ids
+    const out = full(); out.workouts[0].excludeFromProgression = true   // from before the flag was per exercise
+    for (const state of [plain, old, out]) {
+      const before = JSON.stringify(state)
+      editCompletedSession(state, 'workout')
+      expect(editChangesNothing(state)).toBe(true)
+      saveWorkoutEdit(state, 1234)
+      expect(JSON.stringify(state)).toBe(before)
+    }
+  })
+  it('an edited note leaves the sets as they are, an edited set brings the ids in', () => {
+    const state = full(), before = JSON.stringify(state.workouts[0].entries)
+    editCompletedSession(state, 'workout')
+    state.active.note = 'new'
+    expect(saveWorkoutEdit(state, 1234)).toMatchObject({ note: 'new', _ts: 1234 })
+    expect(JSON.stringify(state.workouts[0].entries)).toBe(before)
+    editCompletedSession(state, 'workout')
+    state.active.entries[1].sets[0].w = 35
+    const saved = saveWorkoutEdit(state, 1235)
+    expect(saved.entries.map(e => [e.eid, e.sets[0].sid, e.sets[0].w])).toEqual([['e~0', 's~0.0', 40], ['e~1', 's~1.0', 35]])
+  })
+  it('a kept weight that came from the session follows a correction up', () => {
+    const state = full()
+    state.exWeights['0025'] = { w: 40, d: '2026-09-01' }
+    editCompletedSession(state, 'workout')
+    state.active.entries[0].sets[0].w = 42.5
+    saveWorkoutEdit(state)
+    expect(state.exWeights['0025']).toEqual({ w: 42.5, d: '2026-09-01' })
   })
 })

@@ -32,14 +32,16 @@ export const startTimeOf = w => {
 // key the sync gives it (`workoutKey` in sync-merge.js). That is also what a move or an edit
 // freezes as its id — so a sheet still holding the copy from before that (the detail sheet, when
 // a sync brings the frozen record in while it is open) still finds its workout.
-const syncKeyOf = w => (w?.id != null ? w.id : legacySyncKey(w))
+export const syncKeyOf = w => (w?.id != null ? w.id : legacySyncKey(w))
 export const sameWorkout = (a, b) => syncKeyOf(a) === syncKeyOf(b)
 
 // The workout as it is after the move: same session, new position in time. The duration is
 // carried rather than recomputed, so a session that ran 47 minutes still ran 47 minutes.
+// `time` is the wall clock ('HH:MM') here, or the moment itself (a number) from a caller whose own
+// clock is not the person's: the MCP server runs in UTC (lib/workout-patch.js).
 export function retimeWorkout(w, iso, time) {
-  const duration = Math.max(0, (w.end ?? w.start) - w.start)
-  const start = backfillStart(iso, time)
+  const duration = Math.max(0, (w.end ?? w.start) - w.start || 0)
+  const start = typeof time === 'number' ? time : backfillStart(iso, time)
   const moved = { ...w, d: iso, start, end: start + duration }
   if (w.id == null) moved.id = legacySyncKey(w)
   return moved
@@ -56,10 +58,26 @@ export function retimeWorkout(w, iso, time) {
 // earned the first time one date was nudged. Revoking a claim the order has falsified is a
 // correction; handing out new ones is an invention.
 //
+// A session deleted, put back, or with its sets corrected is judged against the history `before`
+// that (the list as it was). Nothing but the change is corrected then: a badge goes only from a
+// session that led and no longer does, so what a delete did, putting the session back undoes
+// exactly. And there is one badge to hand on: a `gone` session (deleted, or as it was before its
+// correction) that held it stood in front of somebody. Taking a typed 200 away makes the 100 after
+// it the record it always was. Imported history holds no badge, so it still gets none. The corrected
+// session itself (`moved`) earns one only by the correction: at an exercise it did not lead at
+// before, or with a better best set than it had.
+//
+// With `now`, a session whose badges changed is stamped as edited then (stampWorkout), or a device
+// with an older copy and a newer change of its own would bring its old badges back in a merge.
+//
 // Only `exerciseIds` are reconsidered — every other badge in history is left exactly as it was.
-export function rebuildPrHistory(workouts, exerciseIds, moved = null) {
+export function rebuildPrHistory(workouts, exerciseIds, moved = null, { before = null, gone = null, now = null } = {}) {
   const ids = new Set(exerciseIds || [])
   if (!ids.size) return workouts
+  const led = before ? leadersOf(before, ids) : null
+  const freed = new Set(gone?.prs || [])
+  const earns = (id, top) => !led || !gone || !led.get(gone)?.has(id) ||
+    !(gone.entries || []).some(e => e.id === id && !beatsWeight(id, top, bestWeightForEntry(e)))
   const best = new Map()
   return workouts.map(w => {
     const had = w.prs || []
@@ -75,13 +93,30 @@ export function rebuildPrHistory(workouts, exerciseIds, moved = null) {
       // least help, so there a lighter load leads (issue #232).
       const leads = beatsWeight(e.id, top, best.get(e.id) || 0)
       if (leads) best.set(e.id, top)
-      if (leads && (w === moved || had.includes(e.id))) kept.push(e.id)
+      const was = led?.get(w)
+      if (leads && ((w === moved && earns(e.id, top)) || had.includes(e.id) || (was && freed.has(e.id) && !was.has(e.id)))) kept.push(e.id)
+      else if (!leads && was && !was.has(e.id) && had.includes(e.id)) kept.push(e.id)
     }
     if (!trains) return w
-    const prs = [...new Set([...had.filter(id => !ids.has(id)), ...kept])]
-    if (prs.length === had.length && prs.every((id, i) => id === had[i])) return w
-    return { ...w, prs }
+    const prs = [...new Set([...had.filter(id => !ids.has(id) || kept.includes(id)), ...kept])]
+    // The same badges in another order are the same badges: the record is not written again for that.
+    if (prs.length === had.length && prs.every(id => had.includes(id))) return w
+    return now != null && w.id != null ? stampWorkout({ ...w, prs }, now) : { ...w, prs }
   })
+}
+
+// Which sessions lead at which of `ids`, by the rule above: session → the exercises it leads at.
+function leadersOf(workouts, ids) {
+  const best = new Map()
+  return new Map(workouts.map(w => {
+    const leads = new Set()
+    for (const e of w.entries || []) {
+      if (!ids.has(e.id)) continue
+      const top = bestWeightForEntry(e)
+      if (beatsWeight(e.id, top, best.get(e.id) || 0)) { best.set(e.id, top); leads.add(e.id) }
+    }
+    return [w, leads]
+  }))
 }
 
 // The history after a workout has been moved: the old copy is gone, the moved one sits where

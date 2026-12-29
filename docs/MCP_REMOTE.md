@@ -6,8 +6,8 @@ The local stdio server ([mcp/README.md](../mcp/README.md)) keeps working as befo
 
 It is an optional fourth container. It holds no data and no secret: it does not mount `./data`.
 Every request carries a [scoped token](API_TOKENS.md), and every read and write goes through the
-api with that token, which hands it only its categories. The tools a token cannot use are not
-even listed.
+api with that token, which hands it only its categories. Every tool is listed; one the token does
+not cover answers `ESCOPE`, so the assistant can say what to allow and where.
 
 ## Turn it on
 
@@ -26,7 +26,8 @@ Without the container `/mcp` answers a JSON 503 saying MCP is not running.
 
 1. **Settings → Integrations → API tokens → New token.** Tick what it may see, and Change
    directly only where you want it to write (Workouts to log sessions, Plans & routines to make
-   and change routines). Copy the token; it is shown once.
+   and change routines). Workout in progress and Delete entries are Off until you switch them on.
+   Copy the token; it is shown once.
 2. In the assistant, add a custom MCP connector with the address from that page
    (`https://<your host>/mcp`) and the header `Authorization: Bearer ogt_…`.
 
@@ -90,10 +91,36 @@ What the sign-in is, for the curious (api/oauth.js), checked against
   rotates both on the same token row, and a refresh token used again after a grace minute ends
   the connection (OAuth 2.1 for public clients). The connection itself ends when you chose on
   the consent screen, or when you revoke it. Errors are RFC 6749 codes (`invalid_grant`).
+- **Scopes.** `<category>:view` and `<category>:apply`, plus `session:view`, `session:apply` and
+  `delete:apply`. A client that names none is offered the same as before these were added, and the
+  consent screen shows the workout in progress and deleting as Off unless it asked for them.
 - **Revocation.** RFC 7009 at `/api/oauth/revoke`, for an assistant that disconnects.
 - **Limits.** At most ten tokens per profile; at the limit an older connector (the one used
   longest ago) makes room, so reconnecting Claude a few times never ends at a consent screen
   that cannot say yes.
+
+### Changing what it may do
+
+**Settings → Use your subscription → Connected assistants** (or API tokens), tap the connection,
+pick, Save. What happens then differs from a token you copied by hand:
+
+| | API token (header) | Connected assistant (OAuth) |
+|---|---|---|
+| openGym applies the new rights | from the next request | from the next request |
+| The token | keeps working | keeps working; its next refresh, within a day, names the new `scope` |
+| What the program may remember | the list of tools, until it is restarted | the scope and the list of tools from its sign-in |
+
+So the server is never behind, but the assistant can be. If it still says that something is not
+allowed, or does not offer a tool:
+
+1. Refresh the connector in the assistant's own settings, where it has that, and start a new chat.
+2. If that does not help, disconnect it and connect it again. The consent screen then asks for the
+   rights anew, so tick what you want there.
+
+Taking a right away needs none of this: openGym refuses from the next request on, whatever the
+assistant remembers. A connection made before Workout in progress and Delete entries existed keeps
+deleting as it could and has no access to the workout in progress until you allow it. Connecting
+it again makes a new connection, where both are Off until you tick them.
 
 **Under `BASE_PATH`.** The address is `https://<host><BASE_PATH>/mcp`, the issuer
 `https://<host><BASE_PATH>`. The 401 points at the document below the prefix, and the metadata
@@ -127,12 +154,24 @@ preview writes with `dry_run`, save after the user agrees.
 | list_workouts, get_workout, estimate_1rm, muscle_balance | Workouts: See |
 | search_exercises | Workouts or Plans: See (the library, not your data) |
 | get_bodyweight | Body weight: See |
-| log_workout | Workouts: Change directly |
-| create_routine, update_routine, delete_routine | Plans: Change directly |
+| log_workout, update_workout, replace_exercise, restore_workout | Workouts: Change directly |
+| delete_workout | Workouts: Change directly, and Delete entries |
+| create_routine, update_routine | Plans: Change directly |
+| set_day_plan, pin_session, skip_session, move_day_plan, update_week_plan | Plans: Change directly |
+| delete_routine | Plans: Change directly, and Delete entries |
+| get_active_session | Workout in progress: See |
+| update_active_session, start_session, finish_session, discard_session | Workout in progress: Change directly (`save_to_routine` also Plans) |
+| list_changes | See, in the categories whose changes it shows |
+| undo_last_change | Change directly, in the categories the change touched |
 
 `update_routine` with `expected_revision` and `delete_routine` (which needs it, and
 `confirm: true`) write over exactly the revision the user saw, or not at all: a profile that moved
-comes back as a conflict to read again, never a retry against data nobody looked at.
+comes back as a conflict to read again, never a retry against data nobody looked at. Every write
+takes `dry_run`, `expected_revision`, `idempotency_key` and `verbose` and answers with what
+changed, before and after ([mcp/README.md](../mcp/README.md#how-the-writing-tools-answer)).
+
+A refused call says which category it needs. Allow it as described in
+[Changing what it may do](#changing-what-it-may-do).
 
 ## Security notes
 

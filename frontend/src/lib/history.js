@@ -10,6 +10,7 @@ import { hasIncline, inclineFrom, hasLevel, levelFrom } from './incline.js'
 import { isCardio, isHold, isDistanceEx, isOneLimb, isBodyweightEq, isAssisted, betterWeight, exerciseOf } from './exercises.js'
 import { barWeightFor } from './bar.js'
 import { phaseForSet, modeForSet, modeForEntry, isWarmupRow, isFailureSet, isDropSet, isRestPauseSet, normalizeMode, completedVolumeOf, hasCompletedWork, nextDropWeight, splitBurstReps, splitClusterReps, makeSideSet, isSideSet, syncSideAggregate, WEIGHT_ORIGIN_MANUAL, dropsOf, clustersOf } from './workout-model.js'
+import { bestLoadOf } from '../../../api/shared/logged-set.js'
 import { backoffAt, backoffStepOf, backoffWeights } from './backoff.js'
 import { dbLoadOf, bellsIn, volumeFactor, historyAs, ownedFloor } from './dumbbells.js'
 import { isRungRow, rungWeight } from './warmup-snap.js'
@@ -30,7 +31,7 @@ const workRowsForMode = (entry = {}, mode = 'reps') => {
 import { t } from './i18n-core.js'
 import { isoRun, ltrRun } from './bidi.js'
 import { gymSplitView } from './gym-split.js'
-import { queueNext, pinState, queueLiveOn } from './queue.js'
+import { queueNext, overrideOn, queueLiveOn } from './queue.js'
 import { isPyramid, pyramidLabel, pyramidTargetAt, pyramidWeightAt, PYRAMID_MAX } from './pyramid.js'
 
 // When a workout happened, as epoch ms: its own recorded start, else noon on its calendar day.
@@ -576,8 +577,8 @@ export function bestWeightFor(S, exId, as) {
  * are thin wrappers. `[]` — a stray empty array, or a key that is absent — all mean rest, so
  * "is this a rest day?" is `effectiveRoutineIds(S, iso).length === 0`.
  *
- * `S.dayPlan[iso]` stays scalar (a routine id, the `'rest'` sentinel, or undefined): the
- * per-date override and Start-time are single-pick. All array-tolerance is on `S.week`.
+ * `S.dayPlan[iso]` is a routine id, a list of them, the `'rest'` sentinel or undefined, read by
+ * queue.js overrideOn only. A list is the whole day as written; one id reads as it always did.
  *
  * A coach week (`S.queue`, lib/queue.js) has no weekdays: its sessions are done in order, and
  * the first undone one is today's session — so it goes in front of whatever the weekday
@@ -587,26 +588,24 @@ export function bestWeightFor(S, exId, as) {
  *
  * An override naming a queue session is a PIN (queue.js): the session is that day's, with the
  * weekday's own routines riding along as on any queue day, and the floating rule skips it on
- * other days. Once the session is done the pin is fulfilled and the day reads as if unpinned.
+ * other days. Once the session is done (or skipped) the day reads as if unpinned.
  */
 export function effectiveRoutineIds(S, iso, today = todayISO()) {
-  const ov = S.dayPlan[iso]
-  if (ov === 'rest') return []
-  const pin = pinState(S, ov, today)
-  if (!pin && ov && S.routines.some(r => r.id === ov)) return [ov]
+  const ov = overrideOn(S, iso, today)
+  if (ov?.exact) return ov.ids
   const wd = new Date(iso + 'T12:00:00').getDay()
   const weekday = [].concat(S.week[wd] || []).filter(id => S.routines.some(r => r.id === id))
-  const q = pin === 'open' ? ov : queueNext(S, iso, today)
+  const q = ov ? ov.ids[0] : queueNext(S, iso, today)
   // The planner's weekday pointers stay hidden on the queue's day even when it has no session for
   // it (every remaining one pinned to another day): those sessions have their days.
   const own = q || queueLiveOn(S, iso, today) ? weekday.filter(id => !S.queue.ids.includes(id)) : weekday
   return q ? [q, ...own] : own
 }
-export function effectiveRoutines(S, iso) {
-  return effectiveRoutineIds(S, iso).map(id => S.routines.find(r => r.id === id)).filter(Boolean)
+export function effectiveRoutines(S, iso, today = todayISO()) {
+  return effectiveRoutineIds(S, iso, today).map(id => S.routines.find(r => r.id === id)).filter(Boolean)
 }
-export const effectiveRoutineId = (S, iso) => effectiveRoutineIds(S, iso)[0] ?? null
-export const effectiveRoutine = (S, iso) => effectiveRoutines(S, iso)[0] ?? null
+export const effectiveRoutineId = (S, iso, today = todayISO()) => effectiveRoutineIds(S, iso, today)[0] ?? null
+export const effectiveRoutine = (S, iso, today = todayISO()) => effectiveRoutines(S, iso, today)[0] ?? null
 
 /**
  * The next day that actually has something to train, looking forward from `iso` (exclusive).
@@ -625,7 +624,7 @@ export function nextTrainingDay(S, iso) {
     const d = new Date(iso + 'T12:00:00')
     d.setDate(d.getDate() + i)
     const nextIso = isoOf(d)
-    const routines = effectiveRoutines(S, nextIso)
+    const routines = effectiveRoutines(S, nextIso, iso)
     if (routines.some(r => (r.ex || []).length)) {
       return { iso: nextIso, weekday: d.getDay(), routines, routine: routines[0] }
     }
@@ -1486,49 +1485,5 @@ export function completedRepsOf(set = {}) {
 /** Best load from completed work rows, with a guarded reps-only legacy topW fallback. */
 
 export function bestWeightForEntry(entry = {}) {
-  const target = entry.target || entry
-  const workRows = Array.isArray(entry.sets)
-    ? entry.sets.filter(s => phaseForSet(s) === 'work')
-    : []
-  const repsRows = metricRowsForEntry(entry, 'reps')
-  // Reps rows are the authoritative load metric for a mixed entry. Otherwise use every
-  // completed work row (timed holds can carry an added load too).
-  const completedRows = repsRows.length
-    ? repsRows
-    : workRows.filter(set => hasCompletedWork(set) && !isWarmupRow(set))
-  // On an assistance machine the smallest load is the best set, so "best" folds the other way
-  // (issue #232). Everything below still returns a plain number — the caller does not branch.
-  const assisted = isAssisted(entry.id ? { id: entry.id } : entry)
-  let best = 0
-  let hasUsableWeight = false
-  completedRows.forEach(set => {
-    const completedSets = isSideSet(set)
-      ? [set.sides.L, set.sides.R].filter(side => side?.done === true)
-      : [set]
-    completedSets.forEach(completedSet => {
-      const weight = Number(completedSet?.w)
-      if (!Number.isFinite(weight)) return
-      // A 0 on an assistance machine is a row with no load entered, not a set done with no help
-      // at all — folding it in as "the least assistance ever" would invent a record nobody did
-      // and then ask for negative help next time. Anyone truly needing none has left the machine
-      // behind and should log the unassisted exercise instead.
-      if (assisted && !(weight > 0)) return
-      best = hasUsableWeight ? betterWeight(entry.id, best, weight) : weight
-      hasUsableWeight = true
-    })
-  })
-
-  // A real completed row, including an explicit zero for an unloaded bodyweight set, always
-  // wins. A manual topW is only useful for old records whose rows did not carry a usable load.
-  if (hasUsableWeight) return best
-
-  const parentMode = modeForSet({}, target)
-  const hasNonRepsWorkRow = workRows.some(set => modeForSet(set, target) !== 'reps')
-  const hasWarmupRow = Array.isArray(entry.sets) && entry.sets.some(isWarmupRow)
-  const topWeight = Number(entry.topW)
-  // topW predates phase-tagged warm-ups. It remains a fallback for legacy all-work records,
-  // but cannot override resolved work rows once any warm-up marker exists.
-  if (parentMode === 'reps' && !hasNonRepsWorkRow && !hasWarmupRow && Number.isFinite(topWeight)
-    && (best <= 0 || (assisted ? topWeight > 0 && topWeight < best : topWeight > best))) best = topWeight
-  return best
+  return bestLoadOf(entry, isAssisted(entry?.id ? { id: entry.id } : entry))
 }

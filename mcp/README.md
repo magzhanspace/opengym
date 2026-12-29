@@ -8,15 +8,12 @@ self-hosted `./data` directory, and log a workout you describe to it.
 It runs locally as a stdio process spawned by the LLM client and adds no new container (an
 optional container serves the same tools over HTTPS: [docs/MCP_REMOTE.md](../docs/MCP_REMOTE.md)). The
 read tools need no authentication: they read the same `state-<uid>.json` files the openGym api
-already writes, and the LLM never sees passkeys, VAPID keys, or session secrets. The one write
-tool, `log_workout`, is off until you pair it with your server (see
-[Logging workouts](#logging-workouts)).
+already writes, and the LLM never sees passkeys, VAPID keys, or session secrets. The tools that
+write need your server and a sign-in (see [Pairing](#pairing)).
 
 The numbers it answers with are computed by the **same pure functions the React UI uses**
 (`frontend/src/lib/*.js`) — `estimate1RM`, `loadOfWorkouts`, `effectiveRoutine`, etc. — so a
 "what's my bench 1RM?" answer matches the Stats screen exactly.
-
-> Phase 1 of a multi-phase plan, plus the first write tool. See **Roadmap** below.
 
 ## Quick start
 
@@ -68,16 +65,17 @@ the server's stderr.
 
 ## Tools
 
-Eleven read-only tools, and four that write:
+Every tool is always listed. One your token does not cover answers `ESCOPE` with what is missing and
+where to allow it, so the assistant can tell you instead of saying openGym cannot do it.
 
 | Tool | What it answers |
 |---|---|
 | `list_routines` | What routines are saved in my profile? (names + exercise counts) |
 | `get_routine` | What does the Push Day routine prescribe? (sets/reps/weight and rest per exercise) |
-| `preview_session` | What will the app actually put on screen when I start this routine — after the progression policy and my history have overridden the plan? |
-| `get_week_plan` | What's planned when: the next seven days with their routines and how each was decided (coach week, a pinned session, an override, the weekday plan), the current coach week when one is running, and the weekday table. |
+| `preview_session` | What will the app actually put on screen when I start this routine — after the progression policy and my history have overridden the plan? A day with several routines comes back as one session, each exercise with its `routine_id`. |
+| `get_week_plan` | What's planned when: the next seven days with their routines and how each was decided (coach week, a pinned or skipped session, an override, the weekday plan), the current coach week when one is running, and the weekday table. |
 | `list_workouts` | Recent sessions — newest first, with dates, sets done/planned, volume, duration, PRs. |
-| `get_workout` | Full set-by-set breakdown of one session, by `workout_id` or by date. On a day with two sessions the date alone returns both ids to pick from rather than guessing at one. `form_videos` says how many sets were filmed; the videos themselves never leave the app. A set with a note of its own (set menu → Note) carries it as `sets[].note`. |
+| `get_workout` | Full set-by-set breakdown of one session, by `workout_id` or by date, with an `eid` per exercise and a `sid` per set: what a correction names them by. On a day with two sessions the date alone returns both ids to pick from rather than guessing at one. `form_videos` says how many sets were filmed; the videos themselves never leave the app. A set with a note of its own (set menu → Note) carries it as `sets[].note`. |
 | `get_bodyweight` | Weigh-ins, one value per day (the profile's "Daily weigh-in value": morning, average or last), each day's readings with their times, the latest weight, the goal line, and deltas vs goal. |
 | `estimate_1rm` | All-time best 1RM for an exercise + the trend, or a PR table across all exercises. |
 | `muscle_balance` | Which muscles I've trained this week/month/all-time, ranked + which I've neglected. |
@@ -87,6 +85,56 @@ Eleven read-only tools, and four that write:
 | `create_routine` | *Writes.* "Squat 5 × 5 at 100 kg, plank 3 × 60 s, Tuesdays and Fridays" → a routine in your plan. |
 | `update_routine` | *Writes.* Rename, replace or append exercises, move to other weekdays; every slot keeps the settings you did not mention. `expected_revision` makes it all-or-nothing against what you saw. |
 | `delete_routine` | *Writes.* Only with `confirm: true` and the `expected_revision` from `get_routine`. |
+| `update_workout` | *Writes.* Corrects a logged workout: date, start, length, name, note, body weight, gym, and any set or exercise. Records, volume and the next weights follow. |
+| `replace_exercise` | *Writes.* "That was the incline press, not the flat one": swaps the exercise in one workout, its sets stay as logged. |
+| `delete_workout` | *Writes.* Only with `confirm: true`. Comes back with `restore_workout` for 90 days. Refused, with nothing deleted, where the server keeps no copy. |
+| `restore_workout` | *Writes.* Brings a deleted workout back, sets, notes and records. |
+| `get_active_session` | What is on the phone right now: exercises, sets, what is done, the rest that is running (`workout.timer`: whose it is, running or paused, `ends_at`, `remaining_sec`; null when none runs), and whether that is fresh (`active`, `none`, `stale`, `unknown`). |
+| `update_active_session` | *Writes.* "Make the third set 50", "swap the next one", "two minutes rest": on the phone's screen without a restart. `save_to_routine: true` changes the template too. |
+| `start_session` | *Writes.* Starts today's plan or the routines named, on the phone. Never replaces a workout going on. |
+| `finish_session`, `discard_session` | *Writes.* The Finish and Discard buttons. Only with `confirm: true`. |
+| `set_day_plan` | *Writes.* One date: one or several routines, a rest day, or back to the weekly plan. |
+| `pin_session`, `skip_session` | *Writes.* A coach week's session on a date, or let go this week. |
+| `move_day_plan` | *Writes.* What is planned on one date, on another. |
+| `update_week_plan` | *Writes.* The days that repeat every week. |
+| `list_changes` | What was changed, when and by whom (the app or an assistant), and what was deleted and can come back. |
+| `undo_last_change` | *Writes.* Takes back the assistant's last change, or the one named. Only with `confirm: true`. |
+
+### How the writing tools answer
+
+All of them take the same four fields and answer the same way:
+
+- `dry_run: true`: what would change, nothing sent.
+- `expected_revision`: the `revision` you decided on. If the profile moved since, nothing is saved
+  and the answer is `{ conflict: true, code: "CONFLICT", revision, current }`. For the workout in
+  progress it is `session_revision` from `get_active_session`.
+- `idempotency_key`: the same call twice is one change. The same key for something else is refused.
+- `verbose: true`: the whole object as well.
+
+A save answers `{ saved: true, revision, change_id, summary, changed: [{ what, before, after }] }`.
+Problems come all at once in `problems`, with candidates, and then nothing is saved. Everything
+saved is in the journal: `list_changes` shows it and `undo_last_change` takes it back, unless you
+changed the same thing yourself since.
+
+### The workout in progress
+
+It lives on the phone, not in the synced profile. A change is queued on the server and the phone
+applies it when openGym is open and connected, by the rules of `frontend/src/lib/session-ops.js`:
+
+- A set you ticked off stays, unless you asked for exactly that (`allow_done`). Taking out or
+  swapping a set or an exercise with photos or a video needs `allow_done` too (`has_media`): they
+  go with it, and an undo does not bring them back.
+- A set you changed or are typing in keeps your value; the rest of the request still applies. An
+  exercise with such a set is neither swapped nor removed.
+- Ticking a set off this way does not start the rest timer; that is an operation of its own.
+- Swapping, adding, removing or moving exercises can wait (`delivered`) while a sheet is open on the
+  phone or a circuit is running.
+- `finish_session` cannot be undone. The saved workout can be corrected with `update_workout`.
+- `applied_on_phone: true` is only ever the phone's own answer. Until then it is `queued`, and
+  `get_active_session { operation_id }` tells what became of it.
+
+It needs a server and an app that both know this. With an older app the state is `unknown`: a
+workout may be going on, it just cannot be seen, and the assistant is told to say so.
 
 `get_routine` and `preview_session` answer two different questions, and confusing them is the
 easiest way for a coach to give wrong advice. `get_routine` reports what the routine *stores*.
@@ -98,6 +146,9 @@ sessions from the last session (`starts_from`). Ask `preview_session` before nam
 
 An exercise merged into another in the app (an exercise's details → Merge into…) reads as the one
 it went into everywhere, also in a workout another device logged against it before it synced.
+
+"Today" and every clock time are the user's, by the time zone the app keeps in the profile. A profile that holds none is
+read by the server's clock, and then the answer carries `date_warning` with the date it took.
 
 Each tool returns JSON the LLM can format as it likes; structured fields (sets, dates, levels)
 are pre-formatted into human-readable labels in `src/labels.js` so the LLM doesn't need to
@@ -121,8 +172,8 @@ between two entries: "lever chest press" is two in the library, and a name like 
 matches nothing, comes back as a question with candidates. It only creates one of your own
 exercises when you confirm the library has none.
 
-It saves at most 20 workouts an hour (a forgotten week is fine, a client stuck in a loop is
-not), and each save leaves one line on the MCP server's stderr with the workout's id, day and
+The write tools save at most 60 times an hour (an evening of corrections is fine, a client stuck
+in a loop is not; changes to the workout in progress are counted apart, 240 an hour), and each save leaves one line on the MCP server's stderr with the workout's id, day and
 the server revision it landed at. Workouts it logged have ids starting with `mw`.
 
 ### Pairing
@@ -163,10 +214,9 @@ Things to know about that token:
   (`OPENGYM_UID`); a token for another one is refused. The server can be remote: without
   `OPENGYM_DATA` the read tools have nothing to read, but `log_workout` still works.
 
-### What it does not do (yet)
+### What `log_workout` does not do (yet)
 
 - Supersets and per-side sets. Log those in the app.
-- Edit or delete a workout. Fix a mistake in the app's History.
 - Complete a routine's session. A logged workout is freestyle: it counts in history, stats,
   1RM, PRs and the muscle map, and like any freestyle session it can inform a routine that has
   no history of its own, but it does not tick off a planned day or a coach week's session.
@@ -179,8 +229,8 @@ MCP server needs no access to `./data`, which holds every profile on the instanc
 another machine. `OPENGYM_SOURCE=api` or `=data` forces one or the other.
 
 The best token for that is a **scoped token** (`ogt_…`, Settings → Integrations → API tokens,
-[docs/API_TOKENS.md](../docs/API_TOKENS.md)): it sees only the categories you tick, only the tools
-it can use are listed, and it is revoked on its own without signing anything else out. A paired
+[docs/API_TOKENS.md](../docs/API_TOKENS.md)): it sees only the categories you tick, a tool it
+does not cover says what to allow, and it is revoked on its own without signing anything else out. A paired
 session (`pair.mjs`) still works and reads everything.
 
 ## Over HTTPS
@@ -218,12 +268,17 @@ dependencies landed in `frontend/`, no public exports changed.
 cd mcp && npm test
 ```
 
-58 cases seeding state from `frontend/src/lib/demoSeed.js` (the same deterministic fixture
-the public demo runs on). Pins JSON shape and the user-facing edge cases: rest-day override,
+`tools.test.js` seeds state from `frontend/src/lib/demoSeed.js` (the same deterministic fixture
+the public demo runs on) and pins the JSON shape and the user-facing edge cases: rest-day override,
 missing routine, zero-workout history, no synced state, superset links, three 1RM formulas.
 "Today" is pinned via `vi.useFakeTimers({ now: ..., toFake: ['Date'] })` so date-dependent
 tools see consistent values regardless of when the suite runs. The pure lib functions have
 their own 92 tests in `frontend/src/lib/*.test.js`.
+
+What every write tool shares is `write-core.test.js`. `history.e2e`, `session.e2e` and `plan.e2e` run
+the tools through an official MCP client, the HTTP handler and the real `api/server.js` with scoped
+tokens; in `session.e2e` a phone applies what it is sent with the app's own code. They need `npm ci`
+in `api/` too.
 
 `log_workout` has two more files: `write-tools.test.js` against a stand-in api (conflicts,
 retries, a rejected token, dry runs, duplicates), and `log-workout.e2e.test.js` against the real
@@ -240,8 +295,9 @@ a laptop and fails under `CI`). The workout it builds is tested in
   `PUT /api/data` with the revision they read, as a paired device does, rather than into
   `state-<uid>.json` directly: the api is the one writer of that file, and its sync stamps are
   what keep a write from being undone by the next phone that merges.
-  - **Done:** `log_workout`, on the paired-session token (`scripts/pair.mjs`).
-  - Next: `add_bodyweight`, `edit_routine`, `assign_weekday`, `override_day`, log corrections.
+  - **Done:** `log_workout` and corrections of the history, routines, the plan of a day and the
+    week, the workout in progress, the journal with undo.
+  - Next: `add_bodyweight`.
 - **Phase 3:** Streamable HTTP transport, opt-in 4th container in `docker-compose.yml`. Same
   tool implementations, second transport — the MCP SDK supports both behind one tool registration.
 

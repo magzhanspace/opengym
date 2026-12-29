@@ -58,6 +58,16 @@ describe('safe active exercise swap', () => {
     expect(active.cur).toBe(1)
   })
 
+  it('counts one side done of a set per side as logged, and never replaces it', () => {
+    const half = entry('bench', { sets: [{ sides: { L: { w: 20, r: 8, done: true }, R: { w: 20, r: 6, done: false } } }] })
+    const active = { cur: 0, entries: [half] }
+
+    expect(swapActiveExercise(active, 0, replacement())).toEqual({ needsConfirmation: true, grouped: false, index: 0 })
+    expect(active.entries).toEqual([half])
+    expect(swapActiveExercise(active, 0, replacement(), { loggedConfirmed: true })).toEqual({ inserted: true, index: 1 })
+    expect(active.entries[0]).toBe(half)
+  })
+
   it('requires an explicit grouped disposition before changing a logged group member', () => {
     const active = { cur: 0, entries: [entry('bench', { sg: 'pair', done: true }), entry('row', { sg: 'pair' }), entry('curl')] }
     const before = [...active.entries]

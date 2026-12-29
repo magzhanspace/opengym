@@ -174,6 +174,12 @@ tags:
       The MCP connector's OAuth sign-in (docs/MCP_REMOTE.md), for Claude, ChatGPT and other
       assistants that add openGym by URL. Only with `MCP=on`, otherwise 404. What it issues is an
       ordinary scoped API token, made when the person approves it on the consent screen.
+  - name: live
+    description: >-
+      The workout in progress: a device's snapshot of it, and changes an assistant queues for the
+      device to apply. Apart from the profile's document, which never carries it.
+  - name: changes
+    description: The journal of a profile's document, and undoing one change of it.
   - name: tokens
     description: >-
       Scoped tokens (docs/API_TOKENS.md): a key a profile makes in Settings for one program, an
@@ -764,6 +770,38 @@ paths:
         '400': { description: 'Nothing granted (`nothing-granted`) or bad `days` (`bad-days`).' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '409': { description: 'Ten tokens already (`too-many`).' }
+  /api/tokens/scopes:
+    post:
+      tags: [tokens]
+      operationId: tokensScopes
+      summary: Change what an existing token or connection may do
+      description: >-
+        The credential stays the same and holds the new rights from its next request on. A session
+        route: no token can change its own. A category left out is `off`; `delete` left out of a
+        token from before that right keeps it as it was.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, scopes]
+              properties:
+                id: { type: string }
+                scopes: { $ref: '#/components/schemas/TokenScopes' }
+      responses:
+        '200':
+          description: The updated list.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  tokens: { type: array, items: { $ref: '#/components/schemas/ApiToken' } }
+        '400': { description: 'No scopes (`scopes`) or nothing granted (`nothing-granted`).' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: 'No such token of this profile (`unknown-token`).' }
   /api/tokens/revoke:
     post:
       tags: [tokens]
@@ -854,9 +892,10 @@ paths:
                 state: { type: object }
                 baseRev: { type: integer }
                 baseWid: { type: string }
+                change: { $ref: '#/components/schemas/Change' }
       responses:
         '200':
-          description: Saved (or `unchanged`), with the new revision.
+          description: Saved (or `replayed`, or `unchanged`), with the new revision.
           content:
             application/json:
               schema:
@@ -866,11 +905,182 @@ paths:
                   unchanged: { type: boolean }
                   rev: { type: integer }
                   wid: { type: string }
+                  change_id: { type: string }
+                  replayed: { type: boolean }
+                  result: { description: 'With `replayed`: the `change.result` of the first request.' }
         '400': { description: 'No state, no `baseRev` (`base-rev`), or an invalid document.' }
         '401': { $ref: '#/components/responses/TokenRefused' }
-        '403': { description: 'A key outside what the token may change (`scope`).' }
+        '403': { description: 'A key outside what the token may change, or an entry taken out without `delete` (`scope`, with `category` and `level`).' }
         '409': { description: 'The revision moved (body has `state` and `rev`), or the profile never synced (`not-synced`).' }
+        '410': { description: 'What `change.restores` names is not among the deleted entries any more (`EGONE`); nothing was saved.' }
+        '422': { description: 'The idempotency key was used for another request (`idempotency-mismatch`). Judged before the revision.' }
+        '503': { description: 'With `change.require_journal`: the way back could not be stored, so nothing was saved (`ENOJOURNAL`). Also when the stored profile cannot be read.' }
         '429': { description: Too many writes with this token this hour. }
+  /api/token/changes:
+    get:
+      tags: [changes]
+      operationId: tokenChangesList
+      summary: Who changed what, newest first
+      description: >-
+        The last 200 writes: when, by whom (`app`, `mcp`, `api`) and which records. Photos, the
+        Coach and linked services are never in it. Only records of the categories the token sees.
+      security: [{ tokenAuth: [] }]
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, default: 20, maximum: 200 } }
+        - { name: idem, in: query, schema: { type: string }, description: 'Only the change this caller made with this idempotency key, with its `result`.' }
+        - { name: deleted, in: query, schema: { type: string, enum: ['1'] }, description: 'Also the workouts and routines deleted in the last 90 days, whole.' }
+      responses:
+        '200':
+          description: The changes, and with `deleted=1` what can be put back.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  changes: { type: array, items: { $ref: '#/components/schemas/ChangeEntry' } }
+                  deleted:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        key: { type: string, enum: [workouts, routines] }
+                        id: { type: string }
+                        at: { type: integer }
+                        until: { type: integer }
+                        by: { type: object }
+                        change_id: { type: string }
+                        label: { type: string }
+                        unit: { type: string, nullable: true, enum: [kg, lb, null], description: The unit the loads in `value` and `exWeights` are in. }
+                        value: { type: object }
+                        exWeights:
+                          type: object
+                          description: 'With a workout: the working weights its deletion changed, as they were, by exercise id. Absent when there were none.'
+                          additionalProperties: { type: object }
+        '401': { $ref: '#/components/responses/TokenRefused' }
+  /api/token/changes/undo:
+    post:
+      tags: [changes]
+      operationId: tokenChangesUndo
+      summary: Take one change back
+      description: >-
+        Puts the records of one change back as they were, and only while each is still what that
+        change left: anything changed again since is a 409 `undo-conflict` that names it. The undo
+        is a change of its own. Takes `apply` on every category it touches, and `delete` where it takes an entry out.
+      security: [{ tokenAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                id: { type: string, description: 'Which change. Without it: the last one by an assistant that still stands.' }
+                expectedRev: { type: integer }
+                change: { $ref: '#/components/schemas/Change' }
+      responses:
+        '200':
+          description: The records are as they were before that change (or `replayed`).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  rev: { type: integer }
+                  wid: { type: string }
+                  change_id: { type: string }
+                  undone: { type: string }
+                  changed: { type: array, items: { $ref: '#/components/schemas/ChangeItem' } }
+        '202': { description: 'It was a change of the workout in progress: its way back waits for the phone. Body has `id` (for `live-session/ops`), `status`, `queued: true`, `undoes`. With `replayed`, `status` is what became of the first one by now, and `queued` is false once the phone answered or it expired.' }
+        '400': { description: 'Malformed (`change`, `id`).' }
+        '401': { $ref: '#/components/responses/TokenRefused' }
+        '403': { $ref: '#/components/responses/ScopeRefused' }
+        '404': { description: 'No such change (`unknown-change`) or none by an assistant (`nothing-to-undo`).' }
+        '409': { description: 'Nothing changed: `undo-conflict` (with `conflicts`), `conflict` (another revision), `already-undone`, `undo-pending`, `EUNIT` (made in another unit than the profile has now: `was` and `unit`), or `not-undoable` (an import, a reset, a unit switch, or too long ago).' }
+        '422': { description: 'The key was used for another request (`idempotency-mismatch`).' }
+  /api/token/live-session:
+    get:
+      tags: [live]
+      operationId: tokenLiveView
+      summary: The workout in progress, as the phone last said
+      description: >-
+        `state` says how far to trust it. `active`: a fresh snapshot. `none`: a device on line
+        says no workout is in progress. `stale`: the last that was heard, the device is not on
+        line. `unknown`: no device ever answered here (an app from before this channel, or one
+        that is off line). At `stale` and `unknown` a workout may be under way on the phone.
+        Needs `session` at `view`.
+      security: [{ tokenAuth: [] }]
+      responses:
+        '200':
+          description: The snapshot, how far to trust it, and what is still waiting for the phone.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LiveSession' }
+        '401': { $ref: '#/components/responses/TokenRefused' }
+        '403': { $ref: '#/components/responses/ScopeRefused' }
+  /api/token/live-session/ops:
+    post:
+      tags: [live]
+      operationId: tokenLiveOps
+      summary: Queue changes for the workout in progress
+      description: >-
+        The phone applies them, not the server: `202` says the batch waits (`queued`), and only
+        the phone's own answer moves it on. A batch waits 12 hours, a `start` 30 minutes; a reset of the profile ends it.
+        `start`, `finish` and `discard` go alone. With `expectedRevision` another `srev` is a
+        409 and nothing is queued. The same `idem.key` again answers with the first batch.
+        Needs `session` at `apply`; counted apart from document writes
+        (`TOKEN_LIVE_OPS_PER_HOUR`, 240).
+      security: [{ tokenAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LiveOps' }
+      responses:
+        '202':
+          description: Waiting for the phone (or `replayed`, with the status the first one has now).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: { type: string }
+                  status: { $ref: '#/components/schemas/LiveStatus' }
+                  replayed: { type: boolean }
+                  srev: { type: integer }
+                  state: { type: string, enum: [active, none, stale, unknown] }
+                  exp: { type: integer, description: When it stops waiting (ms). }
+                  warning: { type: string, description: 'At `stale` and `unknown`: a workout may be under way on the phone.' }
+        '400': { description: 'Malformed (`ops`, `op-alone`, `session`, `idem`, `expected-revision`).' }
+        '401': { $ref: '#/components/responses/TokenRefused' }
+        '403': { $ref: '#/components/responses/ScopeRefused' }
+        '409': { description: 'Nothing queued: `conflict` (the workout moved on), `no-session`, or `session-active` (a start while one is in progress). Body has `srev`, `session`, `sessionId`, `state`.' }
+        '413': { description: 'Too many operations at once (`too-large`).' }
+        '422': { description: 'The key was used for another request (`idempotency-mismatch`).' }
+        '429': { description: 'Too many requests, or 20 batches already waiting (`queue-full`).' }
+    get:
+      tags: [live]
+      operationId: tokenLiveResult
+      summary: What the phone made of a batch
+      security: [{ tokenAuth: [] }]
+      parameters:
+        - { name: id, in: query, required: true, schema: { type: string } }
+        - { name: wait_ms, in: query, schema: { type: integer }, description: 'Hold the answer until the phone has answered, at most this long (and 25 s).' }
+      responses:
+        '200':
+          description: The status, and per operation what happened.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: { type: string }
+                  status: { $ref: '#/components/schemas/LiveStatus' }
+                  parts: { type: array, items: { type: object } }
+                  exp: { type: integer }
+        '401': { $ref: '#/components/responses/TokenRefused' }
+        '403': { $ref: '#/components/responses/ScopeRefused' }
+        '404': { description: 'No such batch (`unknown-batch`); results are kept a day.' }
   /api/token/data/rev:
     get:
       tags: [tokens]
@@ -1794,7 +2004,8 @@ paths:
         back from the stored copy (an older app rebuilds an exercise from the fields it
         knows, which dropped pyramid sets made on an updated device). Only the fields
         v1.3.9 itself removes (a superset link, a note, a cleared set value, …) can be
-        removed this way. Send `stamped: true` to remove anything else.
+        removed this way. Send `stamped: true` to remove anything else, or `change.via: mcp`
+        with the current `baseRev`: a writer that edits the very document it read.
 
         Every accepted write also starts the grace period of each stored file (tag `media`)
         the new state no longer references, and stops it for each one it references again.
@@ -1825,6 +2036,7 @@ paths:
                     True when the client stamps its own changes in `deleted`, `edited` and
                     each entry's `_ts`/`_f`, as the app does. Omit it to have the server
                     stamp what changed against the stored document.
+                change: { $ref: '#/components/schemas/Change' }
       responses:
         '200':
           description: Saved.
@@ -1847,6 +2059,12 @@ paths:
                   wid:
                     type: string
                     description: The write id (`_wid`) of the stored document.
+                  change_id: { type: string, description: The line this write got in the journal (`GET /api/changes`). }
+                  replayed: { type: boolean, description: The same `change.idem` was answered before; nothing was written. }
+                  result: { description: 'With `replayed`: the `change.result` of the first request.' }
+        '503': { description: 'With `change.require_journal`: the way back could not be stored, so nothing was saved (`ENOJOURNAL`). Also when the stored profile cannot be read.' }
+        '410': { description: 'What `change.restores` names is not among the deleted entries any more (`EGONE`); nothing was saved.' }
+        '422': { description: 'The idempotency key was used for another request (`idempotency-mismatch`).' }
         '409':
           description: >-
             `baseRev` is not the current revision: another client wrote since this one
@@ -2237,6 +2455,214 @@ paths:
               schema: { $ref: '#/components/schemas/Error' }
               example: { error: "too many uploads, try again later", code: "locked", retryAfter: 1200 }
 
+  /api/changes:
+    get:
+      tags: [changes]
+      operationId: changesList
+      summary: Who changed what, newest first
+      description: >-
+        The last 200 writes: when, by whom (`app`, `mcp`, `api`) and which records. Photos, the
+        Coach and linked services are never in it.
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, default: 20, maximum: 200 } }
+        - { name: idem, in: query, schema: { type: string }, description: 'Only the change this caller made with this idempotency key, with its `result`.' }
+        - { name: deleted, in: query, schema: { type: string, enum: ['1'] }, description: 'Also the workouts and routines deleted in the last 90 days, whole.' }
+      responses:
+        '200':
+          description: The changes, and with `deleted=1` what can be put back.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  changes: { type: array, items: { $ref: '#/components/schemas/ChangeEntry' } }
+                  deleted:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        key: { type: string, enum: [workouts, routines] }
+                        id: { type: string }
+                        at: { type: integer }
+                        until: { type: integer }
+                        by: { type: object }
+                        change_id: { type: string }
+                        label: { type: string }
+                        unit: { type: string, nullable: true, enum: [kg, lb, null], description: The unit the loads in `value` and `exWeights` are in. }
+                        value: { type: object }
+                        exWeights:
+                          type: object
+                          description: 'With a workout: the working weights its deletion changed, as they were, by exercise id. Absent when there were none.'
+                          additionalProperties: { type: object }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/changes/undo:
+    post:
+      tags: [changes]
+      operationId: changesUndo
+      summary: Take one change back
+      description: >-
+        Puts the records of one change back as they were, and only while each is still what that
+        change left: anything changed again since is a 409 `undo-conflict` that names it. The undo
+        is a change of its own.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                id: { type: string, description: 'Which change. Without it: the last one by an assistant that still stands.' }
+                expectedRev: { type: integer }
+                change: { $ref: '#/components/schemas/Change' }
+      responses:
+        '200':
+          description: The records are as they were before that change (or `replayed`).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  rev: { type: integer }
+                  wid: { type: string }
+                  change_id: { type: string }
+                  undone: { type: string }
+                  changed: { type: array, items: { $ref: '#/components/schemas/ChangeItem' } }
+        '202': { description: 'It was a change of the workout in progress: its way back waits for the phone. Body has `id` (for `live-session/ops`), `status`, `queued: true`, `undoes`. With `replayed`, `status` is what became of the first one by now, and `queued` is false once the phone answered or it expired.' }
+        '400': { description: 'Malformed (`change`, `id`).' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: 'No such change (`unknown-change`) or none by an assistant (`nothing-to-undo`).' }
+        '409': { description: 'Nothing changed: `undo-conflict` (with `conflicts`), `conflict` (another revision), `already-undone`, `undo-pending`, `EUNIT` (made in another unit than the profile has now: `was` and `unit`), or `not-undoable` (an import, a reset, a unit switch, or too long ago).' }
+        '422': { description: 'The key was used for another request (`idempotency-mismatch`).' }
+  /api/live-session:
+    put:
+      tags: [live]
+      operationId: liveSessionPut
+      summary: What is on this device's screen, and what it made of its batches
+      description: >-
+        The workout in progress never travels in the profile's document, and a write of the
+        document changes nothing here. `session: null` says this device has none; a body without
+        `session` only acks. Each device speaks for itself. Pictures, recordings and keys are
+        dropped from the snapshot.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [device]
+              properties:
+                device: { type: string, pattern: '^[A-Za-z0-9_-]{8,64}$' }
+                sessionId: { type: string, nullable: true }
+                session: { type: object, nullable: true }
+                acks:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      id: { type: string }
+                      status: { $ref: '#/components/schemas/LiveStatus' }
+                      parts: { type: array, items: { type: object } }
+                      inverse: { type: array, items: { type: object }, description: Operations that take it back. }
+                      sessionId: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/LiveBatches' }
+        '400': { description: 'Malformed (`device`, `session`, `acks`).' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '413': { description: 'The session is over 512 KB (`too-large`).' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+  /api/live-session/wait:
+    get:
+      tags: [live]
+      operationId: liveSessionWait
+      summary: Held open until there is a change for this device
+      description: >-
+        At most 25 s. A batch already handed over comes again after 10 s until it is acked, so a
+        device remembers the ids it applied. An `srev` the server does not hold for this device is
+        answered at once: send the session again.
+      parameters:
+        - { name: device, in: query, required: true, schema: { type: string } }
+        - { name: srev, in: query, schema: { type: integer } }
+      responses:
+        '200': { $ref: '#/components/responses/LiveBatches' }
+        '204': { description: Nothing came; ask again. }
+        '400': { description: 'No device id (`device`).' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+  /api/live-session/remote:
+    get:
+      tags: [live]
+      operationId: remoteLiveView
+      summary: The workout in progress, as the phone last said
+      description: >-
+        `state` says how far to trust it. `active`: a fresh snapshot. `none`: a device on line
+        says no workout is in progress. `stale`: the last that was heard, the device is not on
+        line. `unknown`: no device ever answered here (an app from before this channel, or one
+        that is off line). At `stale` and `unknown` a workout may be under way on the phone.
+      responses:
+        '200':
+          description: The snapshot, how far to trust it, and what is still waiting for the phone.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LiveSession' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/live-session/remote/ops:
+    post:
+      tags: [live]
+      operationId: remoteLiveOps
+      summary: Queue changes for the workout in progress
+      description: >-
+        The phone applies them, not the server: `202` says the batch waits (`queued`), and only
+        the phone's own answer moves it on. A batch waits 12 hours, a `start` 30 minutes; a reset of the profile ends it.
+        `start`, `finish` and `discard` go alone. With `expectedRevision` another `srev` is a
+        409 and nothing is queued. The same `idem.key` again answers with the first batch.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LiveOps' }
+      responses:
+        '202':
+          description: Waiting for the phone (or `replayed`, with the status the first one has now).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: { type: string }
+                  status: { $ref: '#/components/schemas/LiveStatus' }
+                  replayed: { type: boolean }
+                  srev: { type: integer }
+                  state: { type: string, enum: [active, none, stale, unknown] }
+                  exp: { type: integer, description: When it stops waiting (ms). }
+                  warning: { type: string, description: 'At `stale` and `unknown`: a workout may be under way on the phone.' }
+        '400': { description: 'Malformed (`ops`, `op-alone`, `session`, `idem`, `expected-revision`).' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409': { description: 'Nothing queued: `conflict` (the workout moved on), `no-session`, or `session-active` (a start while one is in progress). Body has `srev`, `session`, `sessionId`, `state`.' }
+        '413': { description: 'Too many operations at once (`too-large`).' }
+        '422': { description: 'The key was used for another request (`idempotency-mismatch`).' }
+        '429': { description: 'Too many requests, or 20 batches already waiting (`queue-full`).' }
+    get:
+      tags: [live]
+      operationId: remoteLiveResult
+      summary: What the phone made of a batch
+      parameters:
+        - { name: id, in: query, required: true, schema: { type: string } }
+        - { name: wait_ms, in: query, schema: { type: integer }, description: 'Hold the answer until the phone has answered, at most this long (and 25 s).' }
+      responses:
+        '200':
+          description: The status, and per operation what happened.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: { type: string }
+                  status: { $ref: '#/components/schemas/LiveStatus' }
+                  parts: { type: array, items: { type: object } }
+                  exp: { type: integer }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: 'No such batch (`unknown-batch`); results are kept a day.' }
   /api/push/public-key:
     get:
       tags: [push]
@@ -3075,6 +3501,37 @@ components:
         Only the `/api/token/*` routes accept it.
 
   responses:
+    ScopeRefused:
+      description: The token does not hold this right. `category` and `level` name what it takes.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              error: { type: string }
+              code: { type: string, enum: [scope] }
+              category: { type: string }
+              level: { type: string }
+    LiveBatches:
+      description: This device's revision, and the batches waiting for it.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              srev: { type: integer }
+              batches:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    id: { type: string }
+                    ops: { type: array, items: { type: object } }
+                    sessionId: { type: string, nullable: true }
+                    summary: { type: string }
+                    by: { type: object, properties: { kind: { type: string }, name: { type: string } } }
+                    at: { type: integer }
+                    exp: { type: integer }
     TokenRefused:
       description: No token, an unknown, expired or revoked one, or its profile signed out everywhere or is disabled.
       headers:
@@ -3194,6 +3651,81 @@ components:
         at: { type: integer, description: When it was shared (ms). }
         mine: { type: boolean }
         src: { type: string, description: Only on your own items. }
+    Change:
+      type: object
+      description: What the writer says of its change, for the journal and for repeating it safely.
+      properties:
+        via: { type: string, enum: [mcp] }
+        tool: { type: string, maxLength: 60 }
+        summary: { type: string, maxLength: 300 }
+        idem:
+          type: object
+          required: [key]
+          description: The same key and hash again answers `replayed` with `result` and writes nothing.
+          properties: { key: { type: string, maxLength: 200 }, hash: { type: string, maxLength: 200 } }
+        result: { description: 'Any JSON up to 32 KB, given back when the request is repeated.' }
+        require_journal:
+          type: boolean
+          description: Save only together with the way back. When the line, or the copy of what is taken out, cannot be stored, nothing is saved (503 `ENOJOURNAL`).
+        restores:
+          type: object
+          required: [type, id]
+          description: The deleted entry this write puts back. When it is not among the deleted ones of this revision any more (a reset, or it is back already), nothing is saved (410 `EGONE`).
+          properties: { type: { type: string, enum: [workout, routine] }, id: { type: string } }
+    ChangeItem:
+      type: object
+      properties:
+        key: { type: string, description: 'The part of the document: workouts, routines, dayPlan, …' }
+        id: { type: string, nullable: true }
+        what: { type: string, enum: [added, changed, removed] }
+        label: { type: string }
+    ChangeEntry:
+      type: object
+      properties:
+        id: { type: string }
+        at: { type: integer }
+        rev: { type: integer, nullable: true }
+        by: { type: object, properties: { kind: { type: string, enum: [app, mcp, api] }, name: { type: string } } }
+        tool: { type: string }
+        summary: { type: string }
+        items: { type: array, items: { $ref: '#/components/schemas/ChangeItem' } }
+        counts: { type: object, description: 'Records per part, instead of `items`, for a write over 300 of them.' }
+        undoable: { type: boolean }
+        undone: { type: string, description: The change that took this one back. }
+        undoes: { type: string, description: The change this one took back. }
+        partial: { type: boolean }
+    LiveStatus:
+      type: string
+      enum: [queued, delivered, applied, partial, rejected, expired]
+    LiveOps:
+      type: object
+      required: [ops]
+      properties:
+        ops:
+          type: array
+          items:
+            type: object
+            required: [op]
+            properties:
+              op:
+                type: string
+                enum: [set_update, set_add, set_remove, set_move, exercise_replace, exercise_add, exercise_remove, exercise_move, exercise_update, rest_set, set_count, timer, start, finish, discard]
+              base: { type: object, description: The values the caller saw; where the phone holds others, the phone's stay. }
+        expectedRevision: { type: integer }
+        sessionId: { type: string }
+        summary: { type: string, maxLength: 300 }
+        idem: { type: object, properties: { key: { type: string, maxLength: 200 }, hash: { type: string, maxLength: 200 } } }
+    LiveSession:
+      type: object
+      properties:
+        state: { type: string, enum: [active, none, stale, unknown] }
+        srev: { type: integer }
+        session: { type: object, nullable: true }
+        sessionId: { type: string, nullable: true }
+        at: { type: integer, nullable: true, description: When this snapshot was last confirmed (ms). }
+        device: { type: object, properties: { seen_at: { type: integer, nullable: true }, online: { type: boolean } } }
+        pending: { type: array, items: { type: object, properties: { id: { type: string }, status: { $ref: '#/components/schemas/LiveStatus' }, summary: { type: string }, at: { type: integer }, exp: { type: integer } } } }
+        note: { type: string }
     TokenScopes:
       type: object
       description: Per category `off`, `view` or `apply` (notes at most `view`). Missing is `off`.
@@ -3203,6 +3735,8 @@ components:
         bodyweight: { type: string, enum: [off, view, apply] }
         measurements: { type: string, enum: [off, view, apply] }
         notes: { type: string, enum: [off, view] }
+        session: { type: string, enum: [off, view, apply], description: The workout in progress. }
+        delete: { type: string, enum: [off, apply], description: 'Deleting workouts, routines, own exercises, weigh-ins and check-ins. Absent on a token from before this right, which may delete what it may change.' }
     ApiToken:
       type: object
       properties:
@@ -3437,7 +3971,21 @@ components:
         queue:
           type: object
           nullable: true
-          description: A planner's floating week {ids, since, startsOn, label}. The week's sessions as an ordered queue, the first undone one is today's. Written by an API client or by the app's own rotation feature, read by the reminder tick.
+          description: A planner's floating week {ids, since, startsOn, label, skipped}. The week's sessions as an ordered queue, the first one neither done nor skipped is today's. Written by an API client or by the app's own rotation feature, read by the reminder tick.
+          additionalProperties: true
+          properties:
+            skipped:
+              type: array
+              description: 'Sessions let go of this week. One from before `since` belongs to an older week and says nothing.'
+              items:
+                type: object
+                required: [id, at]
+                properties:
+                  id: { type: string, description: 'Routine id.' }
+                  at: { type: number, description: 'When, ms.' }
+        tz:
+          type: string
+          description: 'The time zone of the device that wrote last (IANA, "Asia/Almaty"). Every token reads it but one that only sees `notes`, and none writes it.'
         week:
           type: object
           description: 'Weekly plan: weekday (0=Sunday … 6) → routine id.'
@@ -3445,8 +3993,12 @@ components:
         dayPlan:
           type: object
           description: >-
-            Per-date overrides: ISO date → routine id, or "rest". Wins over `week`.
-          additionalProperties: { type: string }
+            Per-date overrides: ISO date → routine id, "rest", or a list of routine ids (the whole
+            day, in that order). Wins over `week`.
+          additionalProperties:
+            oneOf:
+              - { type: string }
+              - { type: array, items: { type: string } }
         bodyweight:
           type: array
           items: { $ref: '#/components/schemas/BodyweightEntry' }

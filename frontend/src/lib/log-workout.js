@@ -17,12 +17,16 @@ import { bestWeightFor, bestWeightForEntry, workoutVolume, EFFORT } from './hist
 import { buildCompletedWorkout } from './finish-workout.js'
 import { withMeaning, entryDbLoad } from './dumbbells.js'
 import { isWarmupRow } from './workout-model.js'
-import { insertChronological, backfillStart } from './backfill.js'
+import { insertChronological } from './backfill.js'
+import { zoneOf, wallOf, momentOf } from './wall-clock.js'
 import { rebuildPrHistory } from './workout-date.js'
 import { stampWorkout } from './sync-merge.js'
 import { exerciseMuscleSnapshot } from './muscles.js'
 import { fromSpeed, speedUnitOf, KMH_PER_MPH } from './speed.js'
 import { clampIncline, inclineFits } from './incline.js'
+import { gymsOf, gymLabel } from './gym-inventory.js'
+import { isGymSplit, brandAt } from './gym-split.js'
+import { withoutIds } from './session-ids.js'
 
 const LB_TO_KG = 0.45359237
 // The importer's bounds (import-csv.js MAX_KG / MAX_REPS): nobody lifts 2 t or does 1,000 reps.
@@ -33,10 +37,6 @@ export const BODY_PARTS = ['back', 'cardio', 'chest', 'lower arms', 'lower legs'
 const MIN_ROOM_MS = 5 * 60000
 const ISO = /^\d{4}-\d{2}-\d{2}$/
 const HHMM = /^([01]\d|2[0-3]):([0-5]\d)$/
-const localIso = t => {
-  const d = new Date(t)
-  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0')
-}
 const nameKey = n => String(n || '').toLowerCase().replace(/\s+/g, ' ').trim()
 // Enough to tell candidates apart when the user is asked: the catalogue spells some names twice.
 const candidateOf = id => ({ id, name: EXIDX[id].n, equipment: EXIDX[id].eq || null, bodyPart: EXIDX[id].bp || null })
@@ -68,6 +68,27 @@ export function resolveExercise(S, ref) {
       ? 'no exercise in the library matches' + (candidates.length ? '; these only share a word with it' : '')
       : 'more than one exercise matches; pass one id',
     candidates: candidates.filter(c => EXIDX[c]).map(candidateOf),
+  }
+}
+
+// The heaviest body weight the app's own weigh-in takes (sheets.jsx bwMax).
+const BODYWEIGHT_MAX = { kg: 700, lb: 1500 }
+/** The body weight a workout was done at, or a problem with it. `unit` is the one it is given in. */
+export function bodyweightProblem(value, unit) {
+  const max = BODYWEIGHT_MAX[unit === 'lb' ? 'lb' : 'kg']
+  return num(value) > 0 && value <= max ? null : `must be a body weight up to ${max} ${unit === 'lb' ? 'lb' : 'kg'}`
+}
+
+/** The gym (an equipment profile) a name or id means, the way a workout keeps it: { gym } or { problem, candidates }. */
+export function resolveGym(S, ref) {
+  const gyms = gymsOf(S)
+  const text = String((ref && typeof ref === 'object' ? ref.id : ref) ?? '').trim()
+  const byName = gyms.filter(g => nameKey(gymLabel(g)) === nameKey(text))
+  const hit = gyms.find(g => String(g.id) === text) || (byName.length === 1 ? byName[0] : null)
+  if (hit) return { gym: { id: hit.id, name: gymLabel(hit) } }
+  return {
+    problem: !gyms.length ? 'this profile has no gyms (Settings, Equipment)' : byName.length > 1 ? 'several gyms have this name; pass one id' : `no gym matches ${JSON.stringify(text)}`,
+    candidates: (byName.length > 1 ? byName : gyms).map(g => ({ id: g.id, name: gymLabel(g) })),
   }
 }
 
@@ -144,6 +165,7 @@ function cardioRows(sets, at, ex, speedUnit, problems) {
  * Build the workout a description stands for, against profile `S`, without touching it.
  *
  * `input`: { date: 'YYYY-MM-DD', start?: 'HH:MM', durationMin?, name?, note?, unit?: 'kg'|'lb',
+ *   bodyweight? (in `unit`), gym? (a gym's name or id),
  *   exercises: [{ exercise, createCustom?, bodyPart?, note?,
  *     sets: [{ reps? | seconds?, weight?, warmup?, failure?, rir? | rpe? }] }] }
  *
@@ -154,12 +176,17 @@ function cardioRows(sets, at, ex, speedUnit, problems) {
  * dumbbell weight means (exercise id → 'as' | 'each' | 'total'). The caller fixes both once per
  * request, from the profile as it first read it: another device switching kg ↔ lb, or a
  * dumbbell default from each to total, between two attempts must not change what the same 20 is.
+ *
+ * `tz` is the person's time zone (IANA, 'Asia/Almaty'): which day is today, the clock of `start` and
+ * the 18:00 that stands in for a missing one are read in it. Without one, or with one this runtime
+ * does not know, they are read in the process's own. It is no part of the workout's id.
  */
-export function buildLoggedWorkout(S, input, { now = Date.now(), unit: fallbackUnit, meanings } = {}) {
+export function buildLoggedWorkout(S, input, { now = Date.now(), unit: fallbackUnit, meanings, tz } = {}) {
   const problems = []
-  const today = localIso(now)
+  const zone = zoneOf(tz)
+  const today = wallOf(now, zone).d
   const date = input?.date
-  if (typeof date !== 'string' || !ISO.test(date) || localIso(new Date(date + 'T12:00:00')) !== date) {
+  if (typeof date !== 'string' || !ISO.test(date) || wallOf(new Date(date + 'T12:00:00').getTime()).d !== date) {
     problems.push({ field: 'date', problem: 'must be a real YYYY-MM-DD date' })
   } else if (date > today) problems.push({ field: 'date', problem: 'is in the future' })
   if (input?.start != null && !HHMM.test(String(input.start))) problems.push({ field: 'start', problem: 'must be HH:MM (24 h)' })
@@ -176,6 +203,12 @@ export function buildLoggedWorkout(S, input, { now = Date.now(), unit: fallbackU
     // Converted only when the description is in the other unit, to the tenth the importer keeps.
     convert: w => (unit === profileUnit ? w : Math.round((unit === 'lb' ? w * LB_TO_KG : w / LB_TO_KG) * 10) / 10),
   }
+  if (input?.bodyweight != null) {
+    const problem = bodyweightProblem(input.bodyweight, unit)
+    if (problem) problems.push({ field: 'bodyweight', problem })
+  }
+  const place = input?.gym != null ? resolveGym(S, input.gym) : null
+  if (place?.problem) problems.push({ field: 'gym', problem: place.problem, ...(place.candidates.length ? { candidates: place.candidates } : {}) })
   const exercises = Array.isArray(input?.exercises) ? input.exercises : []
   if (!exercises.length) problems.push({ field: 'exercises', problem: 'at least one exercise' })
   if (exercises.length > LOG_LIMITS.maxExercises) problems.push({ field: 'exercises', problem: `at most ${LOG_LIMITS.maxExercises}` })
@@ -265,15 +298,15 @@ export function buildLoggedWorkout(S, input, { now = Date.now(), unit: fallbackU
   // lands after the session just logged in the app rather than overlapping it.
   let start, end
   if (input.start != null) {
-    start = new Date(`${date}T${input.start}:00`).getTime()
+    start = momentOf(date, input.start, zone)
     end = start + (dur ?? fallMin) * 60000
     if (dur == null && !past) end = Math.max(start, Math.min(end, now))
   } else if (past) {
-    start = backfillStart(date)
+    start = momentOf(date, '18:00', zone)
     end = start + (dur ?? fallMin) * 60000
   } else {
     end = now
-    const midnight = new Date(date + 'T00:00:00').getTime()
+    const midnight = momentOf(date, '00:00', zone)
     if (dur != null) {
       start = end - dur * 60000
       if (start < midnight) return { problems: [{ field: 'durationMin', problem: 'a session that long ending now began yesterday: give the date and start it began on' }] }
@@ -308,14 +341,19 @@ export function buildLoggedWorkout(S, input, { now = Date.now(), unit: fallbackU
         const cardio = [s.minutes, s.speed, s.distance, s.incline]
         return cardio.some(v => v != null) ? [...row, ...cardio.map(v => v ?? null), input.speedUnit ?? null] : row
       })]),
+    // The same for what a description could not say before: in the id only when it is said.
+    ...(input.bodyweight != null || input.gym != null ? [input.bodyweight ?? null, input.gym ?? null] : []),
   ]))
   // A custom exercise's muscles go with the entry, as Finish writes them: a device that deletes
   // the exercise without ever having seen this workout would otherwise leave its sets crediting
   // no muscle at all.
   const customs = [...(S.customEx || []), ...customEx]
   const workout = buildCompletedWorkout(
-    { id, d: date, start, name, bw: null, routineIds: [], note, entries },
-    { end, prs: [], snapshotFor: e => { const c = customs.find(x => x?.id === e.id); return c ? exerciseMuscleSnapshot(c) : null } },
+    { id, d: date, start, name, bw: input.bodyweight != null ? toProfile.convert(input.bodyweight) : null, routineIds: [], note, entries, ...(place ? { gym: place.gym } : {}) },
+    {
+      end, prs: [], snapshotFor: e => { const c = customs.find(x => x?.id === e.id); return c ? exerciseMuscleSnapshot(c) : null },
+      brandFor: exId => (place && isGymSplit(S, exId) ? brandAt(S, exId, place.gym.id) : ''),
+    },
   )
   // finish-workout's whitelist keeps `target`, which a timed hold and a dumbbell meaning need to
   // read back; volume as Finish stores it (warm-ups out, "each" counted per bell).
@@ -323,8 +361,10 @@ export function buildLoggedWorkout(S, input, { now = Date.now(), unit: fallbackU
   return { workout, past, customEx, resolved }
 }
 
-const sameEntries = (a, b) =>
-  JSON.stringify((a || []).map(e => [e.id, e.sets])) === JSON.stringify((b || []).map(e => [e.id, e.sets]))
+// The ids of the rows are not part of what was lifted (lib/session-ids.js): a session logged on the
+// phone has them, the same one described again does not.
+const setsOf = entries => JSON.stringify(withoutIds(entries).map(e => [e?.id, e?.sets]))
+const sameEntries = (a, b) => setsOf(a) === setsOf(b)
 
 /**
  * The workout already in `S` this one repeats: the same request (its id) first, else the same day

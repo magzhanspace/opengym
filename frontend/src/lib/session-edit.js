@@ -16,6 +16,7 @@ import { bestWeightForEntry, workoutVolume } from './history.js'
 import { hasCompletedWork } from './workout-model.js'
 import { stampWorkout } from './sync-merge.js'
 import { legacySyncKey, rebuildPrHistory } from './workout-date.js'
+import { ensureIds, withIds, withoutIds } from './session-ids.js'
 
 const clone = value => structuredClone(value)
 const list = v => (Array.isArray(v) ? v : [])
@@ -44,9 +45,11 @@ function sameData(a, b) {
   return ka.length === keys(b).length && ka.every(k => sameData(a[k], b[k]))
 }
 // What Save would write, apart from what it works out again (the volume and the badges), the stamp
-// and the id it freezes for a workout from before ids.
+// and the id it freezes for a workout from before ids. The ids of the exercises and sets are left
+// out too: they say which row, not what was logged (lib/session-ids.js).
 const DERIVED = ['id', 'vol', 'prs', '_ts']
-const savedData = w => Object.fromEntries(Object.entries(w).filter(([k]) => !DERIVED.includes(k)))
+const savedData = w => Object.fromEntries(Object.entries(w).filter(([k]) => !DERIVED.includes(k))
+  .map(([k, v]) => [k, k === 'entries' ? withoutIds(v) : v]))
 // …compared the way the data reads, for asking whether closing loses anything: a record that never
 // had `routineIds` or a `topW` (an import, a workout from an older build) holds nothing a Save
 // would add beyond [] / null / the top set its sets already say. (Save itself still writes those.)
@@ -71,7 +74,7 @@ function bestIn(workout, id) {
 // edit took it away — a typed 1000 corrected to 100, or deleted with the rest of the workout. Then
 // it is the best set left in history, or gone. One confirmed anywhere else ("Tracked — next time
 // starts at…") is left as it is. `saved` is the record after the edit, null once it is deleted.
-function lowerKeptWeights(state, ids, current, saved) {
+export function lowerKeptWeights(state, ids, current, saved) {
   for (const id of ids) {
     const kept = state.exWeights?.[id]
     const before = bestIn(current, id)
@@ -83,6 +86,29 @@ function lowerKeptWeights(state, ids, current, saved) {
     }
     if (best) state.exWeights[id] = best
     else delete state.exWeights[id]
+  }
+}
+
+const exerciseIdsOf = (...workouts) => [...new Set(workouts.flatMap(w => list(w?.entries)).map(e => e?.id).filter(id => id != null))]
+
+// The kept weights after an edit. Finish gave this session's best set to an exercise it was a
+// record of. When that is where the kept weight still comes from, it goes with the correction: up
+// when the set was really heavier, and to the other exercise when the sets were really of another
+// one (the same `eid` under a new exercise). In every other case an edit only takes away
+// (lowerKeptWeights): a weight nobody confirmed is not handed out for an old session.
+function settleKeptWeights(state, current, saved) {
+  const ids = exerciseIdsOf(current, saved)
+  const own = new Set(ids.filter(id => {
+    const kept = state.exWeights?.[id]
+    return kept?.w > 0 && kept.d === current.d && kept.w === bestIn(current, id)
+  }))
+  lowerKeptWeights(state, ids, current, saved)
+  if (!own.size) return
+  const was = new Map(list(withIds(current).entries).map(e => [e?.eid, e?.id]))
+  for (const e of list(saved.entries)) {
+    if (!own.has(e?.id) && !own.has(was.get(e?.eid))) continue
+    const w = bestIn(saved, e.id)
+    if (w > 0 && beatsWeight(e.id, w, state.exWeights[e.id]?.w || 0)) state.exWeights[e.id] = { w, d: saved.d }
   }
 }
 
@@ -102,7 +128,17 @@ export function editCompletedSession(state, ref) {
   const key = ref && typeof ref === 'object' ? keyOf(ref) : ref
   const original = key == null ? null : list(state.workouts).find(w => keyOf(w) === key)
   if (!original) throw new Error('Workout deleted')
+  state.active = openDraft(original, key)
+  return state.active
+}
+
+// The draft of an editor just opened on `original`. Save compares with it too, to tell what the
+// person changed from what the editor itself fills in.
+function openDraft(original, key) {
   const active = clone(original)
+  // Rows of a workout from before ids are named by their place here (lib/session-ids.js), as every
+  // reader of it names them; the record only gets those names once its sets are really edited.
+  ensureIds(active, { derived: true })
   active.cur = 0
   active.editingWorkoutId = key
   active.editBase = Object.fromEntries(SESSION_FIELDS.map(k => [k, sessionField(original, k)]))
@@ -121,7 +157,6 @@ export function editCompletedSession(state, ref) {
   // The workout's photos and videos are not the editor's: they stay on the saved record, which
   // Save spreads under the edit, and the detail sheet adds or removes them there meanwhile.
   delete active.media
-  state.active = active
   return active
 }
 
@@ -147,21 +182,31 @@ export function saveWorkoutEdit(state, now = Date.now()) {
   // A Save that changed nothing closes the editor and leaves the record as it is. A new stamp
   // would outrank an edit another device made since and has not synced yet (sets added on the
   // phone), for nothing — the date and duration rows skip an unchanged save the same way.
-  if (sameData(savedData(record), savedData(current))) {
+  const untouched = draftRecord(openDraft(current, key), current, key)
+  if (sameData(savedData(record), savedData(current)) || sameData(savedData(record), savedData(untouched))) {
     state.active = null
     return current
   }
+  // What the person left alone stays as the history holds it, not as the editor would write it: a
+  // corrected note neither gives an old workout's sets their ids nor stamps them as edited, which
+  // would outrank a set another device corrected meanwhile.
+  for (const k of Object.keys(record)) {
+    if (k === 'id' || !sameData(savedData({ [k]: record[k] }), savedData({ [k]: untouched[k] }))) continue
+    if (k in current) record[k] = current[k]
+    else delete record[k]
+  }
   record.vol = workoutVolume(record)
   stampWorkout(record, now)
-  state.workouts[index] = record
+  const before = state.workouts
 
   // Badges are a claim about the sessions before each one. The edited session can earn one it now
-  // leads with, and a later one loses its own if the edit raised the bar above it — the same
-  // asymmetric rule a date move follows, so imported history never sprouts trophies.
-  const touched = [...new Set([...list(current.entries), ...record.entries].map(e => e?.id).filter(id => id != null))]
-  state.workouts = rebuildPrHistory(state.workouts, touched, record)
+  // leads with, and a later one loses its own if the edit raised the bar above it. A badge the
+  // edited session held and stood in front of goes to who leads now, as when it is deleted: a 200
+  // put right to 20 makes the 100 after it the record. One that held none hands none on, so
+  // imported history never sprouts trophies (lib/workout-date.js).
+  state.workouts = rebuildPrHistory(before.map((w, i) => (i === index ? record : w)), exerciseIdsOf(current, record), record, { before, gone: current, now })
   const saved = state.workouts.find(w => keyOf(w) === key)
-  lowerKeptWeights(state, touched, current, saved)
+  settleKeptWeights(state, current, saved)
   state.active = null
   return saved
 }
@@ -178,7 +223,8 @@ export function editChangesNothing(state) {
   if (key == null || editLeftEmpty(active)) return false
   const current = list(state.workouts).find(w => keyOf(w) === key)
   if (!current) return false
-  return sameData(comparable(draftRecord(active, current, key)), comparable(current))
+  const record = draftRecord(active, current, key)
+  return sameData(comparable(record), comparable(current)) || sameData(savedData(record), savedData(draftRecord(openDraft(current, key), current, key)))
 }
 
 // The record Save would write for this draft over `current`, before its volume and stamp.
@@ -192,7 +238,7 @@ function draftRecord(active, current, key) {
   // appear twice. Canonical completed-entry fields win, while live-only prescription data (the
   // plan's explanation, the "carried over" marker) stays out of history as it does after an
   // ordinary workout.
-  const logged = active.entries.filter(entry => entry.sets.some(hasCompletedWork))
+  const logged = active.entries.filter(entry => list(entry.sets).some(hasCompletedWork))
   updated.entries = updated.entries.map((entry, i) => {
     const merged = { ...clone(logged[i]), ...entry }
     delete merged.plan
@@ -227,11 +273,12 @@ export function editedRecord(state) {
  * the way Save lowers one an edit took away. A record another device deleted meanwhile is already
  * gone, and the editor just closes. Returns whether a record was removed.
  */
-export function deleteEditedWorkout(state) {
+export function deleteEditedWorkout(state, now = Date.now()) {
   const current = editedRecord(state)
   state.active = null
   if (!current) return false
-  state.workouts = state.workouts.filter(w => w !== current)
-  lowerKeptWeights(state, [...new Set(list(current.entries).map(e => e?.id).filter(id => id != null))], current, null)
+  const before = state.workouts
+  state.workouts = rebuildPrHistory(before.filter(w => w !== current), exerciseIdsOf(current), null, { before, gone: current, now })
+  lowerKeptWeights(state, exerciseIdsOf(current), current, null)
   return true
 }

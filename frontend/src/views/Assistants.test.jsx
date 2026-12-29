@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
-const mocks = vi.hoisted(() => ({ user: { id: 'u1' }, config: { api_tokens: true, mcp: true }, toasts: [], calls: [], answers: {}, confirm: null, navs: [] }))
+const mocks = vi.hoisted(() => ({ user: { id: 'u1' }, config: { api_tokens: true, mcp: true }, toasts: [], calls: [], answers: {}, sheets: [], navs: [] }))
 vi.mock('../store/useStore.js', () => {
   const snap = () => ({ S: {}, user: mocks.user, config: mocks.config, refreshConfig: () => {} })
   const useStore = selector => (selector ? selector(snap()) : snap())
@@ -16,7 +16,7 @@ vi.mock('../store/useStore.js', () => {
   return { useStore }
 })
 vi.mock('../store/useUI.js', () => {
-  const snap = () => ({ toast: m => mocks.toasts.push(m), openSheet: () => {} })
+  const snap = () => ({ toast: m => mocks.toasts.push(m), openSheet: r => { mocks.sheets.push(r) } })
   const useUI = selector => (selector ? selector(snap()) : snap())
   useUI.getState = snap
   return { useUI }
@@ -33,7 +33,7 @@ vi.mock('../lib/api.js', () => ({
   remoteAuth: () => null,
 }))
 vi.mock('../lib/clipboard.js', () => ({ copyText: vi.fn(async () => true) }))
-vi.mock('../sheets.jsx', () => ({ confirmSheet: o => { mocks.confirm = o } }))
+vi.mock('../sheets.jsx', () => ({ confirmSheet: () => {} }))
 
 const { default: Assistants } = await import('./Assistants.jsx')
 const { reachability, connectionOf, connectorsOf } = await import('../lib/assistants.js')
@@ -47,7 +47,7 @@ const CONN = (assistant, used) => ({ id: 't_' + assistant, name: 'x (connector)'
 beforeEach(() => {
   host = document.createElement('div'); document.body.appendChild(host); root = createRoot(host)
   mocks.user = { id: 'u1' }; mocks.config = { api_tokens: true, mcp: true }
-  mocks.toasts = []; mocks.calls = []; mocks.confirm = null; mocks.navs = []
+  mocks.toasts = []; mocks.calls = []; mocks.sheets = []; mocks.navs = []
   mocks.answers = { '/api/tokens': { tokens: [] } }
 })
 afterEach(() => { act(() => root.unmount()); document.body.innerHTML = '' })
@@ -84,16 +84,21 @@ describe('Use your subscription', () => {
   })
 
   it('says "Connected via Claude" once Claude has used its token, and disconnects it', async () => {
-    mocks.answers['/api/tokens'] = { tokens: [CONN('claude', Date.now() - 60000)] }
+    mocks.answers['/api/tokens'] = { tokens: [CONN('claude', Date.now() - 60000)], categories: [{ id: 'workouts' }, { id: 'session' }, { id: 'delete' }] }
     mocks.answers['/api/tokens/revoke'] = { tokens: [] }
     await render(<Assistants />)
     expect(host.querySelector('.as-card .as-ok')).toBeTruthy()
     await click(byText(host, 'Claude'))
     expect(host.querySelector('.as-status.ok').textContent).toContain('Connected via Claude')
-    await click([...host.querySelectorAll('.lrow')].find(r => r.textContent.includes('Disconnect')))
-    expect(mocks.confirm.title).toContain('Claude')
-    await act(async () => { await mocks.confirm.onConfirm() })
+    // Its row opens what it may do, with the honest word on what the assistant remembers.
+    await click([...host.querySelectorAll('.lrow')].find(r => r.textContent.includes('Claude')))
+    const el = document.createElement('div'); document.body.appendChild(el)
+    await act(async () => { createRoot(el).render(mocks.sheets.at(-1)(() => {})) })
+    expect(el.textContent).toContain('refresh the connector there')
+    expect(el.textContent).toContain('Workout in progress')
+    await click(byText(el, 'Disconnect'))
     expect(mocks.calls.at(-1)).toEqual(['/api/tokens/revoke', { id: 't_claude' }])
+    expect(mocks.toasts).toContain('Disconnected')
   })
 
   it('is honest when there is no server: in-app options instead, nothing to copy', async () => {

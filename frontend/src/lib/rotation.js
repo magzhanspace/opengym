@@ -33,7 +33,7 @@
 // old pass would immediately tick an item of the new one.
 
 import { isoOf, todayISO, uid } from './format.js'
-import { queueOf, queueView } from './queue.js'
+import { queueOf, queueView, queueSkipped, overrideIds, overrideWithout } from './queue.js'
 
 const routineIdsOf = w => (Array.isArray(w?.routineIds) ? w.routineIds : (w?.routineId ? [w.routineId] : []))
 const dayAfter = iso => { const d = new Date(iso + 'T12:00:00'); d.setDate(d.getDate() + 1); return isoOf(d) }
@@ -110,8 +110,17 @@ const sinceAfter = (s, q, now) => Math.max(now, ...creditWindow(s, q).map(w => (
 const sweepPins = (s, ids, today) => {
   if (!ids.length) return
   Object.keys(s.dayPlan || {}).forEach(iso => {
-    if (iso >= today && ids.includes(s.dayPlan[iso])) delete s.dayPlan[iso]
+    if (iso < today || !overrideIds(s.dayPlan[iso]).some(id => ids.includes(id))) return
+    // A day that holds other routines too keeps those.
+    const left = overrideWithout(s.dayPlan[iso], ids)
+    if (left === undefined) delete s.dayPlan[iso]; else s.dayPlan[iso] = left
   })
+}
+
+/** What an edit of the running pass keeps of it beside its dates: strict, and the skips of sessions still in it. */
+const keptOf = (prev, ids) => {
+  const skipped = (Array.isArray(prev?.skipped) ? prev.skipped : []).filter(x => ids.includes(x?.id))
+  return { ...(prev?.strict === true ? { strict: true } : {}), ...(skipped.length ? { skipped } : {}) }
 }
 
 /** Settings → Rotation with a saved rotation and no queue. False when nothing valid is left to start. */
@@ -146,7 +155,7 @@ export function saveRotation(s, ids, label, today = todayISO(), now = Date.now()
     startsOn: prev?.startsOn ?? today,
     label,
     rotationId: s.rotation.id,
-    ...(prev?.strict === true ? { strict: true } : {}),
+    ...keptOf(prev, ids),
   }
   // A session dropped from the rotation leaves its future pin behind otherwise — dayPlan then
   // still resolves that date to a session the queue no longer has (pinState/queue.js).
@@ -185,7 +194,7 @@ function saveLoop(s, seq, label, today, now) {
     startsOn: prev?.startsOn ?? today,
     label,
     rotationId: s.rotation.id,
-    ...(prev?.strict === true ? { strict: true } : {}),
+    ...keptOf(prev, seg.ids),
   }
   sweepPins(s, (prev?.ids || []).filter(id => !seg.ids.includes(id)), today)
   if (prev && ownPrev && queueView(s, today)?.complete) {
@@ -306,7 +315,9 @@ const rotate = (seq, afterId) => {
  * that no longer matches its rotation (the editor will resync it on the next save).
  *
  * The next pass is the rotation, rotated so it begins after the final queue id this workout
- * credited: `[A,B,C]` closed by C repeats as `[A,B,C]`, closed by B becomes `[C,A,B]`.
+ * credited: `[A,B,C]` closed by C repeats as `[A,B,C]`, closed by B becomes `[C,A,B]`. A session
+ * skipped later in the order moves that on: a skip is not the first thing the next pass offers.
+ * `w` is null when nothing was trained at all (every session skipped): the next pass starts today.
  */
 export function refillAfter(s, w, today = todayISO(), now = Date.now()) {
   const q = queueOf(s)
@@ -318,16 +329,17 @@ export function refillAfter(s, w, today = todayISO(), now = Date.now()) {
     // editor resyncs it on its next save, as for a simple loop that no longer matches.
     const seg = segmentAt(full, s.rotation.at)
     if (!seg || seg.ids.length !== q.ids.length || seg.ids.some((id, i) => id !== q.ids[i])) return false
-    advanceLoop(s, q, [w.d, lastCreditDay(s)].filter(Boolean).sort().at(-1), today, now)
+    advanceLoop(s, q, [w?.d, lastCreditDay(s)].filter(Boolean).sort().at(-1), today, now)
     return true
   }
   const seq = rotationIds(s)
   if (!isCircular(q.ids, seq)) return false
   const credited = routineIdsOf(w)
-  const last = q.ids.filter(id => credited.includes(id)).at(-1) ?? null
+  const passed = queueSkipped(s, today)
+  const last = q.ids.filter(id => credited.includes(id) || passed.includes(id)).at(-1) ?? null
   // The same dates as lastCreditDay; with none of them left, the next pass starts today, as an
   // edit's does (saveRotation).
-  const bound = [w.d, lastCreditDay(s, today)].filter(d => d && d <= latestDay(today)).sort().at(-1)
+  const bound = [w?.d, lastCreditDay(s, today)].filter(d => d && d <= latestDay(today)).sort().at(-1)
   sweepPins(s, q.ids, today)
   // The rotation's own label only — never the closing pass's (q.label): once adopted from a
   // planner, that would otherwise repeat its original week name ("US W1") on every pass this app
@@ -340,8 +352,9 @@ export function refillAfter(s, w, today = todayISO(), now = Date.now()) {
  * A complete pass this app manages, refilled as the finish that completed it would have
  * (refillAfter), taking the latest workout that credited it as that finish. For a copy that
  * reached this state without a finish on this device: a sync merge that took both devices'
- * sessions of the pass, or kept the other copy's queue over this one's refill. Returns true when
- * it refilled; anything else (no managed pass, an incomplete one) is left alone.
+ * sessions of the pass, or kept the other copy's queue over this one's refill. And for a pass
+ * whose last open session was skipped (lib/day-plan.js). Returns true when it refilled; anything
+ * else (no managed pass, an incomplete one) is left alone.
  */
 export function refillIfComplete(s, today = todayISO(), now = Date.now()) {
   const q = queueOf(s)
@@ -349,5 +362,5 @@ export function refillIfComplete(s, today = todayISO(), now = Date.now()) {
   if (!queueView(s, today)?.complete) return false
   const last = creditWindow(s, q).filter(w => w.d <= latestDay(today))
     .sort((x, y) => (x.d === y.d ? (x.start || 0) - (y.start || 0) : x.d < y.d ? -1 : 1)).at(-1)
-  return last ? refillAfter(s, last, today, now) : false
+  return last || queueSkipped(s, today).length ? refillAfter(s, last ?? null, today, now) : false
 }

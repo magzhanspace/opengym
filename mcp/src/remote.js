@@ -4,16 +4,20 @@
 
    A scoped token (ogt_…, Settings → API tokens) reads /api/token/*, which hands it only its
    categories; a paired session reads the app's own /api/me and /api/data. Either way the document
-   is fetched again only when the revision moved (one small request per tool call otherwise). */
+   is fetched again only when the revision moved (one small request per tool call otherwise), or
+   when the rights of the token did: the same revision then holds more or less for it. */
 import { apiFetch, profilePaths, isScoped } from './api-client.js'
 
 const err = (code, message) => Object.assign(new Error(message), { code })
+
+const rightsKey = scopes => JSON.stringify(Object.entries(scopes || {}).sort(([a], [b]) => (a < b ? -1 : 1)))
 
 /** A cache of one profile behind one token: refresh() before a tool call, then snapshot(). */
 export function createRemoteProfile(cfg, { fetchImpl } = {}) {
   const opts = fetchImpl ? { fetchImpl } : {}
   const paths = profilePaths(cfg)
   let user = null, scopes = null, state, rev = null, wid = null
+  let rights = rightsKey(null)   // what `state` was read with
   return {
     get scoped() { return isScoped(cfg.token) },
     /** Whose profile and what the token may do; asked once, then kept, unless `fresh` (the HTTP
@@ -25,6 +29,7 @@ export function createRemoteProfile(cfg, { fetchImpl } = {}) {
       if (!u || typeof u.id !== 'string') throw err('EAPI', `the openGym server did not say whose token this is (GET ${paths.me})`)
       user = { id: u.id, name: typeof u.name === 'string' ? u.name : '' }
       scopes = r.body?.token?.scopes || null
+      if (rightsKey(scopes) !== rights) { rights = rightsKey(scopes); rev = null }
       return { user, scopes }
     },
     async refresh() {
@@ -33,7 +38,10 @@ export function createRemoteProfile(cfg, { fetchImpl } = {}) {
         const r = await apiFetch(cfg, paths.rev, opts)
         if (r.body?.rev === rev && (r.body?.wid || null) === wid) return
       }
+      const asked = rights
       const r = await apiFetch(cfg, paths.data, opts)
+      // The rights changed while it was on its way: it may show what the token had before.
+      if (asked !== rights) return this.refresh()
       state = r.body?.state && typeof r.body.state === 'object' ? r.body.state : null
       rev = typeof r.body?.rev === 'number' ? r.body.rev : 0
       wid = typeof r.body?.wid === 'string' ? r.body.wid : (state && typeof state._wid === 'string' ? state._wid : null)
