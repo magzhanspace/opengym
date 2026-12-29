@@ -427,3 +427,95 @@ test('restores: only while it still lies in the bin of that revision', async t =
   assert.deepEqual([late.status, late.body.code], [410, 'EGONE']);
   assert.deepEqual(h.read('state-u_one.json').workouts, []);
 });
+
+/* Second review of P0. A crash between the journal and the document is the document put back as it
+   was before the write, on a server that was killed. */
+async function crashedRestore(t) {
+  const h = await start(t);
+  const tok = bearer(await h.token('u_one', ALL));
+  const doc = path.join(h.dir, 'state-u_one.json');
+  const d = await get(h, tok), w = d.state.workouts[0];
+  d.state.workouts = [];
+  await put(h, tok, d, { via: 'mcp', summary: 'gone' });
+  const before = fs.readFileSync(doc);
+  const back = hh => (async () => { const now = await get(hh, tok); now.state.workouts = [w]; return put(hh, tok, now, { via: 'mcp', summary: 'back', idem: { key: 'K', hash: 'h' }, result: { saved: true }, restores: { type: 'workout', id: 'w1' } }); })();
+  assert.equal((await back(h)).status, 200);
+  h.child.kill('SIGKILL'); await h.exited;
+  fs.writeFileSync(doc, before);
+  const again = async last => { if (last) { last.child.kill('SIGKILL'); await last.exited; } return startServer(t, { dataDir: h.dir }); };
+  // What an app sends that opened and changed nothing: a new revision, and no line for it.
+  const empty = async hh => { const S = hh.read('state-u_one.json'); assert.equal((await hh.call('PUT', '/api/data', one, { state: S, baseRev: S._rev, baseWid: S._wid, stamped: true })).status, 200); };
+  const intact = async hh => {
+    assert.deepEqual((await hh.call('GET', '/api/token/changes?deleted=1', tok)).body.deleted.map(x => x.id), ['w1']);
+    const r = await back(hh);
+    assert.deepEqual([r.status, r.body.replayed], [200, undefined], JSON.stringify(r.body));
+    assert.deepEqual(hh.read('state-u_one.json').workouts.map(x => x.id), ['w1']);
+  };
+  return { h, again, empty, intact };
+}
+test('a write that never came stays undone after two restarts with an empty save between them', async t => {
+  const { again, empty, intact } = await crashedRestore(t);
+  const h2 = await again();
+  await empty(h2);
+  await intact(await again(h2));
+});
+test('and where the journal could not be put right on disk before its revision was used again', async t => {
+  const { h, again, empty, intact } = await crashedRestore(t);
+  const h2 = await again();
+  fs.mkdirSync(path.join(h.dir, 'changes-u_one.json.tmp'));
+  await empty(h2);
+  fs.rmdirSync(path.join(h.dir, 'changes-u_one.json.tmp'));
+  await intact(await again(h2));
+});
+test('a document that cannot be read for a while costs the journal nothing', async t => {
+  const h = await start(t);
+  const tok = bearer(await h.token('u_one', ALL));
+  const doc = path.join(h.dir, 'state-u_one.json');
+  const d = await get(h, tok); d.state.workouts = [];
+  await put(h, tok, d, { via: 'mcp', summary: 'gone' });
+  h.child.kill('SIGKILL'); await h.exited;
+  const good = fs.readFileSync(doc);
+  fs.writeFileSync(doc, '{"_rev":');
+  const h2 = await startServer(t, { dataDir: h.dir });
+  await h2.call('GET', '/api/token/changes', tok);
+  const snap = (s, acks) => h2.call('PUT', '/api/live-session', one, { device: 'phone-0001', sessionId: s ? 's1' : null, session: s, acks });
+  await snap({ entries: [1] });
+  const { id } = (await h2.call('POST', '/api/token/live-session/ops', tok, { ops: [{ op: 'discard' }], summary: 'x' })).body;
+  await snap(null, [{ id, status: 'applied', sessionId: 's1' }]);
+  fs.writeFileSync(doc, good);
+  const { changes, deleted } = (await h2.call('GET', '/api/token/changes?deleted=1', tok)).body;
+  assert.deepEqual([changes.map(c => c.summary), deleted.map(x => x.id)], [['x', 'gone'], ['w1']]);
+});
+
+test('what was asked of the phone before a profile reset says nothing after it', async t => {
+  const h = await start(t);
+  const tok = bearer(await h.token('u_one', ALL));
+  const snap = (s, acks, id = 's1') => h.call('PUT', '/api/live-session', one, { device: 'phone-0001', sessionId: s ? id : null, session: s, acks });
+  const discard = async () => (await h.call('POST', '/api/token/live-session/ops', tok, { ops: [{ op: 'discard' }], summary: 'x' })).body.id;
+  // The clock of the device that reset may be behind the server's: only the order counts.
+  const reset = at => h.call('PUT', '/api/data', one, { state: { unit: 'kg', workouts: [], routines: [], resetAt: at, resetIds: {} }, stamped: true });
+  const changes = async () => (await h.call('GET', '/api/token/changes', tok)).body.changes.map(c => c.summary);
+  const mine = { entries: [{ id: '0025', note: 'before-the-reset' }] };
+  await snap(mine);
+  const a = await discard();
+  await snap(mine);
+  assert.equal((await reset(Date.now() - 60000)).status, 200);
+  await snap(null, [{ id: a, status: 'applied', sessionId: 's1' }]);
+  // A token does not see the line of the reset itself.
+  assert.deepEqual(await changes(), []);
+  assert.equal((await h.call('POST', '/api/token/changes/undo', tok, {})).body.code, 'nothing-to-undo');
+  for (const f of ['changes', 'active']) assert.ok(!fs.readFileSync(path.join(h.dir, f + '-u_one.json'), 'utf8').includes('before-the-reset'), f);
+
+  // Asked after it, it counts, also with a reset stamped ahead of this clock.
+  await reset(Date.now() + 3600000);
+  await snap(mine);
+  const b = await discard();
+  await snap(null, [{ id: b, status: 'applied', sessionId: 's1' }]);
+  assert.deepEqual(await changes(), ['x']);
+  // And an undo still waiting for the phone does not bring the workout back after the next one.
+  const u = (await h.call('POST', '/api/token/changes/undo', tok, {})).body.id;
+  assert.ok(u);
+  await reset(Date.now() + 7200000);
+  assert.deepEqual((await snap(null)).body.batches, []);
+  assert.equal((await h.call('GET', '/api/token/live-session/ops?id=' + u, tok)).body.status, 'expired');
+});

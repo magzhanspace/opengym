@@ -1025,7 +1025,7 @@ paths:
       summary: Queue changes for the workout in progress
       description: >-
         The phone applies them, not the server: `202` says the batch waits (`queued`), and only
-        the phone's own answer moves it on. A batch waits 12 hours, a `start` 30 minutes.
+        the phone's own answer moves it on. A batch waits 12 hours, a `start` 30 minutes; a reset of the profile ends it.
         `start`, `finish` and `discard` go alone. With `expectedRevision` another `srev` is a
         409 and nothing is queued. The same `idem.key` again answers with the first batch.
         Needs `session` at `apply`; counted apart from document writes
@@ -2613,7 +2613,7 @@ paths:
       summary: Queue changes for the workout in progress
       description: >-
         The phone applies them, not the server: `202` says the batch waits (`queued`), and only
-        the phone's own answer moves it on. A batch waits 12 hours, a `start` 30 minutes.
+        the phone's own answer moves it on. A batch waits 12 hours, a `start` 30 minutes; a reset of the profile ends it.
         `start`, `finish` and `discard` go alone. With `expectedRevision` another `srev` is a
         409 and nothing is queued. The same `idem.key` again answers with the first batch.
       requestBody:

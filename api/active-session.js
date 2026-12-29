@@ -77,8 +77,10 @@ export function idemOf(v) {
 /**
  * The store. "fileOf(uid)" names a profile's file, "write(file, text)" writes it durably,
  * "onResult(uid, result)" hears what a device made of a batch (server.js keeps it in the journal).
+ * "eraOf(uid)" names the reset the profile stands on, null when that cannot be told now: what was
+ * asked before a later one is over, and what a device still says of it is not passed on.
  */
-export function createActiveStore({ fileOf, write, onResult = () => {}, now = Date.now, waitMs = WAIT_MS }) {
+export function createActiveStore({ fileOf, write, onResult = () => {}, eraOf = () => 0, now = Date.now, waitMs = WAIT_MS }) {
   // uid -> document, all of it on disk but for seen in the last minute. A change is made on a draft,
   // which takes the document's place only once it is written: what failed never happened.
   const docs = new Map();
@@ -109,14 +111,22 @@ export function createActiveStore({ fileOf, write, onResult = () => {}, now = Da
    *  could not take stays for the next call, a restart in between or not. */
   function settle(uid) {
     if (!load(uid).told?.length) return;
-    const d = draft(uid), n = d.told.length;
-    d.told = d.told.filter(r => { try { onResult(uid, r); return false; } catch (e) { console.error('live session: result not kept yet', e.message); return true; } });
+    const d = draft(uid), n = d.told.length, era = eraOf(uid);
+    d.told = d.told.filter(r => { if (over(r, era)) return false; try { onResult(uid, r); return false; } catch (e) { console.error('live session: result not kept yet', e.message); return true; } });
     // Not written: told once more after a restart, and the journal knows the batch by then.
     if (d.told.length < n) try { save(uid, d); } catch { docs.set(uid, d); }
   }
 
-  function prune(d) {
-    const t = now();
+  // A batch, or a result, of before the reset the profile stands on now.
+  const over = (b, era) => era != null && (b.era || 0) !== era;
+  function prune(uid, d) {
+    const t = now(), era = eraOf(uid);
+    // Neither handed to a device any more nor kept: an undo holds a workout from before the reset.
+    for (const b of d.batches) if (over(b, era)) {
+      if (!DONE.has(b.status)) { b.status = 'expired'; b.done = t; }
+      b.ops = [];
+      delete b.kept;
+    }
     for (const [id, v] of Object.entries(d.devices)) {
       if (t - v.seen > DEVICE_KEEP_MS) delete d.devices[id];
       else if (v.session && t - v.seen > SESSION_MAX_AGE_MS) { v.session = null; v.sessionId = null; v.srev = ++d.srev; }
@@ -226,7 +236,7 @@ export function createActiveStore({ fileOf, write, onResult = () => {}, now = Da
       delete b.kept;
       if (a.status === 'applied' || a.status === 'partial') {
         results.push({
-          id: b.id, at: b.done, status: a.status, ops: b.ops, summary: b.summary, by: b.by, parts: b.parts || [],
+          id: b.id, at: b.done, era: b.era, status: a.status, ops: b.ops, summary: b.summary, by: b.by, parts: b.parts || [],
           ...(b.idem ? { idem: b.idem } : {}),
           sessionId: typeof a.sessionId === 'string' ? a.sessionId.slice(0, 80) : b.sessionId,
           inverse: a.inverse != null && size(a.inverse) <= MAX_SESSION ? a.inverse : null,
@@ -255,7 +265,7 @@ export function createActiveStore({ fileOf, write, onResult = () => {}, now = Da
     }
     settle(uid);
     const d = draft(uid);
-    prune(d);
+    prune(uid, d);
     const v = touch(uid, d, device);
     d.told.push(...takeAcks(uid, d, device, (acks || []).slice(0, 100)));
     if (says) {
@@ -289,14 +299,14 @@ export function createActiveStore({ fileOf, write, onResult = () => {}, now = Da
     if (typeof device !== 'string' || !DEVICE_RE.test(device)) return refuse(400, 'device', 'device required');
     settle(uid);
     const d0 = load(uid);
-    prune(d0);
+    prune(uid, d0);
     touch(uid, d0, device);
     if (now() - (d0.saved || 0) > SEEN_SAVE_MS) save(uid, d0);
     const got = await hold(uid, {
       device, ms: waitMs, signal,
       check: () => {
         const d = draft(uid);
-        prune(d);
+        prune(uid, d);
         const mine = d.devices[device]?.srev || 0;
         const batches = hand(d, device, b => !b.sent || b.device == null || now() - b.sent >= RESEND_MS);
         // Not stored, not handed over: the next look tries again. Whoever woke this wait has its own
@@ -312,7 +322,7 @@ export function createActiveStore({ fileOf, write, onResult = () => {}, now = Da
 
   function view(uid, { onScreen = false } = {}) {
     const d = load(uid);
-    prune(d);
+    prune(uid, d);
     const c = current(uid, d), state = stateOf(uid, d, onScreen);
     return {
       state, srev: c?.v.srev || 0, session: c?.v.session || null, sessionId: c?.v.sessionId || null,
@@ -348,7 +358,7 @@ export function createActiveStore({ fileOf, write, onResult = () => {}, now = Da
     if (idem && !idem.hash) idem.hash = hashOf([ops, body.sessionId ?? null, body.expectedRevision ?? null]);
 
     const d = draft(uid);
-    prune(d);
+    prune(uid, d);
     // Before the revision: a repeat of a request that went through finds a workout that moved on.
     const again = replay(uid, idem, by?.id || by?.kind);
     if (again) return again;
@@ -362,7 +372,7 @@ export function createActiveStore({ fileOf, write, onResult = () => {}, now = Da
     if (pendingOf(d).length >= MAX_PENDING) return refuse(429, 'queue-full', 'too many changes are waiting for the phone');
     const t = now();
     const b = {
-      id: 'b_' + crypto.randomBytes(9).toString('base64url'), at: t, exp: t + (start && !restore ? START_TTL_MS : BATCH_TTL_MS), status: 'queued', ops,
+      id: 'b_' + crypto.randomBytes(9).toString('base64url'), at: t, era: eraOf(uid) || 0, exp: t + (start && !restore ? START_TTL_MS : BATCH_TTL_MS), status: 'queued', ops,
       sessionId: start ? null : here.sessionId,
       // A start goes to the device on line now, else to the first that comes.
       device: start && !c?.on ? null : c.id,
@@ -378,12 +388,12 @@ export function createActiveStore({ fileOf, write, onResult = () => {}, now = Da
 
   const resultOf = (uid, id) => {
     const d = load(uid);
-    prune(d);
+    prune(uid, d);
     const b = d.batches.find(x => x.id === id);
     return b ? { id: b.id, status: b.status, parts: b.parts || [], exp: b.exp } : null;
   };
   /** Whether an undo of change "id" is on its way to the phone already. */
-  const undoing = (uid, id) => { const d = load(uid); prune(d); return pendingOf(d).some(b => b.undoes === id); };
+  const undoing = (uid, id) => { const d = load(uid); prune(uid, d); return pendingOf(d).some(b => b.undoes === id); };
   /** GET .../ops: the result now, or once the phone has answered, at most "ms" from now. */
   async function waitResult(uid, id, { ms = 0, signal } = {}) {
     const first = resultOf(uid, id);
