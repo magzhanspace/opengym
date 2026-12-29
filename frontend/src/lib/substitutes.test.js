@@ -189,6 +189,39 @@ describe('substitutes at a place', () => {
     expect(light).toMatchObject({ base_weight: 15.8757, recounted: { from_weight: 20.4117, from_base_weight: 20.4117, to_base_weight: 15.8757 } })
     expect(light.working_weight).toBeCloseTo(22.68, 2)
   })
+  it('an exercise in a unit of its own is held against what is there in that unit, as on the set screen', () => {
+    const ask = (id, w, { unit = 'kg', to = 'lb', load, gym = {}, place = { gymId: 'g' } } = {}) => {
+      const st = S({ unit, exUnit: { [id]: { unit: to, _ts: 1 } }, ...(load ? { loadType: { [id]: { mode: load, _ts: 1 } } } : {}) })
+      const target = { id, ...(load ? { loadType: load } : {}), ...(load === 'per_side' ? { loadBase: to === 'lb' ? 45 : 20, loadUnit: to } : {}) }
+      st.workouts = [{ id: 'w1', d: '2026-12-01', entries: [storedEntry(st, { ...entry(id, w), target })] }]
+      st.equipProfiles = [{ id: 'g', name: 'G', equipment: ['barbell', 'dumbbell', 'cable', 'bench'], accV: 3, dumbbells: {}, plates: {}, barDefaults: {}, stackWeights: {}, ...gym }]
+      const { fits, nearest = null, max_load } = findSubstitutes(st, id, { place }).exercise
+      return [fits, nearest, max_load]
+    }
+    const both = { plates: { kg: { 20: 1, 5: 1, _ts: 1 }, lb: { 45: 1, 5: 1, _ts: 1 } } }
+    // Numbers stay in the profile's unit: 45 lb is 20.4117 kg, 50 lb 22.6796.
+    expect(ask(BENCH, 45, { load: 'per_side', gym: both })).toEqual([true, null, 22.6796])
+    expect(ask(BENCH, 49, { load: 'per_side', gym: both })).toEqual([false, 20.4117, 22.6796])
+    expect(ask(BENCH, 135, { load: 'total', gym: both })).toEqual([true, null, 65.7709])
+    expect(ask(BENCH, 20, { load: 'per_side', gym: both, unit: 'lb', to: 'kg' })).toEqual([true, null, 55.1156])
+    // Plates counted in the other unit only: for this exercise nobody listed any.
+    expect(ask(BENCH, 45, { load: 'per_side', gym: { plates: { kg: { 20: 1, _ts: 1 } } } })).toEqual([null, null, null])
+    const rack = { dumbbells: { kg: { weights: [20, 24], _ts: 1 }, lb: { weights: [45, 50], _ts: 1 } } }
+    expect(ask(DB_BENCH, 50, { gym: rack })).toEqual([true, null, 22.6796])
+    expect(ask(DB_BENCH, 48, { gym: rack })).toEqual([false, 20.4117, 22.6796])
+    expect(ask('0198', 75, { gym: { stackWeights: { '0198': { unit: 'lb', weights: [60, 75, 90], _ts: 1 } } } })).toEqual([true, null, 40.8233])
+    // A heaviest dumbbell said for a place without a list is in the profile's unit.
+    expect(ask(DB_BENCH, 50, { place: { equipment: ['dumbbell', 'bench'], dumbbellMax: 24 } })).toEqual([null, null, 24])
+    expect(ask(DB_BENCH, 55, { place: { equipment: ['dumbbell', 'bench'], dumbbellMax: 24 } })).toEqual([false, 24, 24])
+  })
+  it('a weight recounted to the gram still finds the plates that make it', () => {
+    // 65 lb a side on the 45 lb bar is 70 on the 35 lb one, and what is stored is rounded in kg.
+    for (let w = 40; w <= 90; w += 5) {
+      const st = S({ exUnit: { [BENCH]: { unit: 'lb', _ts: 1 } }, loadType: { [BENCH]: { mode: 'per_side', _ts: 1 } }, barDefaults: { lb: { barbell: 35 } }, plates: { lb: { 45: 2, 25: 1, 10: 2, 5: 1, _ts: 1 } } })
+      st.workouts = [{ id: 'w1', d: '2026-12-01', entries: [storedEntry(st, { ...entry(BENCH, w), target: { id: BENCH, loadType: 'per_side', loadBase: 45, loadUnit: 'lb' } })] }]
+      expect(findSubstitutes(st, BENCH).exercise, w).toMatchObject({ fits: true })
+    }
+  })
   it('each weight says what it counts, and the bar or machine when it is known', () => {
     const two = CATALOGUE.find(e => e.eq === 'leverage machine' && e.tg === 'pectorals' && !isAssisted(e.id)).id
     const r = findSubstitutes(S({ loadType: { [BENCH]: { mode: 'per_side', _ts: 1 }, [two]: { mode: 'per_side', _ts: 1 } }, dbLoad: { [DB_BENCH]: { mode: 'total', _ts: 1 } }, activeEquipId: null }), BENCH, { limit: 5000 })

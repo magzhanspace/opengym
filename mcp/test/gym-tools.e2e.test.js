@@ -119,6 +119,19 @@ describe.skipIf(!HAVE_API)('gyms', () => {
     } finally { await bars.stop() }
   }, 30000)
 
+  test('find_substitutes: 45 lb a side in a kg profile fits where there are 45 lb plates, told in the unit the answer names', async () => {
+    const doc = { ...DOC(), loadType: { '0025': { mode: 'per_side', _ts: T } }, exUnit: { '0025': { unit: 'lb', _ts: T } } }
+    doc.workouts[0].entries[0] = { id: '0025', target: { id: '0025', loadType: 'per_side', loadBase: 20.4117, loadUnit: 'kg' }, sets: [{ w: 20.4117, r: 8, done: true }] }
+    doc.plates = doc.equipProfiles[0].plates = { kg: { 20: 4, _ts: T }, lb: { 45: 2, _ts: T } }
+    const own = await startServer({ [UID]: doc })
+    try {
+      const it = await own.assistant((await own.token(UID, ALL)).token)
+      const r = await it('find_substitutes', { exercise_id: '0025' })
+      expect(r).toMatchObject({ unit: 'kg', exercise: { working_weight: 20.4117, base_weight: 20.4117, max_load: 40.8233, fits: true } })
+      expect(r.exercise).not.toHaveProperty('nearest')
+    } finally { await own.stop() }
+  }, 30000)
+
   test('update_gym changes only what is named', async () => {
     const before = srv.stored(UID)
     const r = await ai('update_gym', { gym_id: home, patch: { dumbbells: { weights: [5, 10, 15, 20] }, add_equipment: ['kettlebell'] } })

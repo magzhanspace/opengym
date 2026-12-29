@@ -1,7 +1,10 @@
 // The heaviest load an exercise can be done at with what a gym has listed: the last dumbbell of the
 // rack or pin of the machine's stack, or the bar with every plate on it. null when nothing is
 // listed for it (any weight, as the app has always read an inventory nobody filled in).
+// An exercise in a unit of its own is loaded from what is listed in that unit, as on the set screen
+// (ex-unit.js exView); what goes in and comes out here is in the profile's, like every stored weight.
 import { dbLoadFor, ownedWeightsFor } from './dumbbells.js'
+import { exView, shownWeight, storedWeight } from './ex-unit.js'
 import { ownsPlates, inventoryFor, loadKindFor, baseWeightFor, dropGrid } from './plates.js'
 
 const tidy = w => Math.round(w * 1000) / 1000
@@ -11,6 +14,12 @@ export const platesTotal = S => (ownsPlates(S) ? tidy(2 * inventoryFor(S).reduce
 
 export function maxLoadFor(S, cfgOrId) {
   const cfg = typeof cfgOrId === 'string' ? { id: cfgOrId } : (cfgOrId || {})
+  const V = viewOf(S, cfg.id), max = maxIn(V, cfg)
+  return V === S ? max : storedWeight(S, cfg.id, max)
+}
+// A place with only its heaviest dumbbell said (substitutes.js placeOf) has it in the profile's unit.
+const viewOf = (S, id) => (S?.looseBells ? S : exView(S, id))
+function maxIn(S, cfg) {
   const owned = ownedWeightsFor(S, cfg)
   if (owned?.length) return owned[owned.length - 1]
   const all = platesTotal(S)
@@ -28,5 +37,10 @@ export function maxLoadFor(S, cfgOrId) {
  */
 export function listedLoadFor(S, cfgOrId, w) {
   const cfg = typeof cfgOrId === 'string' ? { id: cfgOrId } : (cfgOrId || {})
-  return maxLoadFor(S, cfg) == null ? null : tidy(Number(dropGrid(S, cfg)(w)))
+  const V = viewOf(S, cfg.id)
+  if (maxIn(V, cfg) == null) return null
+  if (V === S) return tidy(Number(dropGrid(S, cfg)(w)))
+  // To the hundredth: 34.019 kg is the 75 lb it was rounded from, not a little under it.
+  const shown = Math.round(shownWeight(S, cfg.id, w) * 100) / 100
+  return storedWeight(S, cfg.id, tidy(Number(dropGrid(V, cfg)(shown))), w)
 }
