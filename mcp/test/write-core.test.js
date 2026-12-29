@@ -58,6 +58,20 @@ describe('one path for every write', () => {
     expect(api.puts[0].change.idem).toBeUndefined()
   })
 
+  test('the bar an older app left in the other unit is read right, and goes back as it was', async () => {
+    const e = w => ({ id: '1463', topW: w, target: { id: '1463', mode: 'reps', loadType: 'per_side', loadBase: 45, loadUnit: 'kg' }, sets: [{ w, r: 10, done: true }] })
+    const was = { workouts: [{ id: 'w1', d: '2026-10-11', vol: 440, entries: [e(44)] }, { id: 'w2', d: '2026-10-12', vol: 550, entries: [e(55)] }], active: { id: 'a1', d: '2026-10-20', entries: [e(44)] } }
+    Object.assign(api.doc, structuredClone(was), { unit: 'lb', unitSet: { at: 1, convert: true } })
+    await update({ name: 'Press' })
+    expect({ workouts: api.puts[0].state.workouts, active: api.puts[0].state.active }).toEqual(was)
+    // One the change is about goes whole, in one unit, and the other stays.
+    let seen
+    await writeProfile({ tool: 't', env: api.env, change: S => { seen = S.active.entries[0].target; S.workouts[0].name = 'Legs'; return { summary: 's', changed: [{ what: 'name' }] } } })
+    expect(seen).toMatchObject({ loadBase: 99, loadUnit: 'lb' })
+    expect(api.puts[1].state.workouts).toEqual([expect.objectContaining({ name: 'Legs', vol: 1870, entries: [expect.objectContaining({ target: expect.objectContaining({ loadBase: 99, loadUnit: 'lb' }) })] }), was.workouts[1]])
+    expect(api.puts[1].state.active).toEqual(was.active)
+  })
+
   test('dry_run gives the same changes and sends nothing', async () => {
     const r = await update({ name: 'Press', dry_run: true, idempotency_key: 'key-dry-1' })
     expect(r).toMatchObject({ saved: false, dry_run: true, revision: 7, changed: [{ what: 'name', before: 'Push', after: 'Press' }], would_save: { routine: { name: 'Press' } } })
