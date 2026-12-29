@@ -108,7 +108,7 @@ export const batch = {
     'Each operation is {tool, params} with exactly the params that tool takes; they are made in the order given, each on top of the one before. Units are the ones each tool documents.',
     'Example: {operations: [{tool: "update_workout", params: {workout_id, name: "Push"}}, {tool: "set_day_plan", params: {date: "2026-03-05", rest: true}}], dry_run: true}.',
     'dry_run, expected_revision, idempotency_key and verbose go on the batch, not into an operation.',
-    'If any operation has a problem, nothing is saved and `problems` names its number (from 1). An id made by one operation cannot be used by a later one: plan a new routine with the weekdays of create_routine.',
+    'If any operation has a problem, nothing is saved and `problems` names its number (from 1). An id made by one operation cannot be used by a later one: plan a new routine with the weekdays of create_routine, and call an exercise of create_exercise by its name.',
     'Every deletion in it needs the user\'s explicit yes to that very deletion and confirm: true in its params. Not accepted: reading tools, the tools of the workout in progress, restore_workout, undo_last_change and another batch.',
     'Returns `changed` (operation, what, before, after), `operations` with the ids each one touched, the new `revision` and one `change_id`. Show the user a dry_run first when you had to interpret anything.',
   ].join(' '),

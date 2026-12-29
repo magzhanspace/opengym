@@ -15,7 +15,7 @@ const time = () => z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'HH:MM, 24 h')
 const unitOf = S => (S.unit === 'lb' ? 'lb' : 'kg')
 const weighInDay = (S, date, zone) => {
   const day = (S.bodyweight || []).find(b => b?.d === date)
-  return day ? { date, unit: unitOf(S), weight: day.w, readings: weighInsOf(day, zone) } : null
+  return day ? { date, unit: unitOf(S), weight: day.w, readings: weighInsOf(day, zone).map(({ id, ...r }) => r) } : null
 }
 const at = r => `${r.weight}${r.time ? ` at ${r.time}` : ''}`
 
@@ -58,7 +58,7 @@ export const deleteBodyweightTool = {
   description: [
     'Delete a weigh-in. Only when the user explicitly asked for exactly this one to be deleted: say its date and weight back to them, then pass confirm: true. To correct a number use log_bodyweight.',
     'With one weigh-in on that day the day goes. With several, say which by `time` (or `reading_id` from the candidates), or pass all: true for every one; without either nothing is deleted and you get them as candidates.',
-    'Example: {date: "2026-05-03", confirm: true}. Weights are in the profile\'s unit. Returns `changed` with what was deleted and the day as it is left. It can be brought back with undo_last_change.',
+    'Example: {date: "2026-05-03", confirm: true}. Weights are in the profile\'s unit. Returns `changed` with what was deleted and the day as it is left. It can be brought back with undo_last_change, unless the answer says undoable: false.',
   ].join(' '),
   schema: {
     date: isoDate().describe('YYYY-MM-DD.'),
@@ -71,7 +71,7 @@ export const deleteBodyweightTool = {
   handler: async (p, { env = process.env, fetchImpl } = {}) => {
     if (p.confirm !== true) return needConfirm('deleting a weigh-in')
     return writeProfile({
-      tool: 'delete_bodyweight', params: p, env, fetchImpl, current: S => ({ bodyweight: weighInDay(S, p.date, userToday(S).zone) }),
+      tool: 'delete_bodyweight', params: p, env, fetchImpl, journal: 'told', current: S => ({ bodyweight: weighInDay(S, p.date, userToday(S).zone) }),
       change: (S, { now }) => {
         const { zone } = userToday(S, now)
         const r = deleteBodyweight(S, { date: p.date, time: p.time, id: p.reading_id, all: p.all }, { now, tz: zone })
@@ -151,7 +151,7 @@ export const deleteMeasurementsTool = {
   name: 'delete_measurements',
   description: [
     'Delete the whole check-in of one day: every measurement and the note. Only when the user explicitly asked for it: say the date and what is in it back to them, then pass confirm: true. To take out one number use log_measurements with null for it.',
-    'Example: {date: "2026-05-03", confirm: true}. Returns `changed` with the values that were deleted, in the units the app shows. It can be brought back with undo_last_change. The body weight of that day is not touched.',
+    'Example: {date: "2026-05-03", confirm: true}. Returns `changed` with the values that were deleted, in the units the app shows. It can be brought back with undo_last_change, unless the answer says undoable: false. The body weight of that day is not touched.',
   ].join(' '),
   schema: {
     date: isoDate().describe('YYYY-MM-DD.'),
@@ -161,7 +161,7 @@ export const deleteMeasurementsTool = {
   handler: async (p, { env = process.env, fetchImpl } = {}) => {
     if (p.confirm !== true) return needConfirm('deleting a check-in')
     return writeProfile({
-      tool: 'delete_measurements', params: p, env, fetchImpl, current: S => ({ measurements: checkIn(S, p.date) }),
+      tool: 'delete_measurements', params: p, env, fetchImpl, journal: 'told', current: S => ({ measurements: checkIn(S, p.date) }),
       change: S => {
         const r = deleteMeasurements(S, p.date)
         if (r.problems) return r
