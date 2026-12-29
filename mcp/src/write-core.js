@@ -15,6 +15,7 @@ import { z } from 'zod'
 import { localUid, invalidate, currentProfile } from './state.js'
 import { apiConfig, apiFetch, profilePaths } from './api-client.js'
 import { missingOf, scopeError } from './access.js'
+import { STAMPED_MAPS } from '../../frontend/src/lib/sync-merge.js'
 
 // Two writers racing the same profile resolve in a round or two; past that something keeps
 // writing, and the user is better told than retried at.
@@ -123,11 +124,28 @@ async function keepsJournal(cfg, opts) {
   return true
 }
 const NO_WAY_BACK = { undoable: false, warning: 'The openGym server keeps no copy of this: it cannot be undone or brought back here. Tell the user.' }
+const NO_ENTRY = { undoable: false, warning: 'This was saved, but the openGym server kept no entry of it: undo_last_change would take back an earlier change, not this one.' }
 
 /* ---------- the write ---------- */
 
-// The documents without the save's own stamp: a call that changed nothing is not a save.
-const sameDocument = (a, b) => JSON.stringify({ ...a, _ts: 0 }) === JSON.stringify({ ...b, _ts: 0 })
+/* Whether two documents say the same, as the server's journal reads them (api/changes.js): what the
+   sync notes for itself, the stamps on a record and the order of keys are no change of the user's. A
+   save of nothing would get no entry there, and the next undo would take back the change before it. */
+const SYNC_NOTES = new Set(['_rev', '_wid', '_wids', '_ts', '_unstamped', '_prior', 'deleted', 'edited', 'undone'])
+const STAMPS = new Set(['_ts', '_f', '_u'])
+// Lists and maps of records: one with nothing in it is as good as none.
+const RECORDS = new Set([...STAMPED_MAPS, 'workouts', 'routines', 'customEx', 'bodyweight', 'measurements', 'gymCards', 'equipProfiles', 'week', 'dayPlan', 'exWeights', 'exNotes'])
+const TIMED = new Set(['bodyweight', 'measurements'])   // `t` is when the day was last touched
+const isMap = v => !!v && typeof v === 'object' && !Array.isArray(v)
+function said(key, v) {
+  if (!RECORDS.has(key) || !v || typeof v !== 'object') return JSON.stringify(canonical(v))
+  const bare = x => (isMap(x) ? Object.fromEntries(Object.entries(x).filter(([k]) => !STAMPS.has(k) && !(k === 't' && TIMED.has(key)))) : x)
+  // A removed entry of a stamped map stays as its stamp alone.
+  const left = Array.isArray(v) ? v.map(bare) : Object.fromEntries(Object.entries(v).map(([k, x]) => [k, bare(x), x]).filter(([, x, was]) => !(isMap(x) && !Object.keys(x).length && Object.keys(was).length)))
+  return Object.keys(left).length ? JSON.stringify(canonical(left)) : undefined
+}
+const sameDocument = (a, b) => [...new Set([...Object.keys(a), ...Object.keys(b)])]
+  .every(k => SYNC_NOTES.has(k) || JSON.stringify(a[k]) === JSON.stringify(b[k]) || said(k, a[k]) === said(k, b[k]))
 
 // A batch asks each of its tools for the change it would make, and saves them together (batch-tools.js).
 const collecting = new AsyncLocalStorage()
@@ -195,8 +213,15 @@ export async function writeProfile({ tool, params = {}, env = process.env, fetch
     if (out.answer) return out.answer
     const { summary = null, changed = [], shown = {} } = out
     const extra = params.verbose && out.full ? out.full : {}
-    if (dryRun) return { saved: false, dry_run: true, summary, changed, ...(out.dry || (Object.keys(shown).length ? { would_save: shown } : {})), ...out.notes, ...(keeps ? {} : NO_WAY_BACK), ...extra, revision: rev }
-    if (!changed.length && (out.unchanged || sameDocument(S, doc))) return { saved: false, unchanged: true, summary: 'Nothing to change: it is already so.', changed: [], ...shown, ...out.notes, ...extra, revision: rev }
+    // What a tool lists as changed may have been taken back by its next step, or by the next one of a batch.
+    const nothing = {
+      saved: false, unchanged: true, changed: [],
+      summary: changed.length ? 'Nothing changed in the end: the profile is as it was, and nothing was saved.' : 'Nothing to change: it is already so.',
+    }
+    const same = sameDocument(S, doc) || (!changed.length && !!out.unchanged)
+    if (dryRun) return { saved: false, dry_run: true, summary, changed, ...(same ? nothing : {}), ...(out.dry || (Object.keys(shown).length ? { would_save: shown } : {})), ...out.notes, ...(keeps ? {} : NO_WAY_BACK), ...extra, revision: rev }
+    const left = { ...nothing, ...shown, ...out.notes, ...extra, revision: rev, change_id: null, undo: 'There is nothing of this call to undo: undo_last_change would take back an earlier change.' }
+    if (same) return left
 
     const answer = { saved: true, summary, changed, ...shown, ...out.notes }
     const put = await apiFetch(cfg, paths.data, { ...opts, method: 'PUT', body: {
@@ -206,6 +231,7 @@ export async function writeProfile({ tool, params = {}, env = process.env, fetch
     } })
     if (put.status !== 409) {
       if (put.body?.replayed) return replayed(put.body.result, put.body.change_id, put.body.rev)
+      if (put.body?.unchanged) return left
       invalidate()
       spend.take()
       // The operator's trail (stderr): which change went in, at which revision. Never the token,
@@ -214,7 +240,7 @@ export async function writeProfile({ tool, params = {}, env = process.env, fetch
       return {
         ...answer, ...extra, revision: put.body?.rev ?? null, change_id: put.body?.change_id ?? null,
         // The server may have been rolled back since it was asked whether it keeps a journal.
-        ...(journal && !put.body?.change_id ? { ...NO_WAY_BACK, ...out.lost } : {}),
+        ...(put.body?.change_id ? {} : journal ? { ...NO_WAY_BACK, ...out.lost } : NO_ENTRY),
         ...(idem && !put.body?.change_id ? { idempotency: 'not supported by this openGym server yet: repeating the call may repeat the change' } : {}),
       }
     }

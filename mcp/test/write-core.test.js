@@ -34,11 +34,12 @@ async function stub(doc, { journal = true } = {}) {
       s.before?.()
       s.before = null
       if (body.baseRev !== s.rev) return send(409, { error: 'conflict', rev: s.rev, state: s.doc })
+      if (s.takesNothing) return send(200, { ok: true, unchanged: true, rev: s.rev })
       s.doc = body.state
       s.rev++
       const id = 'c' + s.puts.length
-      if (journal) s.changes.push({ id, rev: s.rev, idem: body.change.idem, result: body.change.result })
-      return send(200, { ok: true, rev: s.rev, ...(journal ? { change_id: id } : {}) })
+      if (journal && !s.rolledBack) s.changes.push({ id, rev: s.rev, idem: body.change.idem, result: body.change.result })
+      return send(200, { ok: true, rev: s.rev, ...(journal && !s.rolledBack ? { change_id: id } : {}) })
     }
     send(404, { error: 'not found' })
   })
@@ -163,6 +164,32 @@ describe('one path for every write', () => {
     const r = await update({ name: 'Push' })
     expect(r).toMatchObject({ saved: false, unchanged: true, revision: 7 })
     expect(api.puts).toHaveLength(0)
+  })
+
+  test('a tool that says what it changed, and left the profile as it was, saved nothing', async () => {
+    const write = change => writeProfile({ tool: 't', env: api.env, change: S => { change(S); return { summary: 'Did', changed: [{ what: 'x', before: 1, after: 2 }], shown: { id: 'r1' } } } })
+    const none = { saved: false, unchanged: true, changed: [], change_id: null, revision: 7, id: 'r1', undo: expect.stringMatching(/undo_last_change/) }
+    // Only stamps, the sync's own notes and the order of keys.
+    expect(await write(S => {
+      S._ts = 99; S.edited = { week: 99 }; S.deleted = { workouts: { w1: -99 } }
+      const { id, ...r } = S.routines[0]
+      S.routines[0] = { ...r, _ts: 99, _f: { name: 99 }, id }
+      S.gymNotes = { 'g|1': { _ts: 99 } }
+    })).toMatchObject(none)
+    expect(api.puts).toHaveLength(0)
+    // The server compares too, and what it did not take is not called saved.
+    api.takesNothing = true
+    expect(await write(S => { S.restSec = 1 })).toMatchObject(none)
+    expect(api.puts).toHaveLength(1)
+    api.takesNothing = false
+    for (const real of [S => { S.routines[0].ex.push({ id: '2265' }) }, S => { S.week[1] = [] }, S => { S.bodyweight = [{ d: '2026-10-20', w: 80, t: 5 }] }, S => { S.bodyweight[0].ins = [{ id: 'a', at: '07:00', w: 80, t: 5 }] }]) {
+      expect(await write(real)).toMatchObject({ saved: true, change_id: expect.any(String) })
+    }
+  })
+
+  test('saved without an entry in the journal: an undo would take back another change, and the answer says so', async () => {
+    api.rolledBack = true
+    expect(await update({ name: 'Press' })).toMatchObject({ saved: true, change_id: null, undoable: false, warning: expect.stringMatching(/undo_last_change.*earlier/) })
   })
 
   test('the same key twice is one change, and the answer is the first one', async () => {

@@ -75,6 +75,26 @@ describe('one save for all of them', () => {
     expect(api.puts).toHaveLength(2)
   })
 
+  test('operations that cancel each other out are no save: nothing sent, no change to undo, and it is said', async () => {
+    const same = async (operations, touched) => {
+      const start = structuredClone(api.doc), puts = api.puts.length
+      const none = { saved: false, unchanged: true, changed: [], summary: expect.stringMatching(/as it was/) }
+      expect(await run(operations, { dry_run: true }), touched).toMatchObject({ dry_run: true, ...none })
+      const r = await run(operations, { idempotency_key: 'cancel-out-1' })
+      expect(r, touched).toMatchObject({ ...none, change_id: null, undo: expect.stringMatching(/undo_last_change/), revision: api.rev })
+      expect(api.puts).toHaveLength(puts)
+      expect(api.doc).toEqual(start)
+    }
+    await same([rename('r1', 'Tmp'), rename('r1', 'Push')], 'routine')
+    // A corrected workout and a check-in carry stamps of their own, which are no change of the user's.
+    await run([log(), { tool: 'log_measurements', params: { date: '2026-03-02', values: { waist: 84 } } }])
+    const workout_id = api.doc.workouts[0].id
+    await same(['Legs', 'Arms'].map(name => ({ tool: 'update_workout', params: { workout_id, name } })), 'workout')
+    await same([{ tool: 'delete_measurements', params: { date: '2026-03-02', confirm: true } }, { tool: 'log_measurements', params: { date: '2026-03-02', values: { waist: 84 } } }], 'check-in')
+    // One that stays is a save, with only the way there told.
+    expect(await run([rename('r1', 'Tmp'), rename('r1', 'Push'), rename('r2', 'B')])).toMatchObject({ saved: true, change_id: expect.any(String) })
+  })
+
   test('verbose and a dry run give each operation in full', async () => {
     const dry = await run([log()], { dry_run: true })
     expect(dry).toMatchObject({ dry_run: true, operations: [{ would_log: { exercises: [{ sets: [{ weight: 80, reps: 5 }] }] } }] })

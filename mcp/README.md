@@ -159,6 +159,8 @@ All of them take the same four fields and answer the same way:
 - `verbose: true`: the whole object as well.
 
 A save answers `{ saved: true, revision, change_id, summary, changed: [{ what, before, after }] }`.
+A call that leaves the profile as it was, also by steps that cancel each other out, saves nothing and
+answers `{ saved: false, unchanged: true, changed: [] }`.
 Problems come all at once in `problems`, with candidates, and then nothing is saved. Everything
 saved is in the journal: `list_changes` shows it and `undo_last_change` takes it back, unless you
 changed the same thing yourself since.
