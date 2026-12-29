@@ -14,8 +14,10 @@ import { budget, checkOwner, writeProfile, idemOf, problemsAnswer, needConfirm, 
 import { missingOf, scopeError, scopeAnswer } from './access.js'
 import { sessionOps, OPS_TEXT } from './op-schema.js'
 import { routineChanges, routineView } from './routine-tools.js'
-import { friendlyDuration } from './labels.js'
-import { applySessionBatch, rowsOfSet, rowsOverCount, seenSet, seenSets, workSetCount } from '../../frontend/src/lib/session-ops.js'
+import { friendlyDuration, setLabel } from './labels.js'
+import { applySessionBatch, HAS_MEDIA, rowsOfSet, rowsOverCount, seenMedia, seenSet, seenSets, workSetCount } from '../../frontend/src/lib/session-ops.js'
+import { readSet } from '../../frontend/src/lib/entry-ops.js'
+import { isSideSet } from '../../frontend/src/lib/workout-model.js'
 import { findEntry, findSet } from '../../frontend/src/lib/session-ids.js'
 import { ownExerciseRest } from '../../frontend/src/lib/supersetFlow.js'
 import { effectiveRoutineIds, doneUnits, setsDoneActive, setUnitsTotal } from '../../frontend/src/lib/history.js'
@@ -45,7 +47,9 @@ export function sessionCounts(session) {
 export function sessionView(session, S) {
   const entries = withCustomsIndexed(S, () => (session.entries || []).map(e => {
     const v = entryView(e, S)
-    return { ...v, sets_done: setsDoneActive({ entries: [e] }), ...(ownExerciseRest(e.target) != null ? { rest_sec: ownExerciseRest(e.target) } : {}) }
+    // Only that there are photos or a video: the phone does not send them, nor what they are called.
+    const media = o => (seenMedia(o) ? { media: true } : {})
+    return { ...v, ...media(e), sets: v.sets.map((s, i) => ({ ...s, ...media(e.sets[i]) })), sets_done: setsDoneActive({ entries: [e] }), ...(ownExerciseRest(e.target) != null ? { rest_sec: ownExerciseRest(e.target) } : {}) }
   }))
   const cur = session.entries?.[session.cur]
   return {
@@ -123,7 +127,7 @@ function baseOf(session, o, S) {
     // The sets go with the exercise, so a number the user put in one of them meanwhile counts too. All
     // of them, warm-ups and done ones as well: one that is missing here reads as added since.
     case 'exercise_replace': case 'exercise_remove':
-      return { ...o, base: { exercise: e.id, done: (e.sets || []).filter(s => doneUnits(s) > 0).length, sets: seenSets({ S }, e, e.sets || []) } }
+      return { ...o, base: { exercise: e.id, media: seenMedia(e), done: (e.sets || []).filter(s => doneUnits(s) > 0).length, sets: seenSets({ S }, e, e.sets || []) } }
     case 'exercise_update': return { ...o, base: { note: e.note || null } }
     case 'set_add': return { ...o, base: { count: workSetCount(e) } }
     case 'set_count': {
@@ -151,7 +155,7 @@ const PHONE = {
   queued: 'Sent, but the phone has not answered yet: it applies this when openGym is open and connected. Do not send it again and do not tell the user it is done. Ask get_active_session with this operation_id.',
   delivered: 'The phone has it but has not applied it yet: a change of the exercises waits while a sheet is open there or a circuit is running. Do not send it again and do not tell the user it is done. Ask get_active_session with this operation_id.',
   applied: 'The phone applied it.',
-  partial: 'The phone applied a part. What it left alone, and why, is in `left_alone`: kept_user_value means the user did or typed that set themselves, and that stays.',
+  partial: 'The phone applied a part. What it left alone, and why, is in `left_alone`: kept_user_value means the user did or typed that set themselves, and that stays; has_media that there are photos or a video on it.',
   rejected: 'The phone did not apply it; nothing changed. The reason is in `left_alone`.',
   expired: 'The phone never took it, and it is no longer waiting. Nothing changed.',
 }
@@ -159,9 +163,11 @@ function resultView(id, r) {
   const status = r.status || 'queued'
   return {
     saved: status === 'applied' || status === 'partial', status, applied_on_phone: status === 'applied' || status === 'partial',
-    operation_id: id, message: PHONE[status] || null, ...(skippedOf(r.parts).length ? { left_alone: skippedOf(r.parts) } : {}),
+    operation_id: id, message: PHONE[status] || null, ...(skippedOf(r.parts).length ? { left_alone: skippedOf(r.parts) } : {}), ...mediaGone(r.parts),
   }
 }
+// Photos and videos went with a set or an exercise: said, since no undo has them.
+const mediaGone = parts => ((parts || []).some(p => p.media_lost) ? { media_lost: true, warning: 'The photos or the video on it go with it for good: an undo brings back the sets without them. Tell the user.' } : {})
 
 /** Queues `ops` and waits a moment for the phone. → the answer, without what changed. */
 async function send(l, { tool, params, ops, seen, summary, needsSession = true }) {
@@ -198,6 +204,14 @@ const staleNote = l => (l.state === 'stale' ? { phone_offline: true, note: ONSCR
 
 /* ---------- what changed, said by comparing two snapshots ---------- */
 
+// One set in words. A set per side says both sides: its label is about what is done, and shows a side
+// that still waits as a dash when the other one is ticked.
+function toldSet(e, row, v) {
+  const kind = v.type ? ' (warm-up)' : '', ticked = x => (x.done ? ', done' : '')
+  if (!isSideSet(row)) return v.label + kind + (v.rir != null ? ` RIR ${v.rir}` : '') + (v.rpe != null ? ` RPE ${v.rpe}` : '') + ticked(v)
+  const side = sd => { const { done: _done, ...x } = row.sides[sd]; return `${sd} ${setLabel(e.id, x, { ...(e.target || {}), id: e.id })}${ticked(row.sides[sd])}` }
+  return `${side('L')} · ${side('R')}${kind}`
+}
 export function sessionChanges(before, after, S) {
   const a = sessionView(before, S), b = sessionView(after, S), out = []
   const old = new Map(a.exercises.map(e => [e.eid, e]))
@@ -212,8 +226,10 @@ export function sessionChanges(before, after, S) {
     e.sets.forEach((s, i) => {
       const w = sets.get(s.sid)
       sets.delete(s.sid)
-      const told = x => x && x.label + (x.type ? ' (warm-up)' : '') + (x.rir != null ? ` RIR ${x.rir}` : '') + (x.rpe != null ? ` RPE ${x.rpe}` : '') + (x.done ? ', done' : '')
-      if (told(w) !== told(s)) out.push({ what: `${e.name}: set ${i + 1}`, eid: e.eid, sid: s.sid, before: told(w) ?? null, after: told(s) })
+      // Compared by the values themselves: the words leave things out.
+      const at = (session, x) => { const entry = findEntry(session, e.eid), r = x && findSet(entry, x.sid); return r ? { told: toldSet(entry, r, x), values: JSON.stringify(readSet(S, entry, r)) } : null }
+      const x = at(before, w), y = at(after, s)
+      if (x?.values !== y.values || x?.told !== y.told) out.push({ what: `${e.name}: set ${i + 1}`, eid: e.eid, sid: s.sid, before: x?.told ?? null, after: y.told })
     })
     const both = (v, other) => v.sets.filter(s => other.sets.some(x => x.sid === s.sid))
     const from = both(was, e), to = both(e, was)
@@ -227,7 +243,7 @@ export function sessionChanges(before, after, S) {
 }
 
 // Reasons that are about the user's own doing, not about a wrong call: those are told, not fixed.
-const THEIRS = new Set(['kept_user_value', 'set_done', 'no_timer'])
+const THEIRS = new Set(['kept_user_value', 'set_done', HAS_MEDIA, 'no_timer'])
 /** The batch run on a copy, by the rules the phone runs: { changed, parts, problems? }. */
 function tryOut(session, ops, S) {
   const copy = { ...S, active: structuredClone(session) }
@@ -258,6 +274,7 @@ export const updateActiveSession = {
     OPS_TEXT,
     'Only here: rest_set {eid, seconds} the rest after each set of an exercise (0 for none, null for the default); set_count {eid, count} how many working sets it has; timer {action: "start"|"stop"|"skip"|"pause"|"resume"|"add", seconds?} the rest running on the screen.',
     'Sets already done stay as they are (left_alone says set_done) unless you pass allow_done: true on that operation, and only when the user asked for exactly that. What the user did or typed in the meantime wins: those parts come back as kept_user_value; an exercise with such a set is not swapped or removed.',
+    'A set or an exercise with `media: true` has photos or a video on the phone, which an undo does not bring back: taking it out or swapping it needs allow_done: true too (left_alone says has_media). Tell the user first.',
     'set_update with done: true ticks the set off but does not start the rest: add timer {action: "start"} if the user wants it.',
     'It changes this workout only. save_to_routine: true also changes the routine it came from, with what the phone applied, a separate save with its own answer in `routine`; only when the user says "from now on" or "in the template too".',
     'Say it is done only when applied_on_phone is true. "queued" means the phone has not answered, "delivered" that it waits there: swapping, adding, removing or moving exercises can wait while a sheet is open on the phone or a circuit is running. Check with get_active_session {operation_id}, do not send it again.',
@@ -283,20 +300,20 @@ export const updateActiveSession = {
     const routine = parts => saveToRoutine(p, seen.session, ops.filter((_, i) => parts.some(x => x.i === i && x.status === 'applied')), { env, fetchImpl })
     if (p.dry_run) {
       return {
-        saved: false, dry_run: true, changed: tried.changed, ...(skippedOf(tried.parts).length ? { left_alone: skippedOf(tried.parts) } : {}), session_revision: seen.srev, ...staleNote(seen),
+        saved: false, dry_run: true, changed: tried.changed, ...(skippedOf(tried.parts).length ? { left_alone: skippedOf(tried.parts) } : {}), ...mediaGone(tried.parts), session_revision: seen.srev, ...staleNote(seen),
         ...(p.save_to_routine ? { routine: await routine(tried.parts) } : {}),
       }
     }
     if (!tried.changed.length) {
       const left = skippedOf(tried.parts)
-      return { saved: false, unchanged: true, message: left.length ? 'Nothing was sent: these sets are already done. Pass allow_done: true on the operation only if the user asked to change a done set.' : 'Nothing to change: it is already so.', ...(left.length ? { left_alone: left } : {}), session_revision: seen.srev }
+      return { saved: false, unchanged: true, message: left.some(x => x.reason === HAS_MEDIA) ? 'Nothing was sent: there are photos or a video on it, and an undo would not bring them back. Tell the user, and pass allow_done: true on the operation only if they still want it.' : left.length ? 'Nothing was sent: these sets are already done. Pass allow_done: true on the operation only if the user asked to change a done set.' : 'Nothing to change: it is already so.', ...(left.length ? { left_alone: left } : {}), session_revision: seen.srev }
     }
     const sent = await send(l, { tool: 'update_active_session', params: p, ops, seen, summary: `Workout in progress: ${what}` })
     if (sent.answer) return sent.answer
     // `changed` is only what the phone says it did; until then it is what was asked for.
     const { status } = sent.view, lost = status === 'rejected' || status === 'expired'
     const list = status === 'applied' ? { changed: tried.changed } : status === 'partial' ? { changed: changesOf(sent.parts) } : { changed: [], ...(lost ? {} : { asked: tried.changed }) }
-    const out = { ...sent.view, ...list, session_revision: seen.srev, ...staleNote(seen) }
+    const out = { ...sent.view, ...(lost || status === 'partial' ? {} : mediaGone(tried.parts)), ...list, session_revision: seen.srev, ...staleNote(seen) }
     if (!p.save_to_routine) return out
     if (lost) return { ...out, routine: { saved: false, message: 'The routine was left alone, because the phone did not take the change.' } }
     if (status !== 'applied' && status !== 'partial') return { ...out, routine: { saved: false, message: 'The routine was left alone: it takes only what the phone applied, and the phone has not answered yet. Once get_active_session says this change was applied, make it in the routine with update_routine.' } }

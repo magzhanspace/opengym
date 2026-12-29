@@ -991,7 +991,7 @@ paths:
                   change_id: { type: string }
                   undone: { type: string }
                   changed: { type: array, items: { $ref: '#/components/schemas/ChangeItem' } }
-        '202': { description: 'It was a change of the workout in progress: its way back waits for the phone. Body has `id` (for `live-session/ops`), `status`, `queued: true`, `undoes`.' }
+        '202': { description: 'It was a change of the workout in progress: its way back waits for the phone. Body has `id` (for `live-session/ops`), `status`, `queued: true`, `undoes`. With `replayed`, `status` is what became of the first one by now, and `queued` is false once the phone answered or it expired.' }
         '400': { description: 'Malformed (`change`, `id`).' }
         '401': { $ref: '#/components/responses/TokenRefused' }
         '403': { $ref: '#/components/responses/ScopeRefused' }
@@ -2528,7 +2528,7 @@ paths:
                   change_id: { type: string }
                   undone: { type: string }
                   changed: { type: array, items: { $ref: '#/components/schemas/ChangeItem' } }
-        '202': { description: 'It was a change of the workout in progress: its way back waits for the phone. Body has `id` (for `live-session/ops`), `status`, `queued: true`, `undoes`.' }
+        '202': { description: 'It was a change of the workout in progress: its way back waits for the phone. Body has `id` (for `live-session/ops`), `status`, `queued: true`, `undoes`. With `replayed`, `status` is what became of the first one by now, and `queued` is false once the phone answered or it expired.' }
         '400': { description: 'Malformed (`change`, `id`).' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { description: 'No such change (`unknown-change`) or none by an assistant (`nothing-to-undo`).' }

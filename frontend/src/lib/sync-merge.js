@@ -34,8 +34,8 @@
  *     lift, smaller on an assistance machine (a PR logged on the other device must not be
  *     forgotten, whichever way it runs). An exercise in a workout whose edited version was kept
  *     is the exception: the edit may have taken away the set the kept weight came from, so it
- *     is the best of the merged history and of the editing copy's own, and the other copy's
- *     can no longer bring a corrected typo back. exNotes, barWeights: key union
+ *     is the editing copy's own, or a better set of a workout only the other copy has, and the
+ *     other copy's can no longer bring a corrected typo back. exNotes, barWeights: key union
  *   - balanceOverrides, loadKind, plates, dbLoad, loadType, dumbbells, stackWeights, exUnit, dayNotes, dayPhotos: key union; of a key both
  *     have, the entry set last by its own `_ts`, a clear included (mergeStampedMap), the newer
  *     copy's on a tie. For plates and dumbbells the key is the unit, so the inventory of one unit
@@ -208,17 +208,24 @@ function mergeExWeights(n = {}, o = {}) {
   return out
 }
 
-// The kept load of an exercise that a kept workout edit touched (see mergeStates): the best set in
-// the merged history, or the editing copy's own kept load when that is better still — the other
-// copy's may be the very typo the edit corrected. `sources` are the exWeights of each copy whose
-// edit was kept. Nothing left to read removes the key, as the edit itself did.
+// The kept load of an exercise that a kept workout edit touched (see mergeStates): the editing
+// copy's own, or a better set of a workout that copy does not know — the other copy's kept load may
+// be the very typo the edit corrected. `sources` are the copies whose edit was kept. The sets they
+// do know were weighed by the edit itself (lib/session-edit.js settleKeptWeights): read again here,
+// a heavier set corrected in an old session became the next working weight, and an undo of the edit
+// left it there. Nothing left to read removes the key, as the edit itself did.
 function correctedExWeight(id, workouts, sources) {
   let best = null
   const consider = c => { if (c && c.w > 0 && (!best || beatsWeight(id, c.w, best.w))) best = c }
+  const known = new Set()
+  for (const src of sources) {
+    consider(src.exWeights?.[id])
+    for (const w of list(src.workouts)) known.add(String(workoutKey(w)))
+  }
   for (const w of workouts) {
+    if (known.has(String(workoutKey(w)))) continue
     for (const e of list(w?.entries)) if (e?.id === id) consider({ w: bestWeightForEntry(e), d: w.d })
   }
-  for (const src of sources) consider(src?.[id])
   return best
 }
 
@@ -882,7 +889,7 @@ export function mergeStates(a0, b0, { prefer } = {}) {
         for (const e of [...list(kept.entries), ...list(w.entries), ...list(alt.entries)]) {
           if (e?.id == null) continue
           if (!editedBy.has(e.id)) editedBy.set(e.id, new Set())
-          editedBy.get(e.id).add(by.exWeights)
+          editedBy.get(e.id).add(by)
         }
       }
       return kept
@@ -934,14 +941,14 @@ export function mergeStates(a0, b0, { prefer } = {}) {
   if (list(n.favEx).length || list(o.favEx).length) out.favEx = [...new Set([...list(n.favEx), ...list(o.favEx)])]
   // What either device removed stays removed (the `deleted` section above). A workout taken out
   // this way leaves its exercises' kept loads to be read again, as an edit of it would: from the
-  // merged history and from the deleting copy's own, which already let go of what it held.
+  // deleting copy's own, which already let go of what it held, and from workouts it does not have.
   // With `prefer` only the preferred side's removals count: a guest's are about the guest's own
   // entries, and keyed by day (weigh-ins) or exercise (favourites) they also named the account's
   // weigh-in of that day and its favourite, which the guest never had.
   const deleted = prefer ? mergeDeletions(prefer === 'a' ? a.deleted : b.deleted, null) : mergeDeletions(a.deleted, b.deleted)
   for (const w of applyDeletions(out, deleted)) {
     const k = String(workoutKey(w))
-    const by = [n, o].filter(S => Number(S.deleted?.workouts?.[k]) > 0).map(S => S.exWeights)
+    const by = [n, o].filter(S => Number(S.deleted?.workouts?.[k]) > 0)
     for (const e of list(w.entries)) {
       if (e?.id == null) continue
       if (!editedBy.has(e.id)) editedBy.set(e.id, new Set())

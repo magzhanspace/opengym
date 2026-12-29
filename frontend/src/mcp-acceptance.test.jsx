@@ -319,8 +319,10 @@ describe.skipIf(!HAVE_SERVERS)('the acceptance criteria, app and assistant toget
   }, 60000)
 
   // The profile without what only the sync and the journal count: revisions, stamps, and the empty
-  // entry a choice that was taken back leaves in its place.
-  const plain = v => JSON.parse(JSON.stringify(v, (k, x) => (/^_/.test(k) || k === 'edited' || k === 'deleted' ? undefined
+  // entry a choice that was taken back leaves in its place. Nor the month's challenges: Home picks
+  // them and ticks them off on its own, and saves that 1.5 s later, which in a slow run fell
+  // between a change and its undo.
+  const plain = v => JSON.parse(JSON.stringify(v, (k, x) => (/^_/.test(k) || k === 'edited' || k === 'deleted' || k === 'challenges' ? undefined
     : k === 'loadType' && x ? Object.fromEntries(Object.entries(x).filter(([, c]) => c.mode)) : x)))
   it('criterion 8: undo_last_change brings back what was there before the change', async () => {
     await open()
@@ -342,6 +344,10 @@ describe.skipIf(!HAVE_SERVERS)('the acceptance criteria, app and assistant toget
       const r = await ai(tool, { ...args, ...(tool === 'delete_routine' ? { expected_revision: stored()._rev } : {}) })
       expect(r.saved, tool + ' ' + JSON.stringify(r)).toBe(true)
       expect(plain(stored()), tool).not.toEqual(plain(was))
+      // The page takes it in and saves its copy (mcp-undo-synced.test.jsx).
+      await pull()
+      await change(() => {})
+      await push()
       const u = await ai('undo_last_change', { confirm: true })
       expect(u, tool + ' ' + JSON.stringify(u)).toMatchObject({ saved: true, undone: r.change_id })
       expect(plain(stored()), tool).toEqual(plain(was))

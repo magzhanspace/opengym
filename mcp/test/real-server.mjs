@@ -9,6 +9,7 @@ import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
+import { sessionSnapshot } from '../../frontend/src/lib/session-ops.js'
 
 const API = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'api')
 export const HAVE_API = fs.existsSync(path.join(API, 'node_modules', '@simplewebauthn', 'server'))
@@ -97,7 +98,7 @@ export function phone(server, uid, S, { device = 'phone-0001', apply }) {
     S, focus: [], srev: 0, stopped: false, seen: new Set(), notices: [],
     async report(acks) {
       const A = p.S.active
-      const r = await server.app(uid, 'PUT', '/api/live-session', { device, sessionId: A?.id || null, session: A || null, ...(acks ? { acks } : {}) })
+      const r = await server.app(uid, 'PUT', '/api/live-session', { device, sessionId: A?.id || null, session: A ? { ...sessionSnapshot(p.S), ...(A.timer !== undefined ? { timer: A.timer } : {}) } : null, ...(acks ? { acks } : {}) })
       if (r.status !== 200) throw new Error('live-session: ' + JSON.stringify(r))
       p.srev = r.body.srev
       await take(r.body.batches)

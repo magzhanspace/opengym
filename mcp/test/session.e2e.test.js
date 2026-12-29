@@ -168,6 +168,32 @@ describe.skipIf(!HAVE_API)('the workout in progress, assistant to phone', () => 
     expect(sets('e1').map(s => s.sid)).toEqual(['a3', 'a1', 'a2'])
   })
 
+  test('the side still to do is changed on the phone while the other one is done', async () => {
+    tel.S.active.entries = [{ ...tel.S.active.entries[1], sets: [{ sid: 'b1', w: 12, r: 20, sides: { L: { w: 12, r: 10, done: true }, R: { w: 12, r: 10 } } }] }]
+    await tel.report()
+    const r = await ai('update_active_session', { operations: [{ op: 'set_update', eid: 'e2', sid: 'b1', side: 'R', weight: 14, reps: 12 }] })
+    expect(r).toMatchObject({ saved: true, status: 'applied', changed: [{ sid: 'b1', after: expect.stringContaining('R 14×12') }] })
+    expect(sets('e2')[0].sides).toMatchObject({ L: { w: 12, r: 10, done: true }, R: { w: 14, r: 12 } })
+  })
+  test('a set with a video is told, and goes only with a yes, which says the video is gone', async () => {
+    sets('e2')[1].media = [{ hash: 'c'.repeat(64), mime: 'video/mp4', kind: 'video' }]
+    tel.S.active.entries[1].media = [{ hash: 'd'.repeat(64), mime: 'image/webp', kind: 'image' }]
+    await tel.report()
+    const seen = await ai('get_active_session')
+    expect(seen.workout.exercises[1]).toMatchObject({ media: true, sets: [{ sid: 'b1' }, { sid: 'b2', media: true }] })
+    expect(seen.workout.exercises[0]).not.toHaveProperty('media')
+    expect(seen.workout.exercises[1].sets[0]).not.toHaveProperty('media')
+    expect(JSON.stringify(seen)).not.toMatch(/hash|mime|cccc|dddd/)
+    const op = { op: 'set_remove', eid: 'e2', sid: 'b2' }
+    const no = await ai('update_active_session', { operations: [op] })
+    expect(no).toMatchObject({ saved: false, left_alone: [{ reason: 'has_media' }], message: expect.stringContaining('photo') })
+    expect(sets('e2')).toHaveLength(2)
+    const yes = { operations: [{ ...op, allow_done: true }] }
+    expect(await ai('update_active_session', { ...yes, dry_run: true })).toMatchObject({ dry_run: true, media_lost: true, warning: expect.stringContaining('undo') })
+    expect(await ai('update_active_session', yes)).toMatchObject({ saved: true, status: 'applied', media_lost: true, warning: expect.stringContaining('undo') })
+    expect(sets('e2').map(s => s.sid)).toEqual(['b1'])
+    expect(await ai('update_active_session', { operations: [{ op: 'set_remove', eid: 'e1', sid: 'a3' }] })).not.toHaveProperty('media_lost')
+  })
   test('a workout with a set done on both sides can be discarded', async () => {
     const side = { w: 12, r: 6, done: true }
     sets('e2')[0] = { sid: 'b1', w: 12, r: 12, done: true, sides: { L: { ...side }, R: { ...side } } }

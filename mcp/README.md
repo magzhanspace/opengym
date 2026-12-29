@@ -151,7 +151,9 @@ changed the same thing yourself since.
 It lives on the phone, not in the synced profile. A change is queued on the server and the phone
 applies it when openGym is open and connected, by the rules of `frontend/src/lib/session-ops.js`:
 
-- A set you ticked off stays, unless you asked for exactly that (`allow_done`).
+- A set you ticked off stays, unless you asked for exactly that (`allow_done`). Taking out or
+  swapping a set or an exercise with photos or a video needs `allow_done` too (`has_media`): they
+  go with it, and an undo does not bring them back.
 - A set you changed or are typing in keeps your value; the rest of the request still applies. An
   exercise with such a set is neither swapped nor removed.
 - Ticking a set off this way does not start the rest timer; that is an operation of its own.
