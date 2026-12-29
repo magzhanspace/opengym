@@ -111,6 +111,10 @@ describe('a workout logged with the choice', () => {
     expect(workoutVolume(later.workouts[0])).toBe(kept)
     expect(entryLoadType(later.workouts[0].entries[0])).toMatchObject({ mode: 'per_side', base: 45 })
   })
+  it('says it for an exercise deleted since, too', () => {
+    expect(entryLoadType(entry('c-gone', [set(20, 8)], { loadType: 'per_side', loadBase: 10 }))).toMatchObject({ mode: 'per_side', base: 10 })
+    expect(entryLoadType(entry('c-gone', [set(20, 8)])).mode).toBe('unknown')
+  })
   it('counts both sides and the base once, both hands, and a total as typed', () => {
     const vol = (id, target) => workoutVolume(workout('2026-12-29', [entry(id, [set(20, 10)], target)]))
     expect(vol(PRESS, { loadType: 'per_side', loadBase: 45 })).toBe(850)

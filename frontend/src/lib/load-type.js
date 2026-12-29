@@ -64,8 +64,10 @@ export function loadTypeOf(S, cfgOrId) {
 }
 /** The same for a logged entry: what it was logged as, whatever the exercise says today. */
 export function entryLoadType(entry) {
-  const r = loadTypeOf(null, { ...(entry?.target || {}), id: entry?.id })
-  return { ...r, base: entry?.target?.loadBase ?? null }
+  const { loadType, loadBase, dbLoad } = entry?.target || {}
+  // Its stamp says it even when the exercise is not in the library any more.
+  if (!exerciseOf(entry?.id) && (LOAD_TYPES.includes(loadType) || BELL[dbLoad])) return { mode: LOAD_TYPES.includes(loadType) ? loadType : BELL[dbLoad], base: loadBase ?? null, source: 'own' }
+  return { ...loadTypeOf(null, { ...(entry?.target || {}), id: entry?.id }), base: loadBase ?? null }
 }
 /** What an answer of the MCP server says of a weight: { load_type, base_weight? }. */
 export const loadTypeFields = ({ mode, base }) => ({ load_type: mode, ...(base != null ? { base_weight: base } : {}) })
@@ -77,7 +79,9 @@ export const loadTypeFields = ({ mode, base }) => ({ load_type: mode, ...(base !
  */
 export function setLoadType(s, cfgOrId, mode, now = Date.now()) {
   const exId = cfgOf(cfgOrId).id
-  if (mode != null && !loadTypesFor(cfgOrId).includes(mode) && !slotTypes(s, exId).includes(mode)) return false
+  const types = [...new Set([...loadTypesFor(cfgOrId), ...slotTypes(s, exId)])]
+  if (mode != null && !types.includes(mode)) return false
+  if (types.length === 1) return true   // the catalogue's own answer, nothing to keep
   if (isBellEx(exId)) { s.dbLoad = withDbLoad(s.dbLoad, exId, mode === 'per_hand' ? 'each' : mode, now); return true }
   if (mode == null && !storedLoadType(s, exId)) return true
   // Always later than the choice it replaces, whatever this device's clock says (sync-stamps.js).

@@ -29,6 +29,7 @@ export const TOOL_NEEDS = {
   delete_workout: all(W2, D),
   create_routine: all(P2), update_routine: all(P2), delete_routine: all(P2, D),
   set_day_plan: all(P2), pin_session: all(P2), skip_session: all(P2), move_day_plan: all(P2), update_week_plan: all(P2),
+  set_exercise_settings: all(P2),
   // The server shows only the changes of the categories the token reads, and undoes only what it may write.
   list_changes: all(any(W, P, ['bodyweight', 'view'], ['measurements', 'view'], L)),
   undo_last_change: all(any(W2, P2, ['bodyweight', 'apply'], ['measurements', 'apply'], L2)),
@@ -105,6 +106,7 @@ const GROUPS = [
   ['change one day or the week without touching the templates: set_day_plan, pin_session, skip_session, move_day_plan, update_week_plan', 'set_day_plan'],
   ['change the templates: create_routine, update_routine', 'update_routine'],
   ['delete a routine: delete_routine', 'delete_routine'],
+  ['say how the weight of an exercise is counted, its other names and favourites: set_exercise_settings', 'set_exercise_settings'],
   ['see what was changed and take it back: list_changes, undo_last_change', 'undo_last_change'],
   ['read training: list_workouts, get_workout, estimate_1rm, muscle_balance', 'list_workouts'],
   ['read the plan: list_routines, get_routine, preview_session, get_week_plan, get_programme', 'list_routines'],

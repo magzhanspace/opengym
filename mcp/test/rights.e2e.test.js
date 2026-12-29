@@ -21,6 +21,7 @@ const ARGS = rev => ({
   set_day_plan: { date: '2099-01-01', rest: true }, pin_session: { routine_id: 'r1', date: '2099-01-02' }, skip_session: { routine_id: 'r1' }, move_day_plan: { from: '2099-01-01', to: '2099-01-03' }, update_week_plan: { days: { friday: ['r1'] } },
   undo_last_change: { confirm: true }, start_session: { routine_ids: ['r1'] }, finish_session: { confirm: true }, discard_session: { confirm: true },
   update_active_session: { operations: [{ op: 'exercise_remove', eid: 'e1' }] },
+  set_exercise_settings: { exercise_id: '0025', favourite: true },
 })
 const BELOW = { apply: 'view', view: 'off' }
 
