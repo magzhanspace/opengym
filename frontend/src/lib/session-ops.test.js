@@ -354,6 +354,10 @@ describe('start, finish and discard', () => {
     S.active.editingWorkoutId = 'w7'
     expect(run(S, op, {}, { sessionId: null }).parts[0].reason).toBe('editing')
     expect(run({ ...two(), active: null }, { op: 'start', routineIds: ['gone'] }).parts[0].reason).toBe('not_found')
+    // Archived on another device since the assistant looked.
+    const shelved = { ...two(), active: null }
+    shelved.routines = shelved.routines.map(r => (r.id === 'r1' ? { ...r, archivedAt: 5 } : r))
+    expect(run(shelved, op, {}, { sessionId: null })).toMatchObject({ status: 'rejected', parts: [{ reason: 'archived-routine', hint: expect.stringMatching(/archived: false/) }] })
   })
   it('finishes with a set done, and asks about an empty workout', () => {
     expect(run(two(), { op: 'finish' })).toMatchObject({ status: 'applied', effects: { finish: true } })

@@ -20,6 +20,7 @@ import { applySessionBatch, rowsOfSet, rowsOverCount, seenSet, seenSets, workSet
 import { findEntry, findSet } from '../../frontend/src/lib/session-ids.js'
 import { ownExerciseRest } from '../../frontend/src/lib/supersetFlow.js'
 import { effectiveRoutineIds, doneUnits, setsDoneActive, setUnitsTotal } from '../../frontend/src/lib/history.js'
+import { activeRoutines, isArchived } from '../../frontend/src/lib/routine-archive.js'
 import { sessionOpsToRoutines } from '../../frontend/src/lib/routine-from-session.js'
 
 // The phone holds a request open while the app is on screen, so its answer comes in a second or
@@ -357,6 +358,8 @@ export const startSession = {
     const known = S?.routines
     const lost = known ? ids.filter(id => !known.some(r => r?.id === id)) : []
     if (lost.length) return problemsAnswer(lost.map(id => ({ code: 'unknown-routine', field: 'routine_ids', problem: `no routine with id ${JSON.stringify(id)}`, candidates: known.map(r => ({ id: r.id, name: r.name })) })))
+    const shelved = known ? ids.map(id => known.find(r => r.id === id)).filter(isArchived) : []
+    if (shelved.length) return problemsAnswer(shelved.map(r => ({ code: 'archived-routine', field: 'routine_ids', problem: `"${r.name}" is in the archive, so it cannot be started`, hint: `ask the user, then bring it back with archive_routine {routine_id: ${JSON.stringify(r.id)}, archived: false} and start it, or start one of the candidates`, candidates: activeRoutines(S).map(x => ({ id: x.id, name: x.name })) })))
     const names = ids.map(id => known?.find(r => r.id === id)?.name || id)
     const warn = seen.state === 'stale' || seen.state === 'unknown' ? { warning: ONSCREEN[seen.state], ...day?.note } : { ...day?.note }
     if (p.dry_run) return { saved: false, dry_run: true, would_start: { routine_ids: ids, routine_names: names }, state: seen.state || null, ...warn, ...openNotes(S) }

@@ -14,6 +14,7 @@ import { bestWeightForEntry, setSpanAt, setsDoneActive } from './history.js'
 import { isSideSet, isWarmupRow } from './workout-model.js'
 import { ownExerciseRest } from './supersetFlow.js'
 import { REST_MAX } from './session-targets.js'
+import { isArchived } from './routine-archive.js'
 
 export const SESSION_OPS = [...ENTRY_OPS, 'rest_set', 'set_count', 'timer', 'start', 'finish', 'discard']
 export const TIMER_ACTIONS = ['start', 'stop', 'skip', 'pause', 'resume', 'add']
@@ -518,6 +519,8 @@ export function applySessionBatch(S, batch, { focus = [], unit, speedUnit, now =
     const ids = [].concat(op.routineIds ?? []).filter(id => id != null)
     const gone = ids.filter(id => !list(S.routines).some(r => r?.id === id))
     if (gone.length) return refuse('not_found', { problem: `no routine with the id ${JSON.stringify(gone[0])}` })
+    const shelved = list(S.routines).find(r => ids.includes(r?.id) && isArchived(r))
+    if (shelved) return refuse('archived-routine', { problem: `"${shelved.name}" is in the archive, so it cannot be started`, hint: 'bring it back first: archive_routine with archived: false' })
     effects.start = { routineIds: ids }
     return { status: 'applied', parts: [{ i: 0, op: 'start', status: 'applied', changes: [{ op: 'start', what: 'workout', before: null, after: list(S.routines).filter(r => ids.includes(r.id)).map(r => r.name).join(' + ') || null }] }], inverse: [{ op: 'discard', base: { done: 0 } }], effects, sessionId: batch.id ?? null }
   }

@@ -60,6 +60,14 @@ describe.skipIf(!HAVE_API)('copy, archive and order of routines', () => {
     expect((await ai('set_day_plan', { date: '2099-01-03', routine_ids: ['r2'] })).problems[0].code).toBe('archived-routine')
     expect((await ai('update_routine', { routine_id: 'r2', weekdays: ['friday'] })).problems[0].code).toBe('archived-routine')
     expect(await ai('archive_routine', { routine_id: 'r2', archived: true })).toMatchObject({ saved: false, unchanged: true })
+    // Nor started: refused before the phone is asked, with the way back.
+    for (const dry_run of [true, false]) {
+      const start = await ai('start_session', { routine_ids: ['r1', 'r2'], dry_run })
+      expect(start).toMatchObject({ saved: false, problems: [{ code: 'archived-routine', field: 'routine_ids', problem: expect.stringContaining('Pull'), hint: expect.stringMatching(/archive_routine \{routine_id: "r2", archived: false\}/) }] })
+      expect(start.problems).toHaveLength(1)
+      expect(start.problems[0].candidates.map(x => x.name)).toEqual(['Push', 'Push light', 'Legs'])
+    }
+    expect((await ai('get_active_session')).waiting).toEqual([])
   })
 
   test('back from the archive it is listed again, on no day; undo takes the last change back', async () => {
