@@ -19,7 +19,7 @@
  * progress (`session`) and taking entries out (`delete`), each `off`, `view` or `apply`
  * (no `suggest`: a program has nobody to ask). What a category covers in the document is
  * KEY_CATEGORY below; a key no category names is a setting, readable by any token that reads
- * anything and writable by none, and the keys in NEVER are not handed to any token at all. */
+ * anything (SEEN_BY narrows that) and writable by none, and the keys in NEVER are not handed to any token at all. */
 import crypto from 'node:crypto';
 
 export const TOKEN_PREFIX = 'ogt_';
@@ -68,6 +68,9 @@ export const KEY_CATEGORY = {
 // Your own sounds (`sounds`, v1.4.5) are recordings of yours like the photos.
 const NEVER = new Set(['dayPhotos', 'exMedia', 'dayForm', 'avatar', 'sounds', 'active', 'coach', 'integrations', '_unstamped', '_prior', 'deleted', 'edited', 'undone']);
 const NEVER_RE = /photo|avatar|video|secret|token|password|integration/i;
+// Settings only some tokens read, and none writes: the device's time zone, by which a reader of the
+// plan or of the workout in progress knows which day is today.
+const SEEN_BY = { tz: ['plans', 'session'] };
 // What the server keeps itself and the token reads along with the document, never writes.
 const BOOK = new Set(['_rev', '_wid', '_wids', '_ts']);
 
@@ -224,6 +227,7 @@ function keyClass(k) {
 const readable = (k, scopes) => {
   const c = keyClass(k);
   if (c === false) return false;
+  if (Object.hasOwn(SEEN_BY, k)) return SEEN_BY[k].some(id => allows(scopes, id, 'view'));
   if (c === 'book' || c === null) return SEEING_IDS.some(id => allows(scopes, id, 'view'));
   return c.some(id => allows(scopes, id, 'view'));
 };

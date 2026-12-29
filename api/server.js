@@ -28,11 +28,11 @@ import { createDeviceLink, findDeviceLink, burnDeviceLink, dropDeviceLinks, reco
 import { startAdminSocket } from './admin-socket.js';
 import { createMediaStore, mediaLimits, mediaConfig, MediaError, HASH_RE } from './media.js';
 import { voiceConfig, readRaw, transcribe, hintOf, clipExtension } from './transcribe.js';
-import { effectiveRoutineId } from './queue.js';
+import { effectiveRoutineIds, dayRoutine } from './queue.js';
 import { stampPut, highestStamp } from './sync-stamps.js';
 import { atomicWrite as durableWrite } from './durable.js';
 import { ipv6Groups, guardedLookup, pushEndpointError, MAX_PUSH_ENDPOINT, outboundLookup } from './net-guard.js';
-import { excusedOn, nudgeFor, nudgeWindowOpen, toneOf } from './nudge.js';
+import { excusedOn, nudgeFor, nudgeIdsFor, nudgeWindowOpen, toneOf } from './nudge.js';
 import { wrappedPushYear, wrappedSummary, wrappedPushOwed, wrappedPush } from './wrapped.js';
 import { createToken, findToken, touchToken, listTokens, revokeTokens, setScopes, scopedState, mergeScoped, allows, ScopeError, TOKEN_CATEGORIES, TOKEN_DAYS, DEFAULT_DAYS, TOKEN_PREFIX } from './tokens.js';
 import * as oauth from './oauth.js';
@@ -383,7 +383,7 @@ function cancelRestTimer(userId, deviceId) {
 const deviceIdOf = v => (typeof v === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(v) ? v : undefined);
 
 // "Workout planned today" reminder — one per user per day, at their chosen time.
-// effectiveRoutineId (queue-aware) lives in ./queue.js — see there for the DONE RULE.
+// effectiveRoutineIds (queue-aware) lives in ./queue.js — see there for the DONE RULE.
 // Computes "now" in an arbitrary IANA zone (e.g. "Europe/Lisbon") instead of the server's own —
 // each user's reminder fires by their own clock, wherever they and their phone actually are.
 function userNow(tz) {
@@ -515,18 +515,17 @@ function commitState(uid, cur, state, { overRead = false, stamped = false, knows
 // reminder does (a push subscription, the reminder on, a zone). Owed from 20:00 — or 2 h after the
 // reminder — until 21:30 on the user's clock, the same catch-up idea as the reminder's window: a
 // restart inside the evening still sends it. Once per local date (`user.lastNudge`), never while
-// a workout is on screen, and nudgeFor() decides the day and the back-off.
+// a workout is on screen, and nudgeIdsFor() decides the day and the back-off.
 function nudgeTick(user, S, now) {
   if (!S.reminder.nudge || user.lastNudge === now.date) return;
   if (!nudgeWindowOpen(S.reminder.time, now.hhmm)) return;
   if (livePresence(user.id)) return; // a session is under way — today's workout in the making
-  const rid = nudgeFor(S, now.date);
-  if (!rid) return;
-  const routine = (S.routines || []).find(r => r?.id === rid);
-  console.log('nudge firing', user.id, rid);
+  const ids = nudgeIdsFor(S, now.date);
+  if (!ids) return;
+  console.log('nudge firing', user.id, ids.join('+'));
   user.lastNudge = now.date;
   saveDb();
-  sendPush(user.id, nudgePush(S.lang, toneOf(S.reminder), routine, now.date));
+  sendPush(user.id, nudgePush(S.lang, toneOf(S.reminder), dayRoutine(S, ids), now.date));
 }
 // What the tick needs to know before it reads a whole state: the reminder settings, kept per user against the state file's mtime and size. The state cache
 // above holds at most STATE_CACHE_MAX documents, and the tick walks every subscribed user in the
@@ -608,13 +607,12 @@ setInterval(() => {
       // holds until the file changes (which drops the summary) or the date does.
       if ((S.workouts || []).some(w => w?.d === now.date)) { sum.settled = now.date; continue; }
       if (excusedOn(S, now.date)) { sum.settled = now.date; continue; } // noted as sick, away, … (nudge.js excusedOn)
-      const rid = effectiveRoutineId(S, now.date);
-      if (!rid) { sum.settled = now.date; continue; } // rest day — nothing planned
-      const routine = (S.routines || []).find(r => r?.id === rid);
-      console.log('reminder firing', user.id, rid);
+      const ids = effectiveRoutineIds(S, now.date);
+      if (!ids.length) { sum.settled = now.date; continue; } // rest day — nothing planned
+      console.log('reminder firing', user.id, ids.join('+'));
       user.lastReminder = now.date;
       saveDb();
-      sendPush(user.id, dayReminderPush(S.lang, routine));
+      sendPush(user.id, dayReminderPush(S.lang, dayRoutine(S, ids)));
     } catch (e) {
       console.error('reminder tick', user.id, e);
     }

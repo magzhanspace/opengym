@@ -3949,7 +3949,21 @@ components:
         queue:
           type: object
           nullable: true
-          description: A planner's floating week {ids, since, startsOn, label}. The week's sessions as an ordered queue, the first undone one is today's. Written by an API client or by the app's own rotation feature, read by the reminder tick.
+          description: A planner's floating week {ids, since, startsOn, label, skipped}. The week's sessions as an ordered queue, the first one neither done nor skipped is today's. Written by an API client or by the app's own rotation feature, read by the reminder tick.
+          additionalProperties: true
+          properties:
+            skipped:
+              type: array
+              description: 'Sessions let go of this week. One from before `since` belongs to an older week and says nothing.'
+              items:
+                type: object
+                required: [id, at]
+                properties:
+                  id: { type: string, description: 'Routine id.' }
+                  at: { type: number, description: 'When, ms.' }
+        tz:
+          type: string
+          description: 'The time zone of the device that wrote last (IANA, "Asia/Almaty"). A token reads it with `plans` or `session`, and never writes it.'
         week:
           type: object
           description: 'Weekly plan: weekday (0=Sunday … 6) → routine id.'
@@ -3957,8 +3971,12 @@ components:
         dayPlan:
           type: object
           description: >-
-            Per-date overrides: ISO date → routine id, or "rest". Wins over `week`.
-          additionalProperties: { type: string }
+            Per-date overrides: ISO date → routine id, "rest", or a list of routine ids (the whole
+            day, in that order). Wins over `week`.
+          additionalProperties:
+            oneOf:
+              - { type: string }
+              - { type: array, items: { type: string } }
         bodyweight:
           type: array
           items: { $ref: '#/components/schemas/BodyweightEntry' }

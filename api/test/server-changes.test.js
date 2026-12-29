@@ -270,3 +270,35 @@ test('the workout in progress: what the phone applied is in the journal and undo
   const plain = bearer(await h.token('u_one', { workouts: 'apply' }));
   assert.deepEqual((await h.call('GET', '/api/token/changes', plain)).body.changes, []);
 });
+
+test('a day of several routines is read, written and undone with a token; skips ride along', async t => {
+  const h = await start(t);
+  const tok = bearer(await h.token('u_one', { plans: 'apply' }));
+  const d = await get(h, tok);
+  d.state.dayPlan = { '2026-12-30': ['r1', 'r2'], '2026-12-31': 'rest' };
+  d.state.queue = { ids: ['r1'], since: 1, startsOn: '2026-12-28', skipped: [{ id: 'r1', at: 5 }] };
+  const w = await put(h, tok, d, { via: 'mcp', summary: 'Two on Wednesday' });
+  assert.equal(w.status, 200, JSON.stringify(w.body));
+  const back = (await get(h, tok)).state;
+  assert.deepEqual([back.dayPlan['2026-12-30'], back.dayPlan['2026-12-31'], back.queue.skipped], [['r1', 'r2'], 'rest', [{ id: 'r1', at: 5 }]]);
+  assert.equal((await h.call('POST', '/api/token/changes/undo', tok, {})).status, 200);
+  const S = h.read('state-u_one.json');
+  assert.deepEqual([S.dayPlan, S.queue ?? null], [{}, null]);
+});
+
+test('the time zone goes to a token that reads the plan or the workout in progress, and none writes it', async t => {
+  const h = await startServer(t, { states: { u_one: { ...STATE('mine'), tz: 'Asia/Almaty' } } });
+  const tokens = {};
+  for (const [name, scopes] of Object.entries({ plans: { plans: 'view' }, session: { session: 'view' }, workouts: { workouts: 'apply' }, all: ALL })) tokens[name] = bearer(await h.token('u_one', scopes));
+  const tz = async name => (await get(h, tokens[name])).state.tz;
+  assert.deepEqual([await tz('plans'), await tz('session'), await tz('workouts'), await tz('all')], ['Asia/Almaty', 'Asia/Almaty', undefined, 'Asia/Almaty']);
+  for (const name of ['workouts', 'all']) {
+    const d = await get(h, tokens[name]);
+    d.state.tz = 'Europe/Berlin';
+    assert.equal((await put(h, tokens[name], d)).status, 403);
+  }
+  // Left out or sent back as it was, it stays.
+  assert.equal((await put(h, tokens.workouts, heavier(await get(h, tokens.workouts), 51))).status, 200);
+  assert.equal((await put(h, tokens.all, heavier(await get(h, tokens.all), 52))).status, 200);
+  assert.equal(h.read('state-u_one.json').tz, 'Asia/Almaty');
+});
