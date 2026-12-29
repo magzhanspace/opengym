@@ -39,6 +39,7 @@ function setup(t) {
       stampPut(h.S, S, { overRead: true, knows: true, now: clock.t });
       S._rev = h.S._rev + 1;
       const noted = h.j.record('u', h.S, S, { by, ...extra });
+      noted?.commit?.();
       h.S = S;
       return noted?.id ?? null;
     },
@@ -179,6 +180,76 @@ test('a deleted workout keeps the working weights its deletion changed', t => {
   h.write(APP, S => { S.workouts = [day('e', '2026-12-13', 'x')]; });
   h.write(APP, S => { S.workouts = []; });
   assert.equal(kept('e'), undefined, 'nothing changed, nothing said');
+});
+
+/* Review P0: what a failed or interrupted write leaves behind. A crash is a second store on the
+   files as they are, with the document still at the revision before. */
+const twoSteps = {
+  'putting a deleted workout back': [S => { S.workouts.splice(0, 1); }, S => { S.workouts.unshift(clone(DOC().workouts[0])); }],
+  'a profile reset': [S => { S.workouts.splice(0, 1); }, S => ({ workouts: [], routines: [], resetAt: NOW + 9e6, resetIds: {} })],
+};
+for (const [what, [first, second]] of Object.entries(twoSteps)) {
+  test('what the journal held survives ' + what + ' that was never written', t => {
+    const h = setup(t);
+    h.write(APP, first);
+    const held = j => JSON.stringify(j.read('u', h.S._rev, { deleted: true, limit: 200 }));
+    const before = held(h.j), cur = h.S;
+    const next = clone(cur), S = second(next) || next;
+    S._rev = cur._rev + 1;
+    const noted = h.j.record('u', cur, S, { by: MCP });
+    assert.equal(held(h.make()), before, 'after a crash between the two files');
+    noted.rollback();
+    assert.equal(held(h.j), before, 'after the document could not be written');
+    assert.equal(held(h.make()), before, 'and read back');
+  });
+}
+test('an undo that was never written leaves its change as it stood', t => {
+  const h = setup(t);
+  const id = h.write(MCP, S => { S.workouts.splice(0, 1); });
+  const cur = h.S, { next } = undoState(cur, h.j.target('u', cur._rev, {}).entry, NOW + 9e6);
+  next._rev = cur._rev + 1;
+  const noted = h.j.record('u', cur, next, { by: MCP, undoes: id });
+  for (const j of [h.make(), (noted.rollback(), h.j), h.make()]) {
+    assert.equal(j.target('u', cur._rev, {}).entry?.id, id);
+    assert.equal(j.read('u', cur._rev, { deleted: true }).deleted.length, 1);
+  }
+});
+test('a reset that was written leaves nothing from before it in the file', t => {
+  const h = setup(t);
+  h.write(APP, S => { S.workouts.splice(0, 1); });
+  const next = { workouts: [], routines: [], resetAt: NOW + 9e6, resetIds: {}, _rev: h.S._rev + 1 };
+  h.j.record('u', h.S, next, { by: APP }).commit();
+  assert.ok(!fs.readFileSync(path.join(h.dir, 'u.json'), 'utf8').includes('Push'));
+});
+
+test('a line knows its unit: after a switch an undo is a conflict, and what was deleted says its own', t => {
+  const h = setup(t);
+  const id = h.write(MCP, S => { S.workouts.splice(0, 1); });
+  h.write(APP, S => { S.unit = 'lb'; S.unitSet = { at: h.clock.t, convert: true }; });
+  const { entry } = h.j.target('u', h.S._rev, { id });
+  assert.equal(undoState(h.S, entry, h.clock.t).unit, 'kg');
+  assert.equal(undoState(h.S, entry, h.clock.t).next, undefined);
+  assert.equal(h.j.read('u', h.S._rev, { deleted: true }).deleted[0].unit, 'kg');
+  assert.equal(h.j.read('u', h.S._rev).changes[0].undoable, false, 'the switch itself is taken back in the app');
+  h.write(APP, S => { S.unit = 'kg'; });
+  assert.ok(undoState(h.S, entry, h.clock.t).next);
+});
+
+test('an undo of a moved workout puts the history back in order', t => {
+  const h = setup(t);
+  const order = () => h.S.workouts.map(w => w.id);
+  h.write(MCP, S => { const [w] = S.workouts.splice(0, 1); S.workouts.push({ ...w, d: '2026-12-05' }); });
+  assert.deepEqual(order(), ['w2', 'w1']);
+  assert.ok(h.undo().id);
+  assert.deepEqual(order(), ['w1', 'w2']);
+  // The same day, by the hour; and one deleted before others came in between.
+  h.write(MCP, S => { const [a, b] = S.workouts; a.d = b.d; S.workouts = [b, { ...a, start: 9 }]; });
+  assert.ok(h.undo().id);
+  assert.deepEqual(order(), ['w1', 'w2']);
+  h.write(MCP, S => { S.workouts.pop(); });
+  h.write(APP, S => { S.workouts.unshift({ id: 'w0', d: '2026-11-01', start: 1, entries: [] }); S.workouts.push({ id: 'w3', d: '2026-12-04', start: 5, entries: [] }); });
+  assert.ok(h.undo().id);
+  assert.deepEqual(order(), ['w0', 'w1', 'w2', 'w3']);
 });
 
 test('a line whose write never reached the disk is dropped when read back', t => {
