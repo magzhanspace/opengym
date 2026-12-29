@@ -2,7 +2,8 @@
    skip_session, move_day_plan, update_week_plan. The rules are frontend/src/lib/day-plan.js, the
    ones the Home and Plan screens follow; the save is write-core.js. */
 import { z } from 'zod'
-import { isoDate, getWeekPlan, userToday } from './tools.js'
+import { isoDate, getWeekPlan } from './tools.js'
+import { userToday } from './clock.js'
 import { localUid, withProfile, currentProfile } from './state.js'
 import { writeProfile, writeFields } from './write-core.js'
 import { WEEKDAYS } from '../../frontend/src/lib/routine-write.js'

@@ -9,13 +9,12 @@
    made yet — comes back as `problems` with candidates, for the LLM to put to the user. */
 import { z } from 'zod'
 import { isoDate, entryView, withCustomsIndexed } from './tools.js'
+import { userToday, hhmm, inZone } from './clock.js'
 import { writeProfile, writeFields } from './write-core.js'
 import { buildLoggedWorkout, appendLoggedWorkout, findDuplicate, BODY_PARTS, LOG_LIMITS } from '../../frontend/src/lib/log-workout.js'
 import { friendlyDuration } from './labels.js'
 import { toSpeed, speedUnitOf, KMH_PER_MPH } from '../../frontend/src/lib/speed.js'
 
-const localIso = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0')
-const hhmm = t => { const d = new Date(t); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0') }
 // What the limits are and how a save goes is write-core.js; these names are what the tests import.
 export { WRITE_LIMIT, _resetWriteWindow } from './write-core.js'
 
@@ -26,6 +25,8 @@ const inputOf = p => ({
   durationMin: p.duration_min,
   name: p.name,
   note: p.note,
+  bodyweight: p.bodyweight,
+  gym: p.gym,
   unit: p.unit,
   speedUnit: p.speed_unit,
   exercises: (p.exercises || []).map(ex => ({
@@ -44,12 +45,14 @@ function viewOf(w, S, resolved, speedUnit = speedUnitOf(S)) {
   return {
     workout_id: w.id,
     date: w.d,
-    start: hhmm(w.start),
+    start: hhmm(w.start, userToday(S).tz),
     duration: w.end > w.start ? friendlyDuration(w.end - w.start) : null,
     name: w.name,
     unit: S.unit === 'lb' ? 'lb' : 'kg',
     volume: w.vol,
     ...(w.note ? { note: w.note } : {}),
+    ...(w.bw ? { bodyweight: w.bw } : {}),
+    ...(w.gym?.name ? { gym: w.gym.name } : {}),
     prs: (w.prs || []).map(id => resolved.resolved.find(r => r.id === id)?.name || id),
     exercises: w.entries.map(e => {
       const v = entryView(e, withCustoms, speedUnit)
@@ -113,11 +116,13 @@ export const logWorkout = {
     'Calling again with the same description does not log it twice. Supersets are not supported here.',
   ].join(' '),
   schema: {
-    date: isoDate().optional().describe('YYYY-MM-DD the session was done; defaults to today. Not in the future.'),
+    date: isoDate().optional().describe('YYYY-MM-DD the session was done; defaults to today by the user\'s time zone. Not in the future.'),
     start: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'HH:MM, 24 h').optional().describe('Start time HH:MM, if the user said it. Without it a session logged today ends now; one in the past starts at 18:00.'),
     duration_min: z.number().min(1).max(LOG_LIMITS.maxDurationMin).optional().describe('How long the session took, in minutes, if known.'),
     name: z.string().max(80).optional().describe('A name for the session, e.g. "Arms" or "Push day". Defaults to "Workout".'),
     note: z.string().max(500).optional().describe('A note on the whole session.'),
+    bodyweight: z.number().positive().optional().describe('Body weight at the session, in `unit`, if the user said it.'),
+    gym: z.string().min(1).max(80).optional().describe('The gym (equipment profile) it was done in, by name or id, if the user said it.'),
     unit: z.enum(['kg', 'lb']).optional().describe('The unit the user gave weights in; defaults to the profile\'s. Converted when it differs.'),
     speed_unit: z.enum(['kmh', 'mph']).optional().describe('The unit cardio speeds (and distances: km or mi) are given in; defaults to the profile\'s.'),
     exercises: z.array(z.object({
@@ -137,22 +142,27 @@ export const logWorkout = {
     let unit = null, meanings = null
     const r = await writeProfile({
       tool: 'log_workout', params, env, fetchImpl,
-      current: S => ({ workouts: (S.workouts || []).filter(w => w?.d === (params.date || localIso(new Date()))).map(w => ({ id: w.id, name: w.name, start: hhmm(w.start) })) }),
-      change: (S, { now, dryRun }) => {
+      current: S => {
+        const { today, tz } = userToday(S)
+        return { workouts: (S.workouts || []).filter(w => w?.d === (params.date || today)).map(w => ({ id: w.id, name: w.name, start: hhmm(w.start, tz) })) }
+      },
+      // The day, "just now", the start and the 18:00 of a past day are the user's clock, not the server's.
+      change: (S, { now, dryRun }) => inZone(userToday(S, now).zone, () => {
         unit = unit || (S.unit === 'lb' ? 'lb' : 'kg')
-        const input = inputOf({ ...params, date: params.date || localIso(new Date(now)) })
+        const { today, note } = userToday(S, now)
+        const input = inputOf({ ...params, date: params.date || today })
         // The profile's own exercises indexed for the build, as the app has them: a custom one-arm
         // dumbbell press counts one bell, a custom assisted machine folds towards less help.
         const built = withCustomsIndexed(S, () => buildLoggedWorkout(S, input, { now, unit, meanings }))
-        if (built.problems) return built
+        if (built.problems) return { ...built, notes: note }
         meanings = meanings || Object.fromEntries(built.workout.entries.map(e => [e.id, e.target?.dbLoad || 'as']))
         const su = params.speed_unit || speedUnitOf(S)
         const before = dryRun ? structuredClone(S) : S
         const added = withCustomsIndexed({ customEx: [...(S.customEx || []), ...built.customEx] }, () =>
           appendLoggedWorkout(S, built, { now, allowDuplicate: params.allow_duplicate === true }))
         if (!added.added) {
-          if (!dryRun) return { answer: { logged: false, saved: false, duplicate: true, workout_id: added.workout.id, date: added.workout.d, message: 'This session is already in the history; nothing was added. If it really was a second session, call again with allow_duplicate: true and a different start or name.' } }
-          return { answer: { logged: false, saved: false, dry_run: true, changed: [], would_log: viewOf(built.workout, before, built, su), duplicate_of: added.workout.id } }
+          if (!dryRun) return { answer: { logged: false, saved: false, duplicate: true, workout_id: added.workout.id, date: added.workout.d, message: 'This session is already in the history; nothing was added. If it really was a second session, call again with allow_duplicate: true and a different start or name.', ...note } }
+          return { answer: { logged: false, saved: false, dry_run: true, changed: [], would_log: viewOf(built.workout, before, built, su), duplicate_of: added.workout.id, ...note } }
         }
         const w = added.workout
         const sets = w.entries.reduce((n, e) => n + e.sets.length, 0)
@@ -161,10 +171,10 @@ export const logWorkout = {
         return {
           summary: `Logged "${w.name}" on ${w.d}: ${what}`,
           changed: [{ what: `workout ${w.d}`, before: null, after: `${w.name}: ${what}` }],
-          shown: view, dry: { would_log: view },
+          shown: view, dry: { would_log: view }, notes: note,
           trail: `${w.id} for ${w.d} (${what})`,
         }
-      },
+      }),
     })
     // What callers of this tool have always read, next to the `saved` every write tool answers.
     return 'logged' in r ? r : { logged: r.saved === true, ...r }

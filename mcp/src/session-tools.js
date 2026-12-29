@@ -6,7 +6,8 @@
    The rules of applying are frontend/src/lib/session-ops.js, the same code the phone runs: it is
    run here on a copy first, so a mistake is answered at once and dry_run shows what would happen. */
 import { z } from 'zod'
-import { entryView, withCustomsIndexed, userToday } from './tools.js'
+import { entryView, withCustomsIndexed } from './tools.js'
+import { userToday } from './clock.js'
 import { getState, currentProfile } from './state.js'
 import { apiConfig, apiFetch, profilePaths } from './api-client.js'
 import { budget, checkOwner, writeProfile, idemOf, problemsAnswer, needConfirm, fail } from './write-core.js'
@@ -92,29 +93,40 @@ export const getActiveSession = {
 
 /* ---------- sending ---------- */
 
-/** Each operation with `base`: what this side saw. The phone keeps the user's value where it differs. */
-export function withBase(session, ops, S) {
-  const doneIn = e => (e.sets || []).filter(s => s.done).length
-  return ops.map(o => {
-    const e = findEntry(session, o.eid)
-    if (!e) return o
-    const row = findSet(e, o.sid)
-    if (row) return { ...o, base: readSet(S, e, row) }
-    switch (o.op) {
-      case 'exercise_replace': case 'exercise_remove': return { ...o, base: { exercise: e.id, done: doneIn(e) } }
-      case 'exercise_update': return { ...o, base: { note: e.note || null } }
-      case 'set_add': case 'set_count': return { ...o, base: { count: workSetCount(e) } }
-      case 'rest_set': return { ...o, base: { seconds: ownExerciseRest(e.target) } }
-      default: return o
+// What an operation is about, as it is in `session`: weights in the profile's unit, as the operations are.
+function baseOf(session, o, S) {
+  const e = findEntry(session, o.eid)
+  if (!e) return o
+  const row = findSet(e, o.sid)
+  if (row) return { ...o, base: readSet(S, e, row) }
+  switch (o.op) {
+    // The sets still to do go with the exercise, so a number the user put in one of them meanwhile counts too.
+    case 'exercise_replace': case 'exercise_remove': {
+      const sets = (e.sets || []).map(s => ({ sid: s.sid, ...readSet(S, e, s) }))
+      return { ...o, base: { exercise: e.id, done: (e.sets || []).filter(s => s.done).length, sets: sets.filter(s => !s.done) } }
     }
-  })
+    case 'exercise_update': return { ...o, base: { note: e.note || null } }
+    case 'set_add': case 'set_count': return { ...o, base: { count: workSetCount(e) } }
+    case 'rest_set': return { ...o, base: { seconds: ownExerciseRest(e.target) } }
+    default: return o
+  }
+}
+/** Each operation with `base`: what this side saw. The phone keeps the user's value where it differs.
+    An operation after another of the same call is about what that one leaves, not a value the user changed. */
+export function withBase(session, ops, S) {
+  const copy = { ...S, active: structuredClone(session) }
+  return withCustomsIndexed(S, () => ops.map(o => {
+    const op = baseOf(copy.active, o, S)
+    applySessionBatch(copy, { id: 'base', ops: [op], sessionId: session.id })
+    return op
+  }))
 }
 
 const result = async (l, id, wait) => (await l.get(`${l.path}/ops?id=${encodeURIComponent(id)}&wait_ms=${wait}`)).body
 
 const PHONE = {
   queued: 'Sent, but the phone has not answered yet: it applies this when openGym is open and connected. Do not send it again and do not tell the user it is done. Ask get_active_session with this operation_id.',
-  delivered: 'The phone has it but has not said it is applied. Do not send it again. Ask get_active_session with this operation_id.',
+  delivered: 'The phone has it but has not applied it yet: a change of the exercises waits while a sheet is open there or a circuit is running. Do not send it again and do not tell the user it is done. Ask get_active_session with this operation_id.',
   applied: 'The phone applied it.',
   partial: 'The phone applied a part. What it left alone, and why, is in `left_alone`: kept_user_value means the user did or typed that set themselves, and that stays.',
   rejected: 'The phone did not apply it; nothing changed. The reason is in `left_alone`.',
@@ -218,9 +230,10 @@ export const updateActiveSession = {
     'Call get_active_session first and pass its eid, sid and session_revision (as expected_revision).',
     OPS_TEXT,
     'Only here: rest_set {eid, seconds} the rest after each set of an exercise (0 for none, null for the default); set_count {eid, count} how many working sets it has; timer {action: "start"|"stop"|"skip"|"pause"|"resume"|"add", seconds?} the rest running on the screen.',
-    'Sets already done stay as they are (left_alone says set_done) unless you pass allow_done: true on that operation, and only when the user asked for exactly that. What the user did or typed in the meantime wins: those parts come back as kept_user_value.',
+    'Sets already done stay as they are (left_alone says set_done) unless you pass allow_done: true on that operation, and only when the user asked for exactly that. What the user did or typed in the meantime wins: those parts come back as kept_user_value; an exercise with such a set is not swapped or removed.',
+    'set_update with done: true ticks the set off but does not start the rest: add timer {action: "start"} if the user wants it.',
     'It changes this workout only. save_to_routine: true also changes the routine it came from, a separate save with its own answer in `routine`; only when the user says "from now on" or "in the template too".',
-    'Say it is done only when applied_on_phone is true. "queued" means the phone has not answered: check with get_active_session {operation_id}, do not send it again.',
+    'Say it is done only when applied_on_phone is true. "queued" means the phone has not answered, "delivered" that it waits there: swapping, adding, removing or moving exercises can wait while a sheet is open on the phone or a circuit is running. Check with get_active_session {operation_id}, do not send it again.',
   ].join(' '),
   schema: {
     operations: sessionOps,
@@ -340,7 +353,7 @@ const ending = (name, op, { description, ask, summary }) => ({
 })
 
 export const finishSession = ending('finish_session', 'finish', {
-  description: 'Finish the workout in progress and save it to the history, as the Finish button on the phone does: records and the next weights follow. Only when the user explicitly says they are done and asks to finish it: tell them how many sets are still open (dry_run shows it), then pass confirm: true. It is in the history once applied_on_phone is true.',
+  description: 'Finish the workout in progress and save it to the history, as the Finish button on the phone does: records and the next weights follow. Only when the user explicitly says they are done and asks to finish it: tell them how many sets are still open (dry_run shows it), then pass confirm: true. It is in the history once applied_on_phone is true. It cannot be undone: undo_last_change does not reopen a finished workout, only its record can be corrected (update_workout).',
   ask: 'The user asked to finish this workout now.', summary: 'Finish',
 })
 export const discardSession = ending('discard_session', 'discard', {

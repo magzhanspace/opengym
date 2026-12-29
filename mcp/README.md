@@ -122,7 +122,12 @@ It lives on the phone, not in the synced profile. A change is queued on the serv
 applies it when openGym is open and connected, by the rules of `frontend/src/lib/session-ops.js`:
 
 - A set you ticked off stays, unless you asked for exactly that (`allow_done`).
-- A set you changed or are typing in keeps your value; the rest of the request still applies.
+- A set you changed or are typing in keeps your value; the rest of the request still applies. An
+  exercise with such a set is neither swapped nor removed.
+- Ticking a set off this way does not start the rest timer; that is an operation of its own.
+- Swapping, adding, removing or moving exercises can wait (`delivered`) while a sheet is open on the
+  phone or a circuit is running.
+- `finish_session` cannot be undone. The saved workout can be corrected with `update_workout`.
 - `applied_on_phone: true` is only ever the phone's own answer. Until then it is `queued`, and
   `get_active_session { operation_id }` tells what became of it.
 
@@ -140,7 +145,7 @@ sessions from the last session (`starts_from`). Ask `preview_session` before nam
 An exercise merged into another in the app (an exercise's details → Merge into…) reads as the one
 it went into everywhere, also in a workout another device logged against it before it synced.
 
-"Today" is the user's date by the time zone the app stamps on a reminder. A profile that holds none is
+"Today" and every clock time are the user's, by the time zone the app keeps in the profile. A profile that holds none is
 read by the server's clock, and then the answer carries `date_warning` with the date it took.
 
 Each tool returns JSON the LLM can format as it likes; structured fields (sets, dates, levels)

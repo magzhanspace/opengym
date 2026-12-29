@@ -100,6 +100,24 @@ describe.skipIf(!HAVE_API)('the workout in progress, assistant to phone', () => 
     expect(r.left_alone.map(p => [p.sid, p.reason])).toEqual([['a3', 'kept_user_value'], ['b1', 'kept_user_value']])
   })
 
+  test('an exercise with a set the user changed meanwhile is neither swapped nor removed', async () => {
+    await ai('get_active_session')
+    // On the phone, not reported yet.
+    sets('e2')[1].r = 9
+    const r = await ai('update_active_session', { operations: [{ op: 'exercise_replace', eid: 'e2', exercise: '0289' }] })
+    expect(tel.S.active.entries.map(e => e.id)).toEqual(['0025', '0294'])
+    expect(r).toMatchObject({ saved: false, status: 'rejected', changed: [], left_alone: [{ eid: 'e2', reason: 'kept_user_value' }] })
+  })
+
+  test('operations of one call that touch the same set and exercise do not stand in each other\'s way', async () => {
+    const operations = [{ op: 'set_update', eid: 'e1', sid: 'a3', weight: 90 }, { op: 'set_update', eid: 'e1', sid: 'a3', weight: 80 }, { op: 'set_add', eid: 'e1', weight: 60, reps: 8 }, { op: 'set_count', eid: 'e1', count: 5 }, { op: 'set_update', eid: 'e2', sid: 'b2', weight: 14 }, { op: 'exercise_replace', eid: 'e2', exercise: '0289' }]
+    expect((await ai('update_active_session', { operations, dry_run: true })).left_alone).toBeUndefined()
+    expect(await ai('update_active_session', { operations })).toMatchObject({ status: 'applied', applied_on_phone: true })
+    expect(sets('e1')).toHaveLength(5)
+    expect(sets('e1')[2].w).toBe(80)
+    expect(tel.S.active.entries[1].id).toBe('0289')
+  })
+
   test('a workout that moved on is a conflict with what is there now', async () => {
     const seen = await ai('get_active_session')
     sets('e1')[2].done = true

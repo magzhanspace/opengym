@@ -3,6 +3,7 @@
    volume, confirmed weights, the sync stamp); the save is write-core.js. */
 import { z } from 'zod'
 import { isoDate, workoutView, withCustomsIndexed } from './tools.js'
+import { userToday } from './clock.js'
 import { apiConfig, apiFetch, profilePaths } from './api-client.js'
 import { writeProfile, writeFields, needConfirm, problemsAnswer, fail } from './write-core.js'
 import { workoutOps, OPS_TEXT } from './op-schema.js'
@@ -22,9 +23,13 @@ function patch(tool, params, { env, fetchImpl, id, fieldsOf, summary }) {
     change: (S, { now }) => {
       const fields = fieldsOf(S)
       if (fields.problems) return fields
-      const r = withCustomsIndexed(S, () => patchWorkout(S, id, fields, { now, unit: params.unit || (S.unit === 'lb' ? 'lb' : 'kg') }))
-      if (r.problems) return r
+      const { zone, note } = userToday(S, now)
+      // Only a clock time needs the zone: a day moves by whole days without one.
+      const notes = fields.start !== undefined ? note : {}
+      const r = withCustomsIndexed(S, () => patchWorkout(S, id, fields, { now, unit: params.unit || (S.unit === 'lb' ? 'lb' : 'kg'), ...(zone ? { tz: zone } : {}) }))
+      if (r.problems) return { ...r, notes }
       return {
+        notes,
         summary: summary(r.workout), changed: r.changes || [], unchanged: !(r.changes || []).length,
         shown: { workout_id: r.workout.id, date: r.workout.d }, full: { workout: workoutView(r.workout, S) }, trail: `(workout ${r.workout.id})`,
       }
@@ -45,7 +50,7 @@ export const updateWorkout = {
   schema: {
     workout_id: workoutId,
     date: isoDate().optional().describe('Move it to this day (YYYY-MM-DD), not in the future.'),
-    start: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'HH:MM, 24 h').optional(),
+    start: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'HH:MM, 24 h').optional().describe('When it began, HH:MM on the user\'s clock.'),
     duration_min: z.number().min(1).max(1440).optional(),
     name: z.string().max(80).nullable().optional(),
     note: z.string().max(500).nullable().optional(),
@@ -109,11 +114,11 @@ export const deleteWorkout = {
     if (p.confirm !== true) return needConfirm('deleting a workout')
     return writeProfile({
       tool: 'delete_workout', params: p, env, fetchImpl, current: currentWorkout(p.workout_id),
-      change: S => {
+      change: (S, { now }) => {
         const w = find(S, p.workout_id)
         if (!w) return noWorkout(p.workout_id)
         const view = workoutView(w, S)
-        const r = withCustomsIndexed(S, () => removeWorkout(S, p.workout_id))
+        const r = withCustomsIndexed(S, () => removeWorkout(S, p.workout_id, { now }))
         if (r.problems) return r
         return {
           summary: `Deleted the workout ${titleOf(w)}`,
@@ -125,7 +130,8 @@ export const deleteWorkout = {
   },
 }
 
-/** The deleted workout as the server's journal kept it, or null. */
+/** The deleted workout as the server's journal kept it, { value, exWeights? }, or null. `exWeights` are
+    the kept weights that went with it; without them putWorkoutBack takes the workout's own records. */
 async function deletedWorkout(cfg, id, opts) {
   let r
   try { r = await apiFetch(cfg, `${profilePaths(cfg).changes}?deleted=1&limit=200`, opts) } catch (e) {
@@ -133,7 +139,7 @@ async function deletedWorkout(cfg, id, opts) {
     throw e
   }
   // Newest first: a workout deleted twice comes back as it was the last time.
-  return (r.body?.deleted || []).find(d => d.key === 'workouts' && d.value?.id === id)?.value || null
+  return (r.body?.deleted || []).find(d => d.key === 'workouts' && d.value?.id === id) || null
 }
 
 export const restoreWorkout = {
@@ -144,11 +150,11 @@ export const restoreWorkout = {
     const kept = await deletedWorkout(apiConfig(env), p.workout_id, fetchImpl ? { fetchImpl } : {})
     return writeProfile({
       tool: 'restore_workout', params: p, env, fetchImpl, current: currentWorkout(p.workout_id),
-      change: S => {
+      change: (S, { now }) => {
         const here = find(S, p.workout_id)
         if (here) return { summary: '', changed: [], unchanged: true, shown: { workout_id: here.id, date: here.d } }
         if (!kept) return { problems: [{ code: 'not_found', field: 'workout_id', problem: 'no deleted workout with this id in the last 90 days', hint: 'list_changes {deleted: true} shows what can come back' }] }
-        const r = withCustomsIndexed(S, () => putWorkoutBack(S, structuredClone(kept)))
+        const r = withCustomsIndexed(S, () => putWorkoutBack(S, structuredClone(kept.value), { now, exWeights: kept.exWeights }))
         if (r.problems) return r
         const view = workoutView(r.workout, S)
         return {

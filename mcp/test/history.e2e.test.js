@@ -96,6 +96,22 @@ describe.skipIf(!HAVE_API)('correcting the history', () => {
     expect((await ai('log_workout', { ...args, date: '2026-10-29' })).error).toMatch(/EIDEMPOTENCY/)
   })
 
+  test('start is on the user\'s clock, or with a warning when the profile holds no zone', async () => {
+    const before = saved('w1').start
+    const bare = await ai('update_workout', { workout_id: 'w1', start: '07:15', dry_run: true })
+    expect(bare.date_warning).toContain('no time zone')
+    expect((await ai('update_workout', { workout_id: 'w1', note: 'n', dry_run: true })).date_warning).toBeUndefined()
+    await srv.appSave(UID, S => { S.tz = 'Asia/Almaty' })
+    const r = await ai('update_workout', { workout_id: 'w1', start: '07:15' })
+    expect(r.saved).toBe(true)
+    expect(r.date_warning).toBeUndefined()
+    expect(saved('w1').start).toBe(Date.parse('2026-10-13T07:15:00+05:00'))
+    expect((await ai('get_workout', { workout_id: 'w1' })).start).toBe('07:15')
+    expect((await ai('undo_last_change', { confirm: true, change_id: r.change_id })).saved).toBe(true)
+    expect(saved('w1').start).toBe(before)
+    await srv.appSave(UID, S => { delete S.tz })
+  })
+
   test('delete needs the yes, is listed, and comes back whole', async () => {
     const before = saved('w3')
     expect((await ai('delete_workout', { workout_id: 'w3' })).error).toMatch(/confirm/)
@@ -109,6 +125,25 @@ describe.skipIf(!HAVE_API)('correcting the history', () => {
     // The removal on record is marked as taken back (a negative time, sync-merge.js), so no device takes it out again.
     expect(srv.stored(UID).deleted?.workouts?.w3 ?? -1).toBeLessThan(0)
     expect((await ai('list_changes', { deleted: true })).deleted).toEqual([])
+  })
+
+  test('a deleted workout that held the working weight gives it back exactly', async () => {
+    const S = srv.stored(UID)
+    const day = saved('w2').d, kept = Object.fromEntries(Object.entries(S.exWeights).filter(([, v]) => v.d === day))
+    expect(Object.keys(kept).length).toBeGreaterThan(0)
+    await ai('delete_workout', { workout_id: 'w2', confirm: true })
+    expect(srv.stored(UID).exWeights).not.toEqual(S.exWeights)
+    expect((await ai('restore_workout', { workout_id: 'w2' })).saved).toBe(true)
+    expect(srv.stored(UID).exWeights).toEqual(S.exWeights)
+  })
+
+  test('a token for workouts alone knows the user\'s day as well', async () => {
+    await srv.appSave(UID, S => { S.tz = 'Pacific/Kiritimati' })
+    const only = await srv.assistant((await srv.token(UID, { workouts: 'apply' })).token)
+    const r = await only('log_workout', { dry_run: true, exercises: [{ exercise: '0294', sets: [{ reps: 12, weight: 14 }] }] })
+    expect(r.date_warning).toBeUndefined()
+    expect(r.would_log.date).toBe(new Intl.DateTimeFormat('en-CA', { timeZone: 'Pacific/Kiritimati' }).format(new Date()))
+    await srv.appSave(UID, S => { delete S.tz })
   })
 
   test('undo takes back the assistant\'s last change, not a later edit of the user', async () => {

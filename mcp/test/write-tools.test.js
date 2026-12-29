@@ -48,6 +48,65 @@ const DOC = () => ({ unit: 'kg', workouts: [], routines: [{ id: 'r1', name: 'Pus
 const CURLS = { exercises: [{ exercise: 'dumbbell curl', sets: [{ reps: 12, weight: 12 }, { reps: 12, weight: 12 }, { reps: 10, weight: 12, failure: true }] }] }
 const call = (params, env = api.env) => logWorkout.handler(params, { env })
 
+// The server in UTC, the user in Almaty (UTC+5) at 01:30 on the 29th: still the 28th here.
+describe('the day and the hour are the user\'s, not the server\'s', () => {
+  const TZ = process.env.TZ
+  beforeEach(async () => {
+    process.env.TZ = 'UTC'
+    vi.useFakeTimers({ now: Date.parse('2026-12-28T20:30:00Z'), toFake: ['Date'] })
+    api = await stubApi({ ...DOC(), tz: 'Asia/Almaty' })
+  })
+  afterEach(() => { vi.useRealTimers(); if (TZ === undefined) delete process.env.TZ; else process.env.TZ = TZ })
+  const saved = () => api.doc.workouts.at(-1)
+
+  test('without a date it is the user\'s today, ended now, begun after their midnight', async () => {
+    const r = await call(CURLS)
+    expect(r).toMatchObject({ logged: true, date: '2026-12-29' })
+    expect(r.date_warning).toBeUndefined()
+    expect(saved()).toMatchObject({ d: '2026-12-29', end: Date.parse('2026-12-28T20:30:00Z') })
+    expect(saved().start).toBeGreaterThanOrEqual(Date.parse('2026-12-28T19:00:00Z'))
+    expect(api.doc.exWeights['0294'].d).toBe('2026-12-29')
+    // The process's own zone is back.
+    expect(process.env.TZ).toBe('UTC')
+    expect(new Date().getHours()).toBe(20)
+  })
+
+  test('start is on their clock, there and back; 18:00 of a past day too', async () => {
+    const r = await call({ ...CURLS, start: '00:40', duration_min: 30 })
+    expect(r).toMatchObject({ logged: true, date: '2026-12-29', start: '00:40' })
+    expect(saved().start).toBe(Date.parse('2026-12-28T19:40:00Z'))
+    const past = await call({ ...CURLS, date: '2026-12-27' })
+    expect(past.start).toBe('18:00')
+    expect(api.doc.workouts.find(w => w.d === '2026-12-27').start).toBe(Date.parse('2026-12-27T13:00:00Z'))
+    expect((await call({ ...CURLS, start: '01:45' })).problems[0]).toMatchObject({ field: 'start', problem: 'is later than now' })
+  })
+
+  test('no zone in the profile: the server\'s day, and the answer names it', async () => {
+    delete api.doc.tz
+    for (const r of [await call({ ...CURLS, dry_run: true }), await call(CURLS), await call(CURLS), await call({ ...CURLS, start: '23:00' })]) {
+      expect(r.date_warning).toContain('2026-12-28')
+      expect(r.date_warning).toContain('UTC')
+    }
+    expect(saved().d).toBe('2026-12-28')
+  })
+})
+
+describe('the body weight and the gym of a logged session', () => {
+  beforeEach(async () => { api = await stubApi({ ...DOC(), equipProfiles: [{ id: 'g1', name: 'Iron Hall' }] }) })
+
+  test('are saved with it, in the profile\'s unit, and read back', async () => {
+    const r = await call({ ...CURLS, bodyweight: 176, unit: 'lb', gym: 'iron hall' })
+    expect(r).toMatchObject({ logged: true, bodyweight: 79.8, gym: 'Iron Hall' })
+    expect(api.doc.workouts[0]).toMatchObject({ bw: 79.8, gym: { id: 'g1', name: 'Iron Hall' } })
+  })
+  test('a gym the profile does not have is a question with the ones it has', async () => {
+    const r = await call({ ...CURLS, gym: 'Nowhere' })
+    expect(r.logged).toBe(false)
+    expect(r.problems).toEqual([expect.objectContaining({ field: 'gym', candidates: [{ id: 'g1', name: 'Iron Hall' }] })])
+    expect(api.puts).toHaveLength(0)
+  })
+})
+
 describe('log_workout writes through the server', () => {
   beforeEach(async () => { api = await stubApi(DOC()) })
 

@@ -5,6 +5,7 @@ import http from 'node:http'
 import { writeProfile, idemOf, _resetWriteWindow } from '../src/write-core.js'
 import { updateRoutineTool, createRoutineTool, routineChanges } from '../src/routine-tools.js'
 import { logWorkout } from '../src/write-tools.js'
+import { restoreWorkout } from '../src/workout-tools.js'
 import { missingOf, toolAllowed, TOOL_NEEDS, instructionsFor, scopeAnswer, scopeError } from '../src/access.js'
 import { ALL_TOOLS } from '../src/server.js'
 
@@ -19,7 +20,7 @@ async function stub(doc, { journal = true } = {}) {
     const send = (code, body) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)) }
     const url = new URL(req.url, 'http://x')
     if (url.pathname === '/api/me') return send(200, { user: { id: 'u1', name: 'Ana' } })
-    if (url.pathname === '/api/changes' && journal) return send(200, { changes: s.changes.filter(c => c.idem?.key === url.searchParams.get('idem')) })
+    if (url.pathname === '/api/changes' && journal) return send(200, { deleted: s.deleted || [], changes: s.changes.filter(c => c.idem?.key === url.searchParams.get('idem')) })
     if (url.pathname === '/api/data' && req.method === 'GET') return send(200, { state: s.doc, rev: s.rev })
     if (url.pathname === '/api/data') {
       let raw = ''
@@ -58,6 +59,22 @@ describe('one path for every write', () => {
     expect(r).toMatchObject({ saved: false, dry_run: true, revision: 7, changed: [{ what: 'name', before: 'Push', after: 'Press' }], would_save: { routine: { name: 'Press' } } })
     expect(api.puts).toHaveLength(0)
     expect(api.doc.routines[0].name).toBe('Push')
+  })
+
+  test('a deleted workout comes back with the kept weights that went with it, where the journal has them', async () => {
+    // 100 kg that day, held at 105 by hand since: the workout alone would only say 100.
+    const value = { id: 'w9', d: '2026-10-20', start: 1, end: 2, name: 'Push', prs: ['0025'], entries: [{ id: '0025', sets: [{ w: 100, r: 5, done: true }], topW: 100, target: { id: '0025' } }] }
+    const row = { key: 'workouts', id: 'w9', at: 1, value }
+    api.deleted = [{ ...row, exWeights: { '0025': { w: 105, d: '2026-10-20' } } }]
+    const r = await restoreWorkout.handler({ workout_id: 'w9' }, { env: api.env })
+    expect(r).toMatchObject({ saved: true, workout_id: 'w9' })
+    expect(api.doc.exWeights['0025']).toEqual({ w: 105, d: '2026-10-20' })
+    // A server that does not keep them: the workout's own record.
+    api.server.close()
+    api = await stub(DOC())
+    api.deleted = [row]
+    expect((await restoreWorkout.handler({ workout_id: 'w9' }, { env: api.env })).saved).toBe(true)
+    expect(api.doc.exWeights['0025']).toEqual({ w: 100, d: '2026-10-20' })
   })
 
   test('nothing to change is not a save', async () => {

@@ -3,6 +3,7 @@
    ISO dates are validated on the way in; the handlers never see 'yesterday'. */
 import { z } from 'zod'
 import { getState, getUser } from './state.js'
+import { userToday, hhmm } from './clock.js'
 import { setNoteOf } from '../../frontend/src/lib/set-notes.js'
 import { setTagCell } from '../../frontend/src/lib/set-tags.js'
 import { speedUnitOf } from '../../frontend/src/lib/speed.js'
@@ -14,7 +15,7 @@ import {
 } from '../../frontend/src/lib/history.js'
 import { queueView } from '../../frontend/src/lib/queue.js'
 import { deriveSessionName } from '../../frontend/src/lib/session-merge.js'
-import { daySource, profileToday } from '../../frontend/src/lib/day-plan.js'
+import { daySource } from '../../frontend/src/lib/day-plan.js'
 import { exOr, registerCustom, allExercises, searchScore, CATEGORIES } from '../../frontend/src/lib/exercises.js'
 import { isWarmupRow, isFailureSet } from '../../frontend/src/lib/workout-model.js'
 import {
@@ -36,14 +37,7 @@ import { withIds } from '../../frontend/src/lib/session-ids.js'
 // through the same local-noon construction the handlers use and insist it comes back unchanged;
 // as a zod refine that is a -32602 at the SDK boundary instead of a confident wrong answer.
 const localIso = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0')
-/** The user's own date, { today, tz }, and in `note` what an answer adds when the profile holds no
-    time zone and the date is only this server's: the server may already be, or still be, on another day. */
-export function userToday(S, now = Date.now()) {
-  const { today, tz, from } = profileToday(S, { now })
-  return { today, tz, note: from === 'machine' ? { date_warning: `The profile holds no time zone, so today is taken as ${today} from the server's clock (${tz}). For the user it may be another day: say the date and check it with them.` } : {} }
-}
 const todayIso = S => userToday(S).today
-const hhmm = t => { const d = new Date(t); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0') }
 export const isoDate = () => z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'must be YYYY-MM-DD').refine(
   v => { const d = new Date(v + 'T12:00:00'); return !Number.isNaN(d.getTime()) && localIso(d) === v },
   { message: 'not a date the calendar has (YYYY-MM-DD)' }
@@ -355,7 +349,7 @@ export function workoutView(stored, S) {
   return {
     id: w.id || null,
     date: w.d,
-    start: w.start ? hhmm(w.start) : null,
+    start: w.start ? hhmm(w.start, userToday(S).tz) : null,
     routine_id: w.routineId || null,
     routine_name: w.name || null,
     unit: S.unit || 'kg',
