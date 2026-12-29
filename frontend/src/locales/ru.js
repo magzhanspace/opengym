@@ -5497,5 +5497,5 @@ export default {
   "Shown beside the goal in the workout. You still rate each set yourself.": "Видно рядом с целью на тренировке. Каждый подход ты по-прежнему оцениваешь сам.",
   // fork: the right to exercise settings and gyms (lib/scope-labels.js)
   "Exercise settings & gyms": "Настройки упражнений и залы",
-  "See reads. Change directly also writes, over the exact version it read. Delete entries works for what it may change. Exercise settings & gyms covers how a weight is counted, names, favourites and the equipment of your gyms.": "Смотреть только читает. Менять сразу ещё и записывает, поверх именно той версии, что прочитал. Удаление записей работает там, где можно менять. Настройки упражнений и залы: как считать вес, названия, избранное и оборудование ваших залов.",
+  "See reads. Change directly also writes, over the exact version it read. Delete entries works for what it may change. Exercise settings & gyms covers how a weight is counted, names, favourites and the equipment of your gyms.": "Смотреть только читает. Менять сразу ещё и записывает, поверх именно той версии, что прочитал. Удаление записей работает там, где можно менять. Настройки упражнений и залы: как считать вес, названия, избранное и оборудование твоих залов.",
 }
