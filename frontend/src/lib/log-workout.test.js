@@ -3,6 +3,7 @@ import { buildLoggedWorkout, appendLoggedWorkout, resolveExercise, findDuplicate
 import { setLabel, workoutVolume, setsDone } from './history.js'
 import { best1RM } from './onerm.js'
 import { mergeStates, stampChange } from './sync-merge.js'
+import { ensureIds } from './session-ids.js'
 
 // Pinned to an evening, local time, so "today" and "now" mean the same thing on every machine.
 const NOW = new Date('2026-10-20T19:30:00').getTime()
@@ -420,4 +421,37 @@ describe('cardio (#942): minutes at a speed, as a cardio set finished on the pho
     const b = build(profile(), { date: TODAY, exercises: [{ exercise: 'treadmill', sets: [{ minutes: 21 }] }] }).workout.id
     expect(a).not.toBe(b)
   })
+})
+
+describe('body weight and gym of the session', () => {
+  const gyms = { equipProfiles: [{ id: 'g1', name: 'Home' }, { id: 'g2', name: 'Big gym' }], exGym: { '0294': { split: true, brands: { g2: 'Technogym' } } } }
+  it('are kept on the workout: the weight in the profile unit, the gym by name or id, with its brand', () => {
+    const w = build(profile(gyms), curls({ unit: 'lb', bodyweight: 176, gym: 'big gym' })).workout
+    expect(w).toMatchObject({ bw: 79.8, gym: { id: 'g2', name: 'Big gym' } })
+    expect(w.entries[0].brand).toBe('Technogym')
+    expect(build(profile(gyms), curls({ gym: 'g1' })).workout.gym).toEqual({ id: 'g1', name: 'Home' })
+  })
+  it('a gym nobody has and a body weight nobody weighs are questions', () => {
+    const r = build(profile(gyms), curls({ bodyweight: 0, gym: 'Mars' }))
+    expect(r.problems).toEqual([
+      { field: 'bodyweight', problem: expect.any(String) },
+      { field: 'gym', problem: expect.any(String), candidates: [{ id: 'g1', name: 'Home' }, { id: 'g2', name: 'Big gym' }] },
+    ])
+  })
+  it('without them the workout and its id are what they always were', () => {
+    const w = build(profile(gyms), curls()).workout
+    expect(w.id).toBe('mwe0qrmj72ea')
+    expect(w.bw).toBe(null)
+    expect(w).not.toHaveProperty('gym')
+    expect(build(profile(gyms), curls({ gym: 'g1' })).workout.id).not.toBe(w.id)
+  })
+})
+
+it('a session whose rows have ids is the same session described again', () => {
+  const S = profile()
+  const built = build(S, curls({ name: 'Arms' }))
+  ensureIds(built.workout)
+  appendLoggedWorkout(S, built, { now: NOW })
+  expect(S.workouts[0].entries[0].sets[0].sid).toBeTruthy()
+  expect(appendLoggedWorkout(S, build(S, curls()), { now: NOW })).toMatchObject({ added: false, reason: 'duplicate' })
 })
