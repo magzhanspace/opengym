@@ -234,6 +234,90 @@ describe('the list of exercises', () => {
     const plain = x => JSON.parse(JSON.stringify(x, (k, v) => (['weightOrigin', 'at', 'topW'].includes(k) || (k === 'cur' ) ? undefined : v)))
     expect(plain(sessionSnapshot(S))).toEqual(plain(before))
   })
+  it('takes back a set that was added as done, and leaves it once it was changed or unticked', () => {
+    const plank = () => state([{ id: PLANK, target: { mode: 'time', sets: 1, sec: 30, perSide: true }, sets: ['L', 'R'].map(side => ({ sec: 30, w: 0, done: false, side })) }])
+    const sided = () => state([{ id: BENCH, target: target(1, 8, 12), sets: [makeSideSet(row(12, 8))] }])
+    for (const make of [two, plank, sided]) {
+      const S = make(), n = sets(S).length
+      const before = thereAndBack(S, { op: 'set_add', eid: 'e~0', done: true })
+      expect(sets(S)).toHaveLength(n)
+      expect(sessionSnapshot(S).entries[0].sets).toEqual(before.entries[0].sets)
+    }
+    for (const touch of [s => { s.r = 5 }, s => { s.done = false }]) {
+      const S = two(), { inverse } = run(S, { op: 'set_add', eid: 'e~0', done: true })
+      touch(sets(S)[3])
+      expect(run(S, inverse).parts[0].reason).toBe(KEPT)
+      expect(sets(S)).toHaveLength(4)
+    }
+  })
+  it('takes back an exercise that was added with a set done', () => {
+    const S = two()
+    thereAndBack(S, { op: 'exercise_add', exercise: CURL, sets: [{ weight: 10, reps: 12, done: true }, { weight: 10, reps: 12 }] })
+    expect(S.active.entries).toHaveLength(2)
+  })
+  it('puts a done set back in its place, there and back again', () => {
+    const S = two(), order = () => sets(S).map(s => s.sid)
+    expect(run(S, { op: 'set_move', eid: 'e~0', sid: 's~0.0', to: 2 }).parts[0].reason).toBe('set_done')
+    const res = run(S, { op: 'set_move', eid: 'e~0', sid: 's~0.0', to: 2, allow_done: true })
+    expect(order()).toEqual(['s~0.1', 's~0.2', 's~0.0'])
+    const back = run(S, res.inverse)
+    expect(back.status).toBe('applied')
+    expect(order()).toEqual(['s~0.0', 's~0.1', 's~0.2'])
+    expect(run(S, back.inverse).status).toBe('applied')
+    expect(order()).toEqual(['s~0.1', 's~0.2', 's~0.0'])
+  })
+  it('takes a grade off again where there was none, and leaves one the person set after it was taken off', () => {
+    const tread = Object.values(EXIDX).find(e => /treadmill/i.test(e.n) && e.bp === 'cardio').id
+    const make = extra => state([{ id: tread, target: { mode: 'cardio' }, sets: [{ min: 10, speed: 8, done: false, ...extra }] }])
+    const S = make()
+    thereAndBack(S, { op: 'set_update', eid: 'e~0', sid: 's~0.0', incline: 3, base: { incline: null } })
+    expect(sets(S)[0].incline).toBeUndefined()
+    const T = make({ incline: 2 }), { inverse } = run(T, { op: 'set_update', eid: 'e~0', sid: 's~0.0', incline: 0 })
+    sets(T)[0].incline = 5
+    expect(run(T, inverse).parts[0].reason).toBe(KEPT)
+  })
+  it('a set that stays where it is has nothing to take back', () => {
+    expect(run(two(), { op: 'set_move', eid: 'e~0', sid: 's~0.1', to: 1 })).toMatchObject({ status: 'applied', inverse: [] })
+  })
+  it('moves a hold per side as one set, whichever row is named, and puts it back', () => {
+    const three = (...done) => state([{ id: PLANK, target: { mode: 'time', sets: 3, sec: 30, perSide: true }, sets: ['L', 'R', 'L', 'R', 'L', 'R'].map((side, i) => ({ sec: 30, w: 0, done: done.includes(i), side })) }])
+    for (const sid of ['s~0.0', 's~0.1', 's~0.2', 's~0.3', 's~0.4', 's~0.5']) for (const to of [0, 1, 2, 3, 4]) for (const done of [[], [0], [1], [2, 3], [5]]) {
+      const S = three(...done), was = sets(S).map(s => s.sid)
+      const at = Math.floor(was.indexOf(sid) / 2) * 2, own = done.some(i => i === at || i === at + 1)
+      if (own) {
+        expect(run(S, { op: 'set_move', eid: 'e~0', sid, to }).parts[0].reason).toBe('set_done')
+        expect(sets(S).map(s => s.sid)).toEqual(was)
+      }
+      const res = run(S, { op: 'set_move', eid: 'e~0', sid, to, allow_done: true })
+      expect(res.status).toBe('applied')
+      const back = res.inverse.length ? run(S, res.inverse) : null
+      expect([sid, to, done, back?.parts.filter(p => p.status !== 'applied') ?? []]).toEqual([sid, to, done, []])
+      expect([sid, to, done, sets(S).map(s => s.sid)]).toEqual([sid, to, done, was])
+    }
+  })
+  it('does not move a hold when its other side has the keyboard in it or was ticked since', () => {
+    const hold = () => state([{ id: PLANK, target: { mode: 'time', sets: 2, sec: 30, perSide: true }, sets: ['L', 'R', 'L', 'R'].map(side => ({ sec: 30, w: 0, done: false, side })) }])
+    const op = { op: 'set_move', eid: 'e~0', sid: 's~0.1', to: 2, allow_done: true, base: { done: false, sets: [{ sid: 's~0.0', done: false }, { sid: 's~0.1', done: false }] } }
+    expect(run(hold(), op).status).toBe('applied')
+    expect(run(hold(), op, { focus: [{ eid: 'e~0', sid: 's~0.0' }] }).parts[0].reason).toBe(KEPT)
+    const S = hold()
+    sets(S)[0].done = true
+    expect(run(S, op).parts[0].reason).toBe(KEPT)
+    // Ticked after the move: the way back leaves it too.
+    const T = hold(), res = run(T, op)
+    sets(T).find(s => s.sid === 's~0.0').done = true
+    expect(run(T, res.inverse).parts[0].reason).toBe(KEPT)
+  })
+  it('gives a drop set and a rest-pause set back as what they were', () => {
+    for (const extra of [{ type: 'dropset', drops: [{ w: 40, r: 6 }] }, { type: 'restpause', clusters: [{ r: 3, restSec: 15 }] }]) {
+      for (const op of [{ op: 'set_remove', eid: 'e~0', sid: 's~0.2' }, { op: 'set_count', eid: 'e~0', count: 2 }, { op: 'exercise_remove', eid: 'e~0', allow_done: true }]) {
+        const S = two()
+        Object.assign(sets(S)[2], extra)
+        thereAndBack(S, op)
+        expect(sets(S)[2]).toMatchObject(extra)
+      }
+    }
+  })
   it('does not take back a set the person has done since', () => {
     const S = two()
     const { inverse } = run(S, { op: 'set_add', eid: 'e~0' })
@@ -376,6 +460,24 @@ describe('an exercise whose sets the person changed since they were read', () =>
     expect(run(L, swap(L, 0, both)).parts[0].reason).toBe(KEPT)
     sets(L)[0].sides.R.done = false
     expect(run(L, swap(L, 0, both)).status).toBe('applied')
+  })
+  it('tells a 0 the person typed from nothing: RIR 0 is not the RIR nobody gave', () => {
+    const S = two()
+    sets(S)[1].rir = 0
+    expect(run(S, { op: 'set_update', eid: 'e~0', sid: 's~0.1', rpe: 9, base: { rir: null, rpe: null, done: false } }).parts[0].reason).toBe(KEPT)
+    expect(sets(S)[1]).toMatchObject({ rir: 0 })
+    // Seen as 0 it is no change, and the other way round it is one.
+    expect(run(S, { op: 'set_update', eid: 'e~0', sid: 's~0.1', rpe: 9, base: { rir: 0, rpe: null, done: false } }).status).toBe('applied')
+    expect(run(two(), { op: 'set_update', eid: 'e~0', sid: 's~0.1', rir: 2, base: { rir: 0, rpe: null, done: false } }).parts[0].reason).toBe(KEPT)
+    // The numbers of a set as well: no reps yet, and none managed.
+    for (const [key, field] of [['w', 'weight'], ['r', 'reps']]) {
+      const T = two()
+      sets(T)[1][key] = 0
+      expect([field, run(T, { op: 'set_update', eid: 'e~0', sid: 's~0.1', [field]: 5, base: { [field]: null } }).parts[0].reason]).toEqual([field, KEPT])
+    }
+    // No grade is a grade of 0.
+    const C = state([{ id: BENCH, target: { mode: 'cardio' }, sets: [{ min: 10, speed: 8, done: false }] }])
+    for (const incline of [0, null]) expect(run(C, { op: 'set_update', eid: 'e~0', sid: 's~0.0', minutes: 10, incline: 0, base: { minutes: 10, incline } }).parts[0].reason).not.toBe(KEPT)
   })
   it('stays when a note, a tag or bands were put on a set, changed or taken off after that', () => {
     const marks = { note: ['grip slipped', 'left felt odd'], tag: ['red', 'blue'], bands: [['b1'], ['b1', 'b2']] }
