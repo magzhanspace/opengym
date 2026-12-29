@@ -17,6 +17,7 @@ import { DEF, useStore } from './store/useStore.js'
 import { useUI } from './store/useUI.js'
 import { liveSessionActions } from './sheets.jsx'
 import { isoOf } from './lib/format.js'
+import { setLoadType } from './lib/load-type.js'
 import { act, HAVE_SERVERS, net, openApp, until, usePageNetwork } from './mcp-e2e.js'
 
 const OLD = '933fb38f9b8a1b20cef65d7aa3107ac5d772e3b9'
@@ -25,7 +26,7 @@ const has = (() => { try { execFileSync('git', ['cat-file', '-e', OLD + '^{commi
 const clone = v => JSON.parse(JSON.stringify(v))
 const day = n => { const d = new Date(); d.setHours(12, 0, 0, 0); d.setDate(d.getDate() + n); return isoOf(d) }
 const TODAY = day(0), TOMORROW = day(1)
-const BENCH = '0025', PRESS = '0426', ROW = '2265', PLATE_ROW = '2664'
+const BENCH = '0025', PRESS = '0426', ROW = '2265', PLATE_ROW = '2664', SQUAT = '0043', CAT_COW = '4580', PLANK = '0463', RUN = '3666', LEVER = '1029'
 const ALL = { workouts: 'apply', plans: 'apply', bodyweight: 'apply', measurements: 'apply', session: 'apply', delete: 'apply' }
 const DOC = () => ({
   ...clone(DEF), active: undefined, _rev: 5, _wid: 'w-seed', _ts: 1000, lang: 'en', unit: 'kg', sound: false, tz: Intl.DateTimeFormat().resolvedOptions().timeZone,
@@ -167,6 +168,80 @@ describe.skipIf(!HAVE_SERVERS || !has)('two versions around one profile, end to 
     const now = await ai('get_active_session')
     expect(now.state).toBe('unknown')
     expect(now.waiting.map(b => b.status)).toEqual(['queued'])
+  }, 40000)
+
+  /* What an exercise can be told since: exact warm-ups, a target per set, per side, a circuit, effort, how its weight counts. */
+  const FULL = { name: 'Full', exercises: [
+    { exercise: SQUAT, sets: 3, reps: 8, reps_min: 6, weight: 100, warmup_sets: [{ weight: 42.5, reps: 10 }], target_rir: 2, tempo: '3110', rest_sec: 120, increment: 5, policy: 'double' },
+    { exercise: BENCH, set_targets: [{ weight: 30, reps: 10 }, { weight: 50, reps: 10, rest_sec: 90 }, { weight: 70, reps: 10 }] },
+    { exercise: CAT_COW, seconds: 30, side: true, group: { id: 'a', type: 'circuit', rounds: 3, rest_sec: 60, gap_sec: 5 } },
+    { exercise: PLANK, seconds: 30, group: { id: 'a' } },
+    { exercise: RUN, minutes: 20, speed: 9, incline: 2 },
+  ] }
+  const full = d => d.routines.find(r => /^Full/.test(r.name))
+  const makeFull = async () => {
+    const r = await ai('create_routine', FULL)
+    expect(r.saved, JSON.stringify(r)).toBe(true)
+    const [squat, bench, cow] = full(stored()).ex
+    expect(squat).toMatchObject({ warmupRows: [{ w: 42.5 }], tRir: 2, tempo: '3-1-1-0', repsMin: 6 })
+    expect([bench.pyramidWeight, cow.sgCircuit.rounds]).toEqual([[30, 50, 70], 3])
+  }
+
+  it('the app of before opens and edits a routine with settings it does not know, and keeps them', async () => {
+    await serve()
+    ai = await srv.assistant((await srv.token('me', ALL)).token)
+    await makeFull()
+    await srv.appSave('me', s => { setLoadType(s, LEVER, 'per_side') })
+    const was = stored()
+    expect(was.loadType[LEVER].mode).toBe('per_side')
+    const O = () => old.useStore.getState().S
+    const oldSave = async fn => { old.useStore.getState().update(fn, false); await old.useStore.getState().pushState() }
+    old.useStore.setState({ S: clone(old.DEF), user: { id: 'me', name: 'me' }, ready: true })
+    await old.useStore.getState().pullState()
+    // It trains it: the warm-up opens close to the exact weight, the sets as they were targeted.
+    const { buildSessionEntries } = await import(/* @vite-ignore */ path.join(dir, 'frontend/src/lib/session-start.js'))
+    const entries = buildSessionEntries(O(), full(O()))
+    const [warm, work] = entries[0].sets
+    expect(Math.abs(warm.w - 42.5)).toBeLessThanOrEqual(2.5)
+    expect([warm.phase, work.w]).toEqual(['warmup', 100])
+    expect(entries[1].sets.map(s => [s.w, s.r])).toEqual([[30, 10], [50, 10], [70, 10]])
+    // It edits another exercise of the same routine, while the assistant changed the first one.
+    expect((await ai('update_routine', { routine_id: full(was).id, edit_exercises: [{ position: 1, target_rir: 1 }] })).saved).toBe(true)
+    const theirs = stored()
+    await oldSave(s => { s.restSec = 77 })
+    expect(stored().restSec).toBe(77)
+    expect(full(stored())).toEqual(full(theirs))
+    await oldSave(s => { const r = full(s); r.name = 'Full body'; r.ex[3].sec = 45 })
+    const now = full(stored())
+    expect([now.name, now.ex[3].sec]).toEqual(['Full body', 45])
+    expect(now.ex.map((x, i) => (i === 3 ? { ...x, sec: 30 } : x))).toEqual(full(theirs).ex)
+    expect(stored().loadType).toEqual(was.loadType)
+  }, 40000)
+
+  it('the server rolled back with such a routine: the new app and the assistant go on, forward again nothing is gone', async () => {
+    await serve()
+    ai = await srv.assistant((await srv.token('me', ALL)).token)
+    await makeFull()
+    app = await openApp({ App, useStore })
+    await save(s => { setLoadType(s, LEVER, 'per_side') })
+    const kept = d => [full(d).ex.slice(1), d.loadType[LEVER].mode], was = kept(stored()), data = srv.dir
+    await srv.stop({ keep: true })
+    await serve({ api: oldApi, dir: data })
+    ai = await srv.assistant((await srv.token('me', { workouts: 'apply', plans: 'apply' })).token)
+    await save(s => { s.restSec = 77 })
+    // An assistant on the old server sees and writes the plan; what it cannot see there stays.
+    const e = await ai('update_routine', { routine_id: full(stored()).id, edit_exercises: [{ position: 1, target_rir: null, target_rpe: 8 }] })
+    expect(e.saved, JSON.stringify(e)).toBe(true)
+    expect(full(stored()).ex[0]).toMatchObject({ tRpe: 8, warmupRows: [{ w: 42.5 }] })
+    expect(full(stored()).ex[0].tRir).toBeUndefined()
+    expect(kept(stored())).toEqual(was)
+    await srv.stop({ keep: true })
+    await serve({ dir: data })
+    await act(() => useStore.getState().pullState())
+    await save(s => { s.restSec = 78 })
+    expect(stored().restSec).toBe(78)
+    expect(kept(stored())).toEqual(was)
+    expect(full(S()).ex[0]).toMatchObject({ tRpe: 8, warmupRows: [{ w: 42.5 }] })
   }, 40000)
 
   it('an update of the app takes over from the old one: the same profile, and the live channel begins', async () => {

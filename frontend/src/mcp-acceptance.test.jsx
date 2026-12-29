@@ -1,7 +1,6 @@
 // @vitest-environment happy-dom
 // What the assistant's tools were built to do, criterion by criterion: the whole app, the real
 // api/server.js on a temp data directory, and the real MCP server with a scoped token (mcp-e2e.js).
-// Criterion 6 (a routine per side without a progression) belongs to the next stage.
 import fs from 'node:fs'
 import path from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -19,7 +18,7 @@ import { isoOf } from './lib/format.js'
 import { effectiveRoutineIds } from './lib/history.js'
 import { act, HAVE_SERVERS, net, openApp, plainFetch, until, usePageNetwork } from './mcp-e2e.js'
 
-const BENCH = '0025', CURL = '0294', PRESS = '0426', ROW = '2265', PLATE_ROW = '2664'
+const CAT_COW = '4580', BENCH = '0025', CURL = '0294', PRESS = '0426', ROW = '2265', PLATE_ROW = '2664'
 const clone = v => JSON.parse(JSON.stringify(v))
 const day = n => { const d = new Date(); d.setHours(12, 0, 0, 0); d.setDate(d.getDate() + n); return isoOf(d) }
 const TODAY = day(0), TOMORROW = day(1)
@@ -231,6 +230,52 @@ describe.skipIf(!HAVE_SERVERS)('the acceptance criteria, app and assistant toget
     const days = (await ai('get_week_plan')).days
     expect(days.slice(0, 2).map(d => [d.date, d.planned_by])).toEqual([[TODAY, 'override'], [TOMORROW, 'weekday']])
   }, 30000)
+
+  it('criterion 6: a yoga circuit per side opens a week later as it was planned, rule named or not; the lift beside it grows', async () => {
+    await open()
+    const opened = () => S().active.entries.map(e => e.sets.map(s => (s.sides ? [s.sides.L.r, s.sides.R.r] : [s.side || '', s.sec ?? s.r])))
+    const load = () => S().active.entries[2].sets[0].w
+    for (const [name, rule] of [['Yoga', {}], ['Yoga, off', { policy: 'off' }]]) {
+      const made = await ai('create_routine', { name, verbose: true, exercises: [
+        { exercise: CAT_COW, reps: 8, side: true, ...rule, group: { id: 'flow', type: 'circuit', rounds: 3, rest_sec: 60, gap_sec: 5 } },
+        { exercise: CAT_COW, seconds: 30, side: true, ...rule, group: { id: 'flow' } },
+        { exercise: BENCH, sets: 3, reps: 5, weight: 60, policy: 'linear' },
+      ] })
+      expect(made.saved, JSON.stringify(made)).toBe(true)
+      const id = stored().routines.at(-1).id
+      await pull()
+      const start = async () => {
+        const r = await answer(ai('start_session', { routine_ids: [id] }))
+        expect(r, JSON.stringify(r)).toMatchObject({ status: 'applied' })
+        await until(() => S().active?.routineIds?.[0] === id && !!app.host.querySelector('.setrow, .circuit, [data-sid]'))
+      }
+      let first, from
+      for (const week of [2, 1, 0]) {
+        await start()
+        if (!first) { first = opened(); from = load() }
+        expect(opened(), name).toEqual(first)
+        if (week === 0) { expect(load()).toBeGreaterThan(from); break }
+        // Every side of every round done, and more than was asked.
+        await change(s => { for (const e of s.active.entries) for (const row of e.sets) {
+          if (row.sides) for (const x of Object.values(row.sides)) { x.r += 3; x.done = true }
+          else if (row.sec) row.sec += 15
+          row.done = true
+        } })
+        await until(async () => (await ai('finish_session', { confirm: true, dry_run: true })).would_finish?.sets_left === 0)
+        const r = await answer(ai('finish_session', { confirm: true }))
+        await until(async () => (await ai('get_active_session', { operation_id: r.operation_id })).status === 'applied')
+        expect(S().active).toBeNull()
+        // That was so many weeks ago.
+        await change(s => { const x = s.workouts.at(-1); x.d = day(-7 * week); x.start -= week * 7 * 864e5; x.end -= week * 7 * 864e5 })
+        await push()
+      }
+      expect(first).toEqual([[[8, 8], [8, 8], [8, 8]], [0, 1, 2].flatMap(() => [['L', 30], ['R', 30]]), [['', 5], ['', 5], ['', 5]]])
+      await answer(ai('discard_session', { confirm: true }))
+      await until(() => !S().active)
+      await change(s => { s.workouts = s.workouts.filter(x => x.routineIds[0] !== id) ; delete s.exWeights[BENCH] })
+      await push()
+    }
+  }, 60000)
 
   it('criterion 7: dry_run of every writing tool changes nothing, on the server or on the phone', async () => {
     await srv.appSave('me', s => { s.queue = { ids: ['push', 'pull'], since: Date.now() - 1000, startsOn: TODAY } })
