@@ -58,9 +58,22 @@ const given = v => v !== undefined
 // not know, and puts back. So where the slot had such a key and the write takes it off, it stays
 // as null, which every reader here takes for absent.
 const CAN_GO_MISSING = new Set(['id', 'sg', 'sets', 'min', 'speed', 'mode', 'sec', 'weight', 'bodyweight', 'prog', 'inc', 'deloadFactor', 'note', 'warmupSets', 'restSec', 'reps', 'side', 'repsMin', 'repsMax', 'intensifier'])
-function sayGone(was, slot) {
-  for (const k of Object.keys(was || {})) if (!(k in slot) && was[k] !== undefined && !CAN_GO_MISSING.has(k)) slot[k] = null
-  return slot
+// The slot as it goes into the document: the null above, and everything in the order it stood in,
+// so that a slot nothing changed in is the same text and no new revision is written for it.
+function asStored(was, slot) {
+  const out = {}
+  for (const k of Object.keys(was)) {
+    if (k in slot) out[k] = alike(was[k], slot[k]) ? was[k] : slot[k]
+    else if (was[k] !== undefined && !CAN_GO_MISSING.has(k)) out[k] = null
+  }
+  return { ...out, ...Object.fromEntries(Object.entries(slot).filter(([k]) => !(k in out))) }
+}
+// The same value, whatever order its keys are in.
+function alike(a, b) {
+  if (a === b) return true
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false
+  const keys = Object.keys(a)
+  return keys.length === Object.keys(b).length && keys.every(k => k in b && alike(a[k], b[k]))
 }
 const profileUnitOf = S => (S.unit === 'lb' ? 'lb' : 'kg')
 // A load in the call's unit as the profile stores it.
@@ -237,11 +250,14 @@ function slotOf(S, ex, base, unit, at, problems, { whole = false, groups = null 
   const low = ex?.reps_min_per_side != null || !given(ex?.reps_min) ? 'reps_min_per_side' : 'reps_min'
   if (given(ex?.[low]) && mode === 'reps') {
     const one = ex.reps_min_per_side
-    // Of one side always; reps_min counts as reps does, and beside reps_per_side the two numbers
-    // the slot has already are the ones get_routine read, both sides together.
-    const readBack = low === 'reps_min' && ex.reps == null && ex.reps_per_side != null && ex.reps_per_side * 2 === base?.reps && ex.reps_min === base.repsMin && isPerSide(base) && isPerSide(slot)
+    // Of one side always; reps_min counts as reps does. Beside reps_per_side alone it may be the
+    // number get_routine read, both sides together: it is when it cannot be of one side, and where
+    // it could be either (4 to 12 per side is stored as 8 to 24), the call has to say which.
+    const asRead = low === 'reps_min' && ex.reps == null && ex.reps_per_side != null && ex.reps_min === base?.repsMin && isPerSide(base) && isPerSide(slot)
+    const readBack = asRead && ex.reps_min >= ex.reps_per_side
     const by = low === 'reps_min' ? (readBack ? 1 : times) : isPerSide(slot) ? 2 : 1
     if (ex[low] === null) delete slot.repsMin
+    else if (asRead && !readBack && !perSet) put(at + '.reps_min', `${base.repsMin} is what get_routine reads for both sides together (it is ${base.repsMin / 2} to ${base.reps / 2} per side now), so it could be meant either way: pass reps_min_per_side instead, ${base.repsMin} for ${base.repsMin} of each side or ${base.repsMin / 2} to leave the bottom as it is`)
     else if (perSet) put(`${at}.${low}`, 'not with a target for every set (set_targets)')
     else if (one != null && ex.reps_min != null && ex.reps_min !== one && ex.reps_min !== one * 2) put(at + '.reps_min', 'reps_min and reps_min_per_side disagree; give one of them')
     else {
@@ -303,11 +319,14 @@ function slotOf(S, ex, base, unit, at, problems, { whole = false, groups = null 
       }
     }
     if (ex?.increment === null) delete slot.inc
-    else if (ex?.increment != null) {
+    else if (ex?.increment != null && !(ex.increment === base?.inc && unit === profileUnitOf(S))) {
       const inc = mode === 'time' ? check('increment', ex.increment, 1, 600) : check('increment', ex.increment, 0.1, 100)
       if (inc != null) slot.inc = mode === 'time' ? Math.round(inc) : unit === profileUnitOf(S) ? inc : Math.round(toProfileExact(inc, unit) * 100) / 100
     }
-    if (given(ex?.warmup_sets)) setWarmups(S, slot, ex.warmup_sets, unit, at + '.warmup_sets', put)
+    // Read back as it stands, it stays, also where it could not be given anew: "auto" or weights on
+    // a hold that was done in reps before.
+    const sameWarmups = base && ex?.warmup_sets != null && unit === profileUnitOf(S) && alike(slotFields(S, base).warmup_sets, ex.warmup_sets)
+    if (given(ex?.warmup_sets) && !sameWarmups) setWarmups(S, slot, ex.warmup_sets, unit, at + '.warmup_sets', put)
     // An older app reads only the percent of an exact row, so it follows the work weight.
     else if (base && ownRowsOf(slot).some(r => r.w != null) && plannedLoad(S, slot) !== plannedLoad(S, base)) {
       const work = plannedLoad(S, slot)
@@ -327,8 +346,9 @@ function slotOf(S, ex, base, unit, at, problems, { whole = false, groups = null 
   }
   if (ex?.note === null) delete slot.note
   else if (ex?.note != null && ex.note !== slot.note) { const n = clean(ex.note, ROUTINE_LIMITS.maxNote); if (n) slot.note = n; else delete slot.note }
-  if (given(ex?.group) && groups) groups.set(slot, { g: ex.group, at: at + '.group' })
-  return base && base.id === hit.id ? sayGone(base, slot) : slot
+  const out = base && base.id === hit.id ? asStored(base, slot) : slot
+  if (given(ex?.group) && groups) groups.set(out, { g: ex.group, at: at + '.group' })
+  return out
 }
 const toProfileExact = (w, unit) => (unit === 'lb' ? w * LB_TO_KG : w / LB_TO_KG)
 
@@ -445,8 +465,9 @@ function applyGroups(ex, groups, problems) {
 function finishedList(list, groups, problems) {
   const ex = list.map(s => { const c = { ...s }; if (groups.has(s)) groups.set(c, groups.get(s)); return c })
   applyGroups(ex, groups, problems)
-  if (!problems.length) { cleanupSg(ex); ex.forEach((s, i) => sayGone(list[i], s)) }
-  return ex
+  if (problems.length) return ex
+  cleanupSg(ex)
+  return ex.map((s, i) => asStored(list[i], s))
 }
 
 /**

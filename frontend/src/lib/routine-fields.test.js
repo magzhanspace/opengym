@@ -168,6 +168,30 @@ describe('the rest', () => {
     expect(fail(editAt(state([slot]), { position: 1, reps_min_per_side: 12 }))[0].field).toBe('edit_exercises[0].reps_min_per_side')
     expect(fail(editAt(S, { position: 1, reps_min: 7, reps_min_per_side: 8 }))[0].problem).toMatch(/disagree/)
   })
+  test('4 to 12 per side told 8 to 12: raised, or refused where the 8 is also the stored number, never ignored', () => {
+    const slot = squat({ side: true, reps: 24, repsMin: 8 })
+    const both = [fields => editAt(state([slot]), { position: 1, ...fields }), fields => updateRoutine(state([slot]), 'r1', { exercises: [{ id: SQUAT, ...fields }] })]
+    for (const put of both) {
+      const [p] = fail(put({ reps_per_side: 12, reps_min: 8 }))
+      expect(p.field).toMatch(/reps_min$/)
+      expect(p.problem).toMatch(/4 to 12 .*reps_min_per_side/)
+      expect(ok(put({ reps_per_side: 12, reps_min_per_side: 8 }))[0]).toMatchObject({ reps: 24, repsMin: 16 })
+      expect(ok(put({ reps_per_side: 12, reps_min: 6 }))[0]).toMatchObject({ reps: 24, repsMin: 12 })
+      // Of one side it cannot be: read, both sides together, though the top moves.
+      const high = f => updateRoutine(state([{ ...slot, repsMin: 16 }]), 'r1', { edit_exercises: [{ position: 1, ...f }] })
+      expect(ok(high({ reps_per_side: 14, reps_min: 16 }))[0]).toMatchObject({ reps: 28, repsMin: 16 })
+      expect(ok(put(slotFields(state(), slot)))[0]).toEqual(slot)
+      expect(ok(put({ reps: 24, reps_per_side: 12, reps_min: 8 }))[0]).toEqual(slot)
+    }
+  })
+  test('a step in seconds or an own warm-up, sent again on a hold that was done in reps', () => {
+    const hold = squat({ reps: undefined, mode: 'time', sec: 30, inc: 2.5, warmup: 'auto' })
+    expect(ok(editAt(state([hold]), { position: 1, warmup_sets: 'auto', increment: 2.5 }))[0]).toEqual(hold)
+    const own = { ...hold, warmup: 'own', warmupRows: [{ wp: 40, r: 10, w: 40, u: 'kg' }] }
+    expect(ok(editAt(state([own]), { position: 1, warmup_sets: [{ weight: 40, reps: 10 }] }))[0]).toEqual(own)
+    expect(fail(editAt(state([own]), { position: 1, warmup_sets: 'auto' }))[0].field).toBe('edit_exercises[0].warmup_sets')
+    expect(fail(editAt(state([own]), { position: 1, warmup_sets: [{ weight: 50, reps: 10 }] }))[0].field).toBe('edit_exercises[0].warmup_sets')
+  })
   // A server from before these fields puts back a key that is missing, never one that is null.
   test('whatever a write takes off is said with null, where the slot had it', () => {
     const gone = (slot, fields) => { const S = state([squat(slot)]), out = ok(editAt(S, { position: 1, ...fields }))[0]; return Object.keys(out).filter(k => out[k] === null).sort() }

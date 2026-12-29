@@ -38,8 +38,25 @@ describe('get_routine', () => {
     const p = z.object(updateRoutineTool.schema).parse(JSON.parse(JSON.stringify({ routine_id: 'r1', [field]: read(S).exercises })))
     const next = structuredClone(S)
     expect(updateRoutine(next, 'r1', p).problems).toBeUndefined()
+    // The same down to the order of the keys: write-core.js tells "nothing to change" by the text.
+    expect(JSON.stringify(next.routines)).toBe(JSON.stringify(S.routines))
     return next.routines
   }
+  test('settings taken off or a kind of set changed first: passed back, still not a letter differs', () => {
+    const off = { target_rir: null, target_rpe: null, tempo: null, warmup_sets: null, set_targets: null, increment: null, policy: null }
+    const edits = [
+      [[{ position: 1, ...off }, { position: 2, ...off }, { position: 3, group: null }, { position: 4, group: null }, { position: 5, incline: null }, { position: 6, ...off }]],
+      [[{ position: 1, target_rpe: 8, warmup_sets: 2, tempo: null }, { position: 6, target_rir: 1, warmup_sets: [{ percent: 50, reps: 5 }] }], [{ position: 1, target_rir: 1, warmup_sets: 'auto' }, { position: 6, target_rpe: 7 }]],
+      [[{ position: 1, warmup_sets: 'auto', increment: 2.5, tempo: '3110' }], [{ position: 1, seconds: 30 }, { position: 2, seconds: 40, sets: 5 }]],
+      [[{ position: 1, seconds: 30 }], [{ position: 1, target_rpe: 8 }]],
+      [[{ position: 4, reps: 12 }, { position: 6, set_targets: [{ reps: 10, weight: 50, rest_sec: 60 }, { reps: 8 }] }], [{ position: 6, set_targets: [{ reps: 5 }] }]],
+    ]
+    for (const steps of edits) {
+      const S = doc()
+      for (const edit_exercises of steps) expect(updateRoutine(S, 'r1', { edit_exercises }).problems).toBeUndefined()
+      for (const field of ['exercises', 'edit_exercises']) passBack(S, field)
+    }
+  })
   test('read, passed back whole or one by one: the template is unchanged', () => {
     for (const unit of ['kg', 'lb']) {
       const S = doc({ unit })
