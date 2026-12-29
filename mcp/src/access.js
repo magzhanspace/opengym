@@ -24,7 +24,8 @@ export const TOOL_NEEDS = {
   list_workouts: all(W), get_workout: all(W), estimate_1rm: all(W), muscle_balance: all(W),
   get_bodyweight: all(['bodyweight', 'view']),
   // The library is not the user's data: any token that may see workouts or plans gets it.
-  search_exercises: all(any(W, P)),
+  search_exercises: all(any(W, P)), get_exercise: all(any(W, P)),
+  get_exercise_history: all(W),
   log_workout: all(W2), update_workout: all(W2), replace_exercise: all(W2), restore_workout: all(W2),
   delete_workout: all(W2, D),
   create_routine: all(P2), update_routine: all(P2), delete_routine: all(P2, D),
@@ -106,7 +107,8 @@ const GROUPS = [
   ['change the templates: create_routine, update_routine', 'update_routine'],
   ['delete a routine: delete_routine', 'delete_routine'],
   ['see what was changed and take it back: list_changes, undo_last_change', 'undo_last_change'],
-  ['read training: list_workouts, get_workout, estimate_1rm, muscle_balance', 'list_workouts'],
+  ['read training: list_workouts, get_workout, get_exercise_history, estimate_1rm, muscle_balance', 'list_workouts'],
+  ['look up exercises: search_exercises, get_exercise', 'search_exercises'],
   ['read the plan: list_routines, get_routine, preview_session, get_week_plan, get_programme', 'list_routines'],
   ['read body weight: get_bodyweight', 'get_bodyweight'],
 ]

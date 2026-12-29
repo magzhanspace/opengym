@@ -2,7 +2,8 @@
    {0}/{1} template the lib returns so the LLM gets final text, not template strings.
    ISO dates are validated on the way in; the handlers never see 'yesterday'. */
 import { z } from 'zod'
-import { getState, getUser } from './state.js'
+import { getState, currentProfile } from './state.js'
+import { missingOf, scopeError, scopeAnswer } from './access.js'
 import { userToday, hhmm } from './clock.js'
 import { setNoteOf } from '../../frontend/src/lib/set-notes.js'
 import { setTagCell } from '../../frontend/src/lib/set-tags.js'
@@ -13,11 +14,14 @@ import {
 import {
   modeOf, workoutVolume, setsDone, setUnitsTotal, effectiveRoutines, effectiveRoutineIds, lastEntryFor, workoutAt
 } from '../../frontend/src/lib/history.js'
-import { queueView } from '../../frontend/src/lib/queue.js'
+import { queueView, queueOf, queueSkipped } from '../../frontend/src/lib/queue.js'
+import { excusedOn } from '../../frontend/src/lib/day-notes.js'
+import { yoursRank, lastDoneOf, isFav } from '../../frontend/src/lib/favourites.js'
+import { russianWords } from '../../frontend/src/lib/search-words-ru.js'
 import { deriveSessionName } from '../../frontend/src/lib/session-merge.js'
 import { daySource } from '../../frontend/src/lib/day-plan.js'
-import { exOr, registerCustom, allExercises, searchScore, CATEGORIES } from '../../frontend/src/lib/exercises.js'
-import { isWarmupRow, isFailureSet } from '../../frontend/src/lib/workout-model.js'
+import { exOr, registerCustom, allExercises, searchExercises as findExercises, similarExercises, matchGaps, CATEGORIES } from '../../frontend/src/lib/exercises.js'
+import { isWarmupRow, isFailureSet, isSideSet, hasCompletedWork } from '../../frontend/src/lib/workout-model.js'
 import {
   bestSetOf, best1RM, e1rmSeries, DEFAULT_FORMULA, REP_CAP
 } from '../../frontend/src/lib/onerm.js'
@@ -28,6 +32,7 @@ import { programmesOf, programmeStatus, programmeRoutineIds } from '../../fronte
 import { readingsOf, dailyModeOf } from '../../frontend/src/lib/weigh-ins.js'
 import { setVideosOf, setVideoCount } from '../../frontend/src/lib/set-videos.js'
 import { withIds } from '../../frontend/src/lib/session-ids.js'
+import { withOwnNames, namesOf, traitsOf } from './exercise-names.js'
 
 /* ---------- helpers ---------- */
 
@@ -283,13 +288,20 @@ export const getWeekPlan = {
 /** list_workouts — newest-first summary of recent sessions. */
 export const listWorkouts = {
   name: 'list_workouts',
-  description: 'List recent finished workouts, newest first. Each item summarises the date, exercise count, sets done / planned, total volume (in the user\'s unit), duration and whether PRs were set. Use this before drilling into a specific date with get_workout.',
+  description: [
+    'List recent finished workouts, newest first. Each item summarises the date, exercise count, sets done / planned, total volume (in the user\'s unit), duration and whether PRs were set. Use this before drilling into a specific date with get_workout.',
+    'With `include` it also answers "what did I not finish" and "what did I miss", next to the same list.',
+    '"unfinished" adds `unfinished`: saved workouts with working sets never ticked and which exercises those are in, and `in_progress`: the workout going on now, if any, with how sure that is (`state` as in get_active_session: "stale" and "unknown" do not mean there is none).',
+    '"skipped" adds `skipped`: the sessions of the coach week or loop the user let go, and `missed_days`: past days that had a plan and no workout, in the range asked for or the last 28 days. Those are measured against the plan as it is now, so for days before the plan was changed say "by the current plan".',
+    'Example: { "from": "2026-03-01", "include": ["unfinished", "skipped"] }. Weights are in `unit`. Reads only.',
+  ].join(' '),
   schema: {
     from: isoDate().optional().describe('Inclusive start date YYYY-MM-DD. Defaults to no lower bound (list most recent).'),
     to: isoDate().optional().describe('Inclusive end date YYYY-MM-DD. Defaults to today.'),
-    limit: z.number().int().min(1).max(200).optional().describe('Max items to return. Defaults to 25.')
+    limit: z.number().int().min(1).max(200).optional().describe('Max items to return. Defaults to 25.'),
+    include: z.array(z.enum(['unfinished', 'skipped'])).max(2).optional().describe('Also list what was not finished, or not done at all. Omit for the finished workouts alone.')
   },
-  handler: ({ from, to, limit }) => {
+  handler: ({ from, to, limit, include }, ctx) => {
     const S = getState()
     if (!S) return noState()
     const lim = Math.min(Math.max(limit || 25, 1), 200)
@@ -303,7 +315,7 @@ export const listWorkouts = {
       return true
     })
     const filtered = matching.slice(0, lim)
-    return {
+    const answer = {
       unit: S.unit || 'kg',
       revision: typeof S._rev === 'number' ? S._rev : null,
       // total_count is all-time and predates the filter — kept as it is, since callers read it
@@ -335,7 +347,69 @@ export const listWorkouts = {
         gym: gymOf(w)
       }))
     }
+    if (include?.includes('skipped')) Object.assign(answer, skippedView(S, from, hi))
+    if (!include?.includes('unfinished')) return answer
+    Object.assign(answer, unfinishedView(S, matching, lim))
+    return inProgress(ctx).then(in_progress => ({ ...answer, in_progress }))
   }
+}
+
+// A working set saved without a tick, or with only one of its sides done.
+const isLeft = s => !isWarmupRow(s) && !(isSideSet(s) ? s.sides.L?.done === true && s.sides.R?.done === true : hasCompletedWork(s))
+function unfinishedView(S, workouts, limit) {
+  const all = workouts.map(w => ({ w, left: withIds(w).entries.map(e => ({ e, n: (e.sets || []).filter(isLeft).length })).filter(x => x.n) })).filter(x => x.left.length)
+  return {
+    unfinished_count: all.length,
+    unfinished: all.slice(0, limit).map(({ w, left }) => ({
+      id: w.id || null, date: w.d, routine_name: w.name || null, sets_done: setsDone(w), sets_planned: setUnitsTotal(w.entries),
+      exercises: left.map(({ e, n }) => ({ eid: e.eid, id: e.id, name: exerciseOf(e.id, S).n, sets_left: n, not_started: !(e.sets || []).some(hasCompletedWork) })),
+    })),
+  }
+}
+
+// The workout on the phone. It is behind a right of its own and behind the api, so without either
+// the finished ones are still answered, and this says why it cannot.
+async function inProgress(ctx) {
+  const missing = missingOf([['session', 'view']], currentProfile()?.scopes)
+  if (missing.length) return { state: 'not_allowed', ...scopeAnswer(scopeError(missing)) }
+  try {
+    const { getActiveSession } = await import('./session-tools.js')
+    const l = await getActiveSession.handler({}, ctx)
+    const sets = (l.workout?.exercises || []).flatMap(e => e.sets.filter(s => s.type !== 'warmup'))
+    return {
+      state: l.state, session_revision: l.session_revision, ...(l.as_of ? { as_of: l.as_of } : {}), ...(l.message ? { message: l.message } : {}),
+      ...(l.workout ? { name: l.workout.name, date: l.workout.date, started_at: l.workout.started_at, sets_done: sets.filter(s => s.done).length, sets_left: sets.filter(s => !s.done).length } : {}),
+    }
+  } catch (e) {
+    return { state: 'unknown', message: `The workout in progress could not be read here, so there may be one: ${e.message}` }
+  }
+}
+
+const daysBefore = (iso, n) => { const d = new Date(iso + 'T12:00:00'); d.setDate(d.getDate() - n); return localIso(d) }
+// What was let go: skipped sessions of the coach week, and past days with a plan and nothing logged.
+function skippedView(S, from, to) {
+  const answer = { skipped: null, missed_days: null }
+  // The plan is a right of its own: without it nothing here can be told, which is not "nothing".
+  const missing = missingOf([['plans', 'view']], currentProfile()?.scopes)
+  if (missing.length) return { ...answer, skipped_not_allowed: scopeAnswer(scopeError(missing)) }
+  const today = todayIso(S), nameOf = id => (S.routines || []).find(r => r.id === id)?.name || null
+  const q = queueOf(S)
+  answer.skipped = queueSkipped(S, today).map(id => {
+    const at = Math.max(...q.skipped.filter(x => x?.id === id).map(x => Number(x.at) || 0))
+    return { routine_id: id, routine_name: nameOf(id), week: q.label || null, skipped_on: at > 0 ? localIso(new Date(at)) : null }
+  })
+  const done = new Set((S.workouts || []).map(w => w.d))
+  // Before the first workout there was no log to miss from, and a year is as far as this looks.
+  const first = [...done].sort()[0]
+  const start = [from || daysBefore(today, 28), first || today, daysBefore(today, 366)].sort().at(-1)
+  const missed = []
+  for (let iso = daysBefore(today, 1); iso >= start; iso = daysBefore(iso, 1)) {
+    if (iso > to || done.has(iso)) continue
+    // The sessions of a coach week have no weekday: pointers to them on the week are not a day's plan.
+    const ids = effectiveRoutineIds(S, iso, today).filter(id => !(q && iso >= q.startsOn && q.ids.includes(id)))
+    if (ids.length) missed.push({ date: iso, weekday_name: DAY_NAMES[new Date(iso + 'T12:00:00').getDay()], routine_ids: ids, routine_names: ids.map(nameOf), ...(excusedOn(S, iso) ? { has_day_note: true } : {}) })
+  }
+  return { ...answer, missed_days: missed, missed_days_from: start }
 }
 
 // Where a workout was done: the name of the gym (equipment profile) the app recorded (#808).
@@ -789,44 +863,58 @@ export const getProgramme = {
 /* ---------- search_exercises ---------- */
 
 const BODY_PARTS = ['back', 'cardio', 'chest', 'lower arms', 'lower legs', 'neck', 'shoulders', 'upper arms', 'upper legs', 'waist']
+// `equipment` as the results spell it, or as the user says it in Russian ("гантели").
+const equipmentTest = said => {
+  const eq = String(said || '').toLowerCase().trim()
+  if (!eq) return null
+  const words = [eq, ...russianWords(eq.replaceAll('ё', 'е').replaceAll('й', 'и')).always]
+  return ex => words.some(w => String(ex.eq || '').toLowerCase().includes(w))
+}
+
 /** search_exercises — the exercise library (thousands built in, plus the user's own), with ids. */
 export const searchExercises = {
   name: 'search_exercises',
   description: [
-    'Search openGym\'s exercise library (the built-in catalogue plus the user\'s own exercises) by name, muscle or equipment, e.g. "romanian deadlift", "rear delt dumbbell", "pull-up bar".',
-    'Returns ids with name, body part, target muscle, equipment and category, best match first.',
+    'Search openGym\'s exercise library (the built-in catalogue plus the user\'s own exercises) by name, muscle or equipment, in English or Russian, e.g. "romanian deadlift", "rear delt dumbbell", "жим гантелей лёжа", "тяга верхнего блока". Part of the words, gym slang, typos and the names the user gave an exercise are understood.',
     'Use it before create_routine, update_routine or log_workout whenever a name could mean several exercises (there are many curls and presses): pass the id you picked as `exercise`, and the save cannot land on the wrong one.',
-    'Filter with body_part, equipment (as the results spell it: "barbell", "dumbbell", "body weight", "cable", "leverage machine", "band"...) or category to build a plan from what the user owns.',
+    '`exercises` are the matches, best first; among equally good ones those the user has done lead (`last_done`), then favourites (`favourite`), so prefer them. `exact` lists the ids of the matches again: when it is empty nothing matched every word, and `similar` holds the nearest, each with `missing_words` (what it lacks) or `read_as` (a typo and the word it was taken for). Offer those to the user as options, never as the exercise they named.',
+    'Each has id, name, name_ru for a Russian question or profile, own_name when the user named it, body part, target muscle, equipment and category.',
+    'Filter with body_part, equipment (as the results spell it: "barbell", "dumbbell", "body weight", "cable", "leverage machine", "band"...), category or favourites to build a plan from what the user owns and likes. Example: { "query": "reverse grip pulldown", "limit": 5 }. Reads only.',
   ].join(' '),
   schema: {
     query: z.string().max(80).optional().describe('Words to look for. Omit to list by the filters alone.'),
     body_part: z.enum(BODY_PARTS).optional(),
     equipment: z.string().max(40).optional(),
     category: z.enum(CATEGORIES).optional(),
+    favourites: z.boolean().optional().describe('true: only the exercises the user starred.'),
     limit: z.number().int().min(1).max(50).optional().describe('How many to return, 15 by default.'),
   },
   handler: p => {
     const S = getState() || {}
-    const eq = String(p.equipment || '').toLowerCase().trim()
-    const scored = []
-    for (const ex of allExercises(S)) {
-      if (!ex || !ex.id || !ex.n) continue
-      if (p.body_part && ex.bp !== p.body_part) continue
-      if (eq && !String(ex.eq || '').toLowerCase().includes(eq)) continue
-      if (p.category && (ex.cat || 'strength') !== p.category) continue
-      const score = p.query ? searchScore(ex, p.query) : 1
-      if (score > 0) scored.push([score, ex])
-    }
-    scored.sort((a, b) => b[0] - a[0] || String(a[1].n).localeCompare(String(b[1].n)))
-    const limit = p.limit || 15
+    const onKit = equipmentTest(p.equipment), query = String(p.query || '').trim(), limit = p.limit || 15
+    const list = allExercises(S).filter(ex => ex && ex.id && ex.n
+      && (!p.body_part || ex.bp === p.body_part) && (!onKit || onKit(ex))
+      && (!p.category || (ex.cat || 'strength') === p.category) && (!p.favourites || isFav(S, ex.id)))
+    // Without the right to workouts there are none here, and nothing says when it was last done.
+    const last = lastDoneOf(S), yours = yoursRank(S, last), ru = S.lang === 'ru' || /[а-яё]/i.test(query)
+    const row = ex => ({ ...namesOf(S, ex, { ru }), ...traitsOf(ex), ...(last[ex.id] ? { last_done: last[ex.id] } : {}) })
+    const { found, near } = withOwnNames(S, () => {
+      if (!query) return { near: [], found: list.map(ex => [yours(ex) || 9, ex]).sort((a, b) => a[0] - b[0] || String(a[1].n).localeCompare(String(b[1].n))).map(x => x[1]) }
+      const found = findExercises(list, query, yours)
+      // A handful of matches is worth a look at what is near them; a full answer is not.
+      const near = found.length < 5 ? similarExercises(list, query, found, found.length ? 5 : Math.min(limit, 10), yours) : []
+      return { found, near: near.map(ex => {
+        const { missing, typos } = matchGaps(ex, query)
+        return { ...row(ex), ...(missing.length ? { missing_words: missing } : {}), ...(typos.length ? { read_as: Object.fromEntries(typos.map(t => [t.typed, t.name])) } : {}) }
+      }) }
+    })
+    const shown = found.slice(0, limit)
     return {
-      total: scored.length,
-      exercises: scored.slice(0, limit).map(([, ex]) => ({
-        id: ex.id, name: ex.n, body_part: ex.bp || null, target: ex.tg || null, equipment: ex.eq || null,
-        category: ex.cat || 'strength', ...(ex.hd ? { mode: 'time' } : ex.bp === 'cardio' ? { mode: 'cardio' } : {}),
-        ...((S.customEx || []).some(c => c && c.id === ex.id) ? { own: true } : {}),
-      })),
-      ...(scored.length > limit ? { more: `${scored.length - limit} more: narrow the query or add a filter` } : {}),
+      total: found.length,
+      exercises: shown.map(row),
+      ...(query ? { exact: shown.map(ex => ex.id), similar: near } : {}),
+      ...(found.length > limit ? { more: `${found.length - limit} more: narrow the query or add a filter` } : {}),
+      ...(query && !found.length ? { message: near.length ? 'Nothing matches every word. These come close: ask the user which one they mean.' : 'Nothing like that in the library. Try other words, or ask the user what it looks like.' } : {}),
     }
   }
 }
@@ -835,7 +923,7 @@ export const TOOLS = [
   listRoutines, getRoutine, previewSession, getWeekPlan, listWorkouts, getWorkout, getBodyweight, estimate1rm, muscleBalance, getProgramme, searchExercises
 ]
 
-function noState() {
+export function noState() {
   return {
     error: 'no synced state yet — sign in at least once from a device so the openGym api can save a state file for this profile',
     unit: 'kg'

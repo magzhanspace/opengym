@@ -3,6 +3,7 @@
    cover answers ESCOPE with what is missing and where the person allows it (access.js). */
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { TOOLS } from './tools.js'
+import { EXERCISE_READ_TOOLS } from './exercise-read.js'
 import { WRITE_TOOLS } from './write-tools.js'
 import { ROUTINE_TOOLS } from './routine-tools.js'
 import { WORKOUT_TOOLS } from './workout-tools.js'
@@ -13,9 +14,9 @@ import { TOOL_NEEDS, toolAllowed, missingOf, scopeError, scopeAnswer, instructio
 
 export { TOOL_NEEDS, toolAllowed }
 export const VERSION = '0.3.0'
-export const ALL_TOOLS = [...TOOLS, ...WRITE_TOOLS, ...WORKOUT_TOOLS, ...SESSION_TOOLS, ...PLAN_TOOLS, ...ROUTINE_TOOLS, ...CHANGE_TOOLS]
+export const ALL_TOOLS = [...TOOLS, ...EXERCISE_READ_TOOLS, ...WRITE_TOOLS, ...WORKOUT_TOOLS, ...SESSION_TOOLS, ...PLAN_TOOLS, ...ROUTINE_TOOLS, ...CHANGE_TOOLS]
 
-const READ_ONLY = new Set([...TOOLS.map(t => t.name), 'list_changes', 'get_active_session'])
+const READ_ONLY = new Set([...TOOLS.map(t => t.name), ...EXERCISE_READ_TOOLS.map(t => t.name), 'list_changes', 'get_active_session'])
 const DESTRUCTIVE = new Set(['delete_routine', 'delete_workout', 'finish_session', 'discard_session', 'undo_last_change'])
 const IDEMPOTENT = new Set(['log_workout', 'set_day_plan', 'pin_session', 'skip_session', 'update_week_plan'])
 const annotationsOf = name => READ_ONLY.has(name)
