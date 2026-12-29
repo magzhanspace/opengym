@@ -251,13 +251,57 @@ describe('Several routines on one date', () => {
     expect(S().dayPlan).toEqual({ [todayISO()]: 'rest', [daysFromToday(2)]: ['d2', 'd1', 'own'] })
   })
 
-  it('a day that has passed offers no plan to pick', () => {
-    setS({ queue: null, week: { [day(-1)]: ['d1'] } })
-    dayOverrideSheet(daysFromToday(-1))
-    const host = renderTop()
-    expect(rowOf(host, 'Rest / skip this day')).toBeUndefined()
-    expect(rowOf(host, 'Core')).toBeUndefined()
-    expect(host.querySelector('[data-datefield]')).toBeNull()
-    expect(header(host)).toContain('This day has passed')
+  describe('a day that has passed', () => {
+    const yesterday = daysFromToday(-1)
+    const week = { [day(-1)]: ['d1'] }
+    const tap = name => { dayOverrideSheet(yesterday); const host = renderTop(); click(rowOf(host, name)) }
+
+    it('a routine, rest and back to the week can still be picked, as before', () => {
+      setS({ queue: null, week })
+      tap('Core')
+      expect(S().dayPlan).toEqual({ [yesterday]: 'own' })
+      expect(useUI.getState().toastMsg).toBe(`Core planned for ${fmtDate(yesterday)}`)
+      tap('Rest / skip this day')
+      expect(S().dayPlan).toEqual({ [yesterday]: 'rest' })
+      expect(useUI.getState().toastMsg).toBe(`${fmtDate(yesterday)} set to rest`)
+      tap('Back to weekly plan')
+      expect(S().dayPlan).toEqual({})
+      expect(useUI.getState().toastMsg).toBe('Back to weekly plan')
+      expect(S().week).toEqual(week)
+      expect(useUI.getState().sheets).toHaveLength(0)
+    })
+
+    it('a list it holds gives way to the one picked; no move and no several there', () => {
+      setS({ queue: null, week, dayPlan: { [yesterday]: ['d2', 'own'] } })
+      dayOverrideSheet(yesterday)
+      const host = renderTop()
+      expect(host.querySelector('[data-datefield]')).toBeNull()
+      expect(host.textContent).not.toContain('Several routines this day')
+      expect(rowOf(host, 'Core').getAttribute('aria-pressed')).toBeNull()
+      click(rowOf(host, 'US W1 D2'))
+      expect(S().dayPlan).toEqual({ [yesterday]: 'd2' })
+    })
+
+    it('a coach week\'s sessions are neither given to it nor skipped from it; your own routines are there', () => {
+      setS({ workouts: [logged('d1')] })
+      dayOverrideSheet(yesterday)
+      const host = renderTop()
+      expect(lists(host)).toEqual([['Core', 'Rest / skip this day']])
+      expect(btn(host, 'Skip US W1 D2')).toBeUndefined()
+      click(rowOf(host, 'Core'))
+      expect([S().dayPlan, S().queue]).toEqual([{ [yesterday]: 'own' }, queue])
+    })
+
+    it('your own loop\'s routines can be picked as before, without Skip', () => {
+      setS({ queue: { ...queue, rotationId: 'r1' }, rotation: { id: 'r1', sequence: ['d1', 'd2'], label: '' } })
+      try {
+        dayOverrideSheet(yesterday)
+        const host = renderTop()
+        expect(lists(host)).toEqual([['US W1 D1', 'US W1 D2'], ['Core', 'Rest / skip this day']])
+        expect(btn(host, 'Skip US W1 D1')).toBeUndefined()
+        click(rowOf(host, 'US W1 D2'))
+        expect(S().dayPlan).toEqual({ [yesterday]: 'd2' })
+      } finally { useStore.setState(s => ({ S: { ...s.S, rotation: null } })) }
+    })
   })
 })
