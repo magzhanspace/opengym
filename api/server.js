@@ -37,7 +37,7 @@ import { wrappedPushYear, wrappedSummary, wrappedPushOwed, wrappedPush } from '.
 import { createToken, findToken, touchToken, listTokens, revokeTokens, setScopes, scopedState, mergeScoped, allows, ScopeError, TOKEN_CATEGORIES, TOKEN_DAYS, DEFAULT_DAYS, TOKEN_PREFIX } from './tokens.js';
 import * as oauth from './oauth.js';
 import { createActiveStore, idemOf } from './active-session.js';
-import { createJournal, cleanChange, undoState } from './changes.js';
+import { createJournal, cleanChange, undoState, otherUnit } from './changes.js';
 
 const PORT = +(process.env.PORT || 3000);
 const DATA = process.env.DATA_DIR || '/data';
@@ -491,11 +491,17 @@ function commitState(uid, cur, state, { overRead = false, stamped = false, knows
   catch (e) { if (e instanceof RangeError) return { status: 400, body: { error: 'invalid state' } }; throw e; }
   // The journal goes first, so a write that is on disk is never without its line (and its
   // idempotency key); a line without its write is taken out again, or dropped when read back.
-  let noted = null;
-  try { noted = JOURNAL.record(uid, cur, state, { by, change, undoes }); }
-  catch (e) { console.error('journal: change not noted', e.message); }
+  let noted = null, lost = false;
+  try { LIVE.settle(uid); noted = JOURNAL.record(uid, cur, state, { by, change, undoes }); }
+  catch (e) { lost = true; console.error('journal: change not noted', e.message); }
+  // A writer that promises a way back (a deletion by an assistant) has it on disk, or saves nothing.
+  if (change?.require_journal && (lost || (noted && !noted.kept))) {
+    noted?.rollback();
+    return { status: 503, body: { error: 'the way back from this change could not be stored, so nothing was saved', code: 'ENOJOURNAL', rev: curRev } };
+  }
   try { atomicWrite(stateFile(uid), text); }
   catch (e) { noted?.rollback(); throw e; }
+  noted?.commit();
   // The stat cache cannot see this write on its own: mtime granularity is 4 ms here (ext4 on
   // this kernel — 3901 of 3999 back-to-back same-size writes shared one timestamp), and a
   // `_rev` going from 7 to 8 does not change the file's size, so two writes inside one 4 ms
@@ -509,7 +515,7 @@ function commitState(uid, cur, state, { overRead = false, stamped = false, knows
   if (MEDIA_ON) {
     try { MEDIA.noteState(uid, state); } catch (e) { console.error('media noteState', e); }
   }
-  return { status: 200, body: { ok: true, ts: state._ts || null, rev: curRev + 1, wid: state._wid, ...(noted ? { change_id: noted.id } : {}) } };
+  return { status: 200, body: { ok: true, ts: state._ts || null, rev: curRev + 1, wid: state._wid, ...(noted?.written ? { change_id: noted.id } : {}) } };
 }
 // Missed-workout nudge (nudge.js): opt-in on top of the reminder, so it needs everything the
 // reminder does (a push subscription, the reminder on, a zone). Owed from 20:00 — or 2 h after the
@@ -1221,7 +1227,11 @@ function tokenAuth(req, res) {
 const LIVE = createActiveStore({
   fileOf: activeFile, write: (f, content) => atomicWrite(f, content, 0o600),
   // What the phone applied gets its line in the journal, and is undone through the phone too.
-  onResult: (uid, r) => JOURNAL.recordSession(uid, readStateCached(uid)?._rev || 0, r),
+  // One told late, after the profile was reset, is from before it and gone with it.
+  onResult: (uid, r) => {
+    const S = readStateCached(uid);
+    if (!(r.at <= S?.resetAt)) JOURNAL.recordSession(uid, S?._rev || 0, { ...r, unit: S?.unit === 'lb' ? 'lb' : 'kg' });
+  },
   waitMs: Math.max(50, +(process.env.LIVE_WAIT_MS || 25000) || 25000)
 });
 // The phone's own calls: a wait every 25 s and a push per change stay far below it, a client
@@ -1292,10 +1302,17 @@ function replayed(res, uid, cur, change, who, scopes = null) {
   const hit = JOURNAL.replay(uid, cur?._rev || 0, change?.idem, who);
   if (!hit) return false;
   if (hit.mismatch) json(res, 422, { error: 'this idempotency key was used for another request', code: 'idempotency-mismatch' });
-  else json(res, 200, { ok: true, replayed: true, result: JOURNAL.sees(hit.entry, scopes) ? hit.entry.result ?? null : null, change_id: hit.entry.id, rev: cur?._rev || 0, ...(cur?._wid ? { wid: cur._wid } : {}) });
+  else json(res, 200, { ok: true, replayed: true, result: JOURNAL.sees(hit.entry, scopes) ? hit.entry.result ?? null : null, change_id: hit.entry.id, ...(hit.entry.undoes ? { undoes: hit.entry.undoes, undone: hit.entry.undoes } : {}), rev: cur?._rev || 0, ...(cur?._wid ? { wid: cur._wid } : {}) });
   return true;
 }
-const badChange = res => json(res, 400, { error: 'change has to be { via, tool, summary, idem: { key, hash }, result }', code: 'change' });
+const badChange = res => json(res, 400, { error: 'change has to be { via, tool, summary, idem: { key, hash }, result, require_journal, restores: { type: "workout" or "routine", id } }', code: 'change' });
+// "restores": what is put back still lies in the bin of the revision it is written over. After a
+// reset, or once somebody else brought it back, it does not. True once answered.
+function notInBin(res, uid, cur, change, scopes = null) {
+  if (!change?.restores || JOURNAL.holds(uid, cur?._rev || 0, change.restores, scopes)) return false;
+  json(res, 410, { error: 'what this brings back is not among the deleted entries any more; nothing was saved', code: 'EGONE', rev: cur?._rev || 0 });
+  return true;
+}
 // The stored document just read (readStateStrict), or null after answering that it cannot be.
 function docOr503(res, uid, cur) {
   if (cur !== UNREADABLE) return { cur };
@@ -1306,6 +1323,7 @@ function docOr503(res, uid, cur) {
 const changesOf = who => async (req, res) => {
   const w = who(req, res); if (!w) return;
   const q = query(req);
+  LIVE.settle(w.user.id);
   json(res, 200, JOURNAL.read(w.user.id, readStateCached(w.user.id)?._rev || 0, {
     limit: q.get('limit'), idem: q.get('idem'), deleted: q.get('deleted') === '1', scopes: w.scopes, who: w.id
   }));
@@ -1317,10 +1335,17 @@ const undoChange = who => async (req, res) => {
   const change = cleanChange(body.change, idemOf);
   if (change === false) return badChange(res);
   if (body.id != null && typeof body.id !== 'string') return json(res, 400, { error: 'id has to be text', code: 'id' });
+  // Both kinds of undo are found by the same key, so it says the same in both places.
+  if (change?.idem && !change.idem.hash) change.idem.hash = 'undo:' + (body.id ?? '');
   const uid = w.user.id;
   const doc = docOr503(res, uid, readStateStrict(uid)); if (!doc) return;
   const { cur } = doc, rev = cur?._rev || 0;
+  // Before anything is picked to undo: a repeat is about the change its key took back, in the
+  // profile or on the phone, never the one before it.
+  LIVE.settle(uid);
   if (replayed(res, uid, cur, change, w.id, w.scopes)) return;
+  const asked = LIVE.replay(uid, change?.idem, w.id);
+  if (asked) return json(res, asked.status, asked.status === 202 ? { ...asked.body, queued: true } : asked.body);
   const found = JOURNAL.target(uid, rev, { id: body.id ?? null, scopes: w.scopes });
   if (found.miss) return scopeRefused(req, res, w, found.miss.category, found.miss.level);
   if (found.refuse) return json(res, found.refuse.status, found.refuse.body);
@@ -1330,12 +1355,17 @@ const undoChange = who => async (req, res) => {
   const { entry } = found;
   const by = { kind: change?.via === 'mcp' ? 'mcp' : w.kind, name: w.name, id: w.id };
   const said = { ...change, summary: change?.summary || ('undo: ' + entry.summary).slice(0, 300) };
+  const unit = cur?.unit === 'lb' ? 'lb' : 'kg';
+  if (otherUnit(cur, entry)) return json(res, 409, { error: `this change was made in ${entry.unit} and the profile is in ${unit} now; nothing was undone`, code: 'EUNIT', change_id: entry.id, rev, unit, was: entry.unit });
   // The workout in progress is the phone's: its own way back goes to it like any other change.
   if (entry.batch) {
     if (LIVE.undoing(uid, entry.id)) return json(res, 409, { error: 'this undo is waiting for the phone already', code: 'undo-pending', change_id: entry.id });
-    const ops = entry.inverse || [{ op: 'restore', session: entry.discarded, sessionId: entry.items[0].id }];
-    const r = LIVE.enqueue(uid, { ops, sessionId: entry.discarded ? null : entry.items[0].id, summary: said.summary, idem: change?.idem }, {
-      by, inverse: true, restore: !!entry.discarded, undoes: entry.id, onScreen: !!livePresence(uid)
+    // The phone's own way back, or, where that did not come with its answer, the workout as it was
+    // last seen: a start that carries a session puts it back (session-ops.js).
+    const ops = entry.inverse || [{ op: 'start', session: { ...entry.discarded, id: entry.discarded.id ?? entry.items[0].id } }];
+    const restore = ops[0]?.op === 'start';
+    const r = LIVE.enqueue(uid, { ops, sessionId: restore ? null : entry.items[0].id, summary: said.summary, idem: change?.idem }, {
+      by, inverse: true, restore, undoes: entry.id, onScreen: !!livePresence(uid)
     });
     return json(res, r.status, r.status === 202 ? { ...r.body, queued: true, undoes: entry.id } : r.body);
   }
@@ -2908,6 +2938,7 @@ const routes = {
       if (body.baseRev !== curRev || (typeof body.baseWid === 'string' && cur._wid && body.baseWid !== cur._wid)) {
         return json(res, 409, { error: 'conflict', rev: curRev, state: scopedState(cur, t.row.scopes), ...(cur._wid ? { wid: cur._wid } : {}) });
       }
+      if (notInBin(res, t.user.id, cur, change, t.row.scopes)) return;
       let merged;
       try { merged = mergeScoped(cur, body.state, t.row.scopes); }
       catch (e) {
@@ -3037,6 +3068,7 @@ const routes = {
         (body.baseRev != null && typeof body.baseWid === 'string' && cur?._wid && body.baseWid !== cur._wid)) {
       return json(res, 409, { error: 'conflict', rev: curRev, state: forClient(cur) });
     }
+    if (notInBin(res, user.id, cur, change)) return;
     const overRead = body.baseRev != null && body.baseRev === curRev;
     const mcp = change?.via === 'mcp';
     const done = commitState(user.id, cur, body.state, {

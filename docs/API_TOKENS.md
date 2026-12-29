@@ -90,6 +90,12 @@ server writes nothing: it answers `200 { replayed: true, result, change_id }`, a
 revision has moved since. The same key with another `hash` is `422 idempotency-mismatch`. Keys
 belong to the token that used them and last as long as the change stays in the journal.
 
+Two more fields are for changes that promise a way back. `require_journal: true` saves only when the
+line and a copy of what is taken out are stored; otherwise it is `503 ENOJOURNAL` and the profile
+stays as it was. `restores: { type: "workout" | "routine", id }` names the deleted entry a write puts
+back: when it is not among the deleted ones any more (a reset, or it is back already), it is `410
+EGONE` and nothing is saved.
+
 ### The journal and undo
 
 The server notes each save of the profile, by the app or by a token: when, who, a line of what, and
@@ -101,8 +107,11 @@ never in it. A token sees only the changes in its categories.
 `POST …/undo {}` takes back the last change made over MCP that still stands, `{ id }` a certain one.
 It needs the rights for what it changes. If an entry was changed again since, nothing is written and
 the answer is `409 undo-conflict` with a list of those entries. An undo is a change of its own in the
-journal. An import, a reset and a change of more than 300 entries cannot be undone. If the journal
-cannot be written the save still goes through, only without its line.
+journal. With an idempotency key, the repeat of an undo is about the same change, also when the phone
+has answered since. An import, a reset, a switch between kg and lb and a change of more than 300
+entries cannot be undone. Each change and each deleted entry remembers its unit: after a switch an
+undo from before it is `409 EUNIT`. If the journal cannot be written the save still goes through,
+only without its line and its `change_id`.
 
 ### The workout in progress
 
