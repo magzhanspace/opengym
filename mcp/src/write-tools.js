@@ -7,40 +7,17 @@
    the client turns what was said into exercises and sets, and this builds, checks and files them.
    What the lib will not guess at — a name the library spells twice, an exercise the user has not
    made yet — comes back as `problems` with candidates, for the LLM to put to the user. */
-import crypto from 'node:crypto'
 import { z } from 'zod'
 import { isoDate, entryView, withCustomsIndexed } from './tools.js'
-import { localUid, invalidate } from './state.js'
-import { apiConfig, apiFetch, profilePaths } from './api-client.js'
+import { writeProfile, writeFields } from './write-core.js'
 import { buildLoggedWorkout, appendLoggedWorkout, findDuplicate, BODY_PARTS, LOG_LIMITS } from '../../frontend/src/lib/log-workout.js'
 import { friendlyDuration } from './labels.js'
 import { toSpeed, speedUnitOf, KMH_PER_MPH } from '../../frontend/src/lib/speed.js'
 
 const localIso = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0')
 const hhmm = t => { const d = new Date(t); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0') }
-// Two writers racing the same profile resolve in a round or two; past that something keeps
-// writing, and the user is better told than retried at.
-const MAX_ATTEMPTS = 3
-// Saves per hour, per profile (one process may serve several over HTTP). Logging a week someone
-// forgot is a handful; a client looping on the tool is not, and each save is a full profile write
-// on the server that every device pulls. The server counts a scoped token's writes too.
-export const WRITE_LIMIT = 20
-const WINDOW_MS = 60 * 60000
-const savesBy = new Map()
-export const _resetWriteWindow = () => { savesBy.clear() }
-/** This hour's saves for the profile `key` (a token's or the configured one). */
-export function savesOf(key, now) {
-  const list = (savesBy.get(key) || []).filter(t => now - t < WINDOW_MS)
-  if (savesBy.size > 1000 && !savesBy.has(key)) savesBy.clear()
-  savesBy.set(key, list)
-  return list
-}
-
-function fail(code, message) {
-  const err = new Error(message)
-  err.code = code
-  return err
-}
+// What the limits are and how a save goes is write-core.js; these names are what the tests import.
+export { WRITE_LIMIT, _resetWriteWindow } from './write-core.js'
 
 // The tool's snake_case parameters as the lib's description.
 const inputOf = p => ({
@@ -150,92 +127,47 @@ export const logWorkout = {
       note: z.string().max(280).optional().describe('A note on this exercise today.'),
       sets: z.array(setSchema).min(1).max(LOG_LIMITS.maxSets),
     })).min(1).max(LOG_LIMITS.maxExercises),
-    dry_run: z.boolean().optional().describe('Build and return the preview without saving anything.'),
+    ...writeFields,
     allow_duplicate: z.boolean().optional().describe('Log it even though the same sets are already logged that day (a genuine second session). Give it a different start or name too.'),
   },
   handler: async (params, { env = process.env, fetchImpl } = {}) => {
-    const cfg = apiConfig(env)
-    const opts = fetchImpl ? { fetchImpl } : {}
-    // One clock for every attempt: a retry after a conflict files the same workout, not a later one.
-    const now = Date.now()
-    const paths = profilePaths(cfg)
-    const saves = savesOf(crypto.createHash('sha256').update(cfg.token).digest('hex'), now)
-    if (!params.dry_run && saves.length >= WRITE_LIMIT) {
-      throw fail('ERATE', `log_workout already saved ${WRITE_LIMIT} workouts in the last hour, the most it takes in one go; nothing was saved. Wait a bit, or log the rest in the app.`)
-    }
-    const input = inputOf({ ...params, date: params.date || localIso(new Date(now)) })
-
-    const me = await apiFetch(cfg, paths.me, opts)
-    const uid = me.body?.user?.id
-    // A guard that cannot read whose token this is refuses rather than steps aside.
-    if (typeof uid !== 'string' || !uid) throw fail('EAPI', `the openGym server did not say which profile the token belongs to (GET ${paths.me}); nothing was saved`)
-    const local = localUid()
-    if (local && local !== uid) {
-      // The ids go to the operator on stderr, not into the model's context (state.js ambiguousUid).
-      console.error(`[opengym-mcp] OPENGYM_TOKEN is for profile ${uid}, this server reads ${local}`)
-      throw fail('EPROFILE', 'OPENGYM_TOKEN belongs to another profile than the one this server reads: pair again from the right profile, or set OPENGYM_UID to match (the ids are on the server\'s stderr)')
-    }
-
-    let got = await apiFetch(cfg, paths.data, opts)
     // A description without a unit is in the profile's, as the profile was when first read: a
-    // retry after another device switched kg ↔ lb reads the same numbers the same way.
+    // retry after another device switched kg ↔ lb reads the same numbers the same way. What each
+    // dumbbell weight meant on the first read stays what it means, too.
     let unit = null, meanings = null
-    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-      const doc = got.body?.state
-      if (!doc || typeof doc !== 'object') {
-        throw fail('ENOSTATE', 'this profile has no synced data on the server yet: open openGym and sign in on a device once, then try again')
-      }
-      // The document exactly as the server sent it, plus the workout: anything else in the PUT —
-      // a default filled in here — would be stamped as an edit made now and land on every device.
-      const S = structuredClone(doc)
-      unit = unit || (S.unit === 'lb' ? 'lb' : 'kg')
-      // The profile's own exercises indexed for the build, as the app has them: a custom one-arm
-      // dumbbell press counts one bell, a custom assisted machine folds towards less help.
-      const built = withCustomsIndexed(S, () => buildLoggedWorkout(S, input, { now, unit, meanings }))
-      if (built.problems) {
-        return { logged: false, problems: built.problems, next: 'Nothing was saved. Settle these with the user (pick a candidate id, fix a set) and call again.' }
-      }
-      // What each dumbbell weight meant on the first read stays what it means on a retry.
-      meanings = meanings || Object.fromEntries(built.workout.entries.map(e => [e.id, e.target?.dbLoad || 'as']))
-      const su = params.speed_unit || speedUnitOf(S)
-      if (params.dry_run) {
-        // Filed into a throw-away copy, so the preview carries the PR badges the save will give
-        // (they are decided against the history around it); a duplicate previews the description.
-        const dup = findDuplicate(S, built.workout)
-        const refused = dup && (dup.sameRequest || !params.allow_duplicate)
-        let shown = built.workout, against = S
-        if (!refused) {
-          const copy = structuredClone(S)
-          const tried = withCustomsIndexed({ customEx: [...(copy.customEx || []), ...built.customEx] }, () =>
-            appendLoggedWorkout(copy, built, { now, allowDuplicate: params.allow_duplicate === true }))
-          if (tried.added) { shown = tried.workout; against = copy }
+    const r = await writeProfile({
+      tool: 'log_workout', params, env, fetchImpl,
+      current: S => ({ workouts: (S.workouts || []).filter(w => w?.d === (params.date || localIso(new Date()))).map(w => ({ id: w.id, name: w.name, start: hhmm(w.start) })) }),
+      change: (S, { now, dryRun }) => {
+        unit = unit || (S.unit === 'lb' ? 'lb' : 'kg')
+        const input = inputOf({ ...params, date: params.date || localIso(new Date(now)) })
+        // The profile's own exercises indexed for the build, as the app has them: a custom one-arm
+        // dumbbell press counts one bell, a custom assisted machine folds towards less help.
+        const built = withCustomsIndexed(S, () => buildLoggedWorkout(S, input, { now, unit, meanings }))
+        if (built.problems) return built
+        meanings = meanings || Object.fromEntries(built.workout.entries.map(e => [e.id, e.target?.dbLoad || 'as']))
+        const su = params.speed_unit || speedUnitOf(S)
+        const before = dryRun ? structuredClone(S) : S
+        const added = withCustomsIndexed({ customEx: [...(S.customEx || []), ...built.customEx] }, () =>
+          appendLoggedWorkout(S, built, { now, allowDuplicate: params.allow_duplicate === true }))
+        if (!added.added) {
+          if (!dryRun) return { answer: { logged: false, saved: false, duplicate: true, workout_id: added.workout.id, date: added.workout.d, message: 'This session is already in the history; nothing was added. If it really was a second session, call again with allow_duplicate: true and a different start or name.' } }
+          return { answer: { logged: false, saved: false, dry_run: true, changed: [], would_log: viewOf(built.workout, before, built, su), duplicate_of: added.workout.id } }
         }
-        return { logged: false, dry_run: true, would_log: viewOf(shown, against, built, su), ...(refused ? { duplicate_of: dup.workout.id } : {}) }
-      }
-      const added = withCustomsIndexed({ customEx: [...(S.customEx || []), ...built.customEx] }, () =>
-        appendLoggedWorkout(S, built, { now, allowDuplicate: params.allow_duplicate === true }))
-      if (!added.added) {
-        return { logged: false, duplicate: true, workout_id: added.workout.id, date: added.workout.d, message: 'This session is already in the history; nothing was added. If it really was a second session, call again with allow_duplicate: true and a different start or name.' }
-      }
-      const put = await apiFetch(cfg, paths.data, { ...opts, method: 'PUT', body: { state: S, baseRev: got.body.rev ?? 0, ...(typeof doc._wid === 'string' ? { baseWid: doc._wid } : {}) } })
-      if (put.status !== 409) {
-        invalidate()
-        saves.push(now)
-        // The operator's trail (stderr, as the profile guard's): which workout went in, for what
-        // day and at which revision. Never the token, and nothing the model sees.
-        const sets = added.workout.entries.reduce((n, e) => n + e.sets.length, 0)
-        console.error(`[opengym-mcp] log_workout saved ${added.workout.id} for ${added.workout.d} (${added.workout.entries.length} exercises, ${sets} sets), rev ${put.body?.rev ?? '?'}`)
-        return { logged: true, ...viewOf(added.workout, S, built, su), revision: put.body?.rev ?? null }
-      }
-      // Another device wrote in between: the server sent its current document back with the 409,
-      // so the workout is built again on top of that one. A 409 without one (a proxy's page) is
-      // not something to build on.
-      if (!put.body?.state || typeof put.body.state !== 'object' || typeof put.body.rev !== 'number') {
-        throw fail('EAPI', 'the openGym server answered 409 without the current profile; nothing was saved')
-      }
-      got = { status: 200, body: { state: put.body.state, rev: put.body.rev } }
-    }
-    throw fail('ECONFLICT', `the profile kept changing on the server (${MAX_ATTEMPTS} attempts); nothing was saved, try again in a moment`)
+        const w = added.workout
+        const sets = w.entries.reduce((n, e) => n + e.sets.length, 0)
+        const what = `${w.entries.length} ${w.entries.length === 1 ? 'exercise' : 'exercises'}, ${sets} ${sets === 1 ? 'set' : 'sets'}`
+        const view = viewOf(w, S, built, su)
+        return {
+          summary: `Logged "${w.name}" on ${w.d}: ${what}`,
+          changed: [{ what: `workout ${w.d}`, before: null, after: `${w.name}: ${what}` }],
+          shown: view, dry: { would_log: view },
+          trail: `${w.id} for ${w.d} (${what})`,
+        }
+      },
+    })
+    // What callers of this tool have always read, next to the `saved` every write tool answers.
+    return 'logged' in r ? r : { logged: r.saved === true, ...r }
   },
 }
 

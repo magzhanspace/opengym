@@ -1,0 +1,196 @@
+/* The one path every write tool takes, old and new: read the document, change a copy with the same
+   functions the app uses, write it back over the revision it was read at. What the tools share is
+   decided here once:
+
+     dry_run             the same answer with nothing sent (no PUT, no POST)
+     expected_revision   the write lands on exactly that revision, or answers a conflict
+     idempotency_key     the same call twice is one change; the server remembers the key
+     verbose             the whole object next to the list of what changed
+
+   Without expected_revision a change that met another device's push is built again on the current
+   document, so a phone saving in the same second loses nothing and neither does this. */
+import crypto from 'node:crypto'
+import { z } from 'zod'
+import { localUid, invalidate, currentProfile } from './state.js'
+import { apiConfig, apiFetch, profilePaths } from './api-client.js'
+import { missingOf, scopeError } from './access.js'
+
+// Two writers racing the same profile resolve in a round or two; past that something keeps
+// writing, and the user is better told than retried at.
+const MAX_ATTEMPTS = 3
+// Saves per hour, per profile (one process may serve several over HTTP): what the api allows a
+// scoped token (TOKEN_WRITES_PER_HOUR). It is here as well for a paired session, which the api
+// does not count. A client looping on a tool is stopped; an evening of corrections is not.
+export const WRITE_LIMIT = 60
+// Changes to the workout in progress are counted apart: they are many and small ("80 on the next
+// one", "rest two minutes"), and none of them is a write of the profile every device pulls.
+export const LIVE_LIMIT = 240
+const WINDOW_MS = 60 * 60000
+const savesBy = new Map()
+export const _resetWriteWindow = () => { savesBy.clear() }
+/** This hour's saves for `key` (a token's, or the same with `live:` before it). */
+export function savesOf(key, now) {
+  const list = (savesBy.get(key) || []).filter(t => now - t < WINDOW_MS)
+  if (savesBy.size > 1000 && !savesBy.has(key)) savesBy.clear()
+  savesBy.set(key, list)
+  return list
+}
+
+export const fail = (code, message, extra) => Object.assign(new Error(message), { code }, extra)
+
+/** The budget of this token; `.take()` when something was saved. Throws ERATE once it is used up. */
+export function budget(cfg, { live = false, dryRun = false, now = Date.now() } = {}) {
+  const max = live ? LIVE_LIMIT : WRITE_LIMIT
+  const list = savesOf((live ? 'live:' : '') + crypto.createHash('sha256').update(cfg.token).digest('hex'), now)
+  if (!dryRun && list.length >= max) {
+    throw fail('ERATE', `already ${max} ${live ? 'changes to the workout in progress' : 'saves'} in the last hour, the most this takes; nothing was saved. Wait a bit, or do the rest in the app.`)
+  }
+  return { take: () => list.push(now) }
+}
+
+/* ---------- the parameters every write tool has ---------- */
+
+export const writeFields = {
+  dry_run: z.boolean().optional().describe('Show what would change without saving anything.'),
+  expected_revision: z.number().int().min(0).optional().describe('The `revision` the user\'s decision was made on (every read tool gives it). If the profile moved since, nothing is saved and the answer is a conflict with what is there now.'),
+  idempotency_key: z.string().min(8).max(100).optional().describe('Any unique text for this one change. Repeating the call with the same key does not repeat the change.'),
+  verbose: z.boolean().optional().describe('Also return the whole changed object, not only the list of changes.'),
+}
+
+const NOT_THE_REQUEST = new Set(['dry_run', 'expected_revision', 'idempotency_key', 'verbose', 'confirm'])
+const canonical = v => Array.isArray(v) ? v.map(canonical)
+  : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().filter(k => v[k] !== undefined).map(k => [k, canonical(v[k])])) : v
+/** { key, hash } of a call: the hash is of what was asked, not of how the answer is wanted. */
+export function idemOf(tool, params) {
+  if (!params?.idempotency_key) return null
+  const asked = Object.fromEntries(Object.entries(params).filter(([k]) => !NOT_THE_REQUEST.has(k)))
+  return { key: params.idempotency_key, hash: crypto.createHash('sha256').update(JSON.stringify([tool, canonical(asked)])).digest('hex') }
+}
+export const mismatch = () => fail('EIDEMPOTENCY', 'this idempotency_key was used for a different change; nothing was saved. Use a new key for a new change.')
+
+/* ---------- answers ---------- */
+
+export function conflictAnswer({ expected, revision, current, hint, message }) {
+  const text = hint || 'Nothing was saved. Show the user what it is now, and ask before trying again with this revision.'
+  return { saved: false, conflict: true, code: 'CONFLICT', expected_revision: expected ?? null, revision: revision ?? null, current: current ?? null, hint: text, message: message || text }
+}
+export const problemsAnswer = problems => ({ saved: false, problems, next: 'Nothing was saved. Settle these with the user (pick a candidate id, fix a number) and call again.' })
+export const needConfirm = what => problemsAnswer([{ code: 'confirm', field: 'confirm', problem: `${what}: ask the user first, then pass confirm: true` }])
+
+/* ---------- whose profile ---------- */
+
+/** The token's own profile, held against the one this server reads. Throws rather than steps aside. */
+export async function checkOwner(cfg, opts) {
+  const paths = profilePaths(cfg)
+  const me = await apiFetch(cfg, paths.me, opts)
+  const uid = me.body?.user?.id
+  if (typeof uid !== 'string' || !uid) throw fail('EAPI', `the openGym server did not say which profile the token belongs to (GET ${paths.me}); nothing was saved`)
+  const local = localUid()
+  if (local && local !== uid) {
+    // The ids go to the operator on stderr, not into the model's context (state.js ambiguousUid).
+    console.error(`[opengym-mcp] OPENGYM_TOKEN is for profile ${uid}, this server reads ${local}`)
+    throw fail('EPROFILE', 'OPENGYM_TOKEN belongs to another profile than the one this server reads: pair again from the right profile, or set OPENGYM_UID to match (the ids are on the server\'s stderr)')
+  }
+  return { uid, scopes: me.body?.token?.scopes || null }
+}
+
+/** The change an idempotency key already made, as this tool answered it then, or null. */
+export async function replayOf(cfg, idem, opts) {
+  if (!idem) return null
+  let r
+  try { r = await apiFetch(cfg, `${profilePaths(cfg).changes}?idem=${encodeURIComponent(idem.key)}&limit=1`, opts) } catch (e) {
+    if (e.status === 404) return null   // an older server keeps no journal
+    throw e
+  }
+  const hit = (r.body?.changes || []).find(c => c?.idem?.key === idem.key)
+  if (!hit) return null
+  if (hit.idem.hash && hit.idem.hash !== idem.hash) throw mismatch()
+  return replayed(hit.result, hit.id, hit.rev)
+}
+export const replayed = (result, id, rev) => ({
+  ...(result && typeof result === 'object' ? result : { saved: true }),
+  replayed: true, change_id: id ?? null, revision: rev ?? null,
+  note: 'This idempotency_key was already used for this change: nothing was changed again.',
+})
+
+/* ---------- the write ---------- */
+
+// The documents without the save's own stamp: a call that changed nothing is not a save.
+const sameDocument = (a, b) => JSON.stringify({ ...a, _ts: 0 }) === JSON.stringify({ ...b, _ts: 0 })
+
+/**
+ * `change(S, { now, dryRun })` changes the copy `S` and answers one of
+ *   { problems }                               nothing is saved
+ *   { answer }                                 a ready answer, nothing is saved (a duplicate, say)
+ *   { summary, changed, shown?, full?, dry? }  `shown` is always in the answer, `full` with verbose,
+ *                                              `dry` instead of { would_save: shown } on a dry run
+ * `current(S)` is what a conflict shows of the document as it is now, inside what the token reads.
+ */
+export async function writeProfile({ tool, params = {}, env = process.env, fetchImpl, needs = [], change, current }) {
+  const cfg = apiConfig(env)
+  const opts = fetchImpl ? { fetchImpl } : {}
+  const paths = profilePaths(cfg)
+  // One clock for every attempt: a retry after a conflict makes the same change, not a later one.
+  const now = Date.now()
+  const dryRun = params.dry_run === true
+  const exact = params.expected_revision ?? null
+  const missing = missingOf(needs, currentProfile()?.scopes)
+  if (missing.length) throw scopeError(missing)
+  const spend = budget(cfg, { dryRun, now })
+  await checkOwner(cfg, opts)
+  const idem = idemOf(tool, params)
+  if (!dryRun) {
+    const before = await replayOf(cfg, idem, opts)
+    if (before) return before
+  }
+
+  let got = await apiFetch(cfg, paths.data, opts)
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+    const doc = got.body?.state
+    if (!doc || typeof doc !== 'object') throw fail('ENOSTATE', 'this profile has no synced data on the server yet: open openGym and sign in on a device once, then try again')
+    const rev = got.body.rev ?? 0
+    if (exact != null && rev !== exact) {
+      return conflictAnswer({ expected: exact, revision: rev, current: current?.(structuredClone(doc)), message: `The profile changed since revision ${exact} (it is at ${rev} now). Nothing was saved: show the user what it is now, and ask before trying again.` })
+    }
+    // The document exactly as the server sent it, plus the change: anything else in the PUT (a
+    // default filled in here) would be stamped as an edit made now and land on every device.
+    const S = structuredClone(doc)
+    const out = change(S, { now, dryRun })
+    if (out.problems) return problemsAnswer(out.problems)
+    if (out.answer) return out.answer
+    const { summary = null, changed = [], shown = {} } = out
+    const extra = params.verbose && out.full ? out.full : {}
+    if (dryRun) return { saved: false, dry_run: true, summary, changed, ...(out.dry || (Object.keys(shown).length ? { would_save: shown } : {})), ...extra, revision: rev }
+    if (!changed.length && (out.unchanged || sameDocument(S, doc))) return { saved: false, unchanged: true, summary: 'Nothing to change: it is already so.', changed: [], ...shown, ...extra, revision: rev }
+
+    const answer = { saved: true, summary, changed, ...shown }
+    const put = await apiFetch(cfg, paths.data, { ...opts, method: 'PUT', body: {
+      state: S, baseRev: rev,
+      ...(typeof got.body.wid === 'string' ? { baseWid: got.body.wid } : typeof doc._wid === 'string' ? { baseWid: doc._wid } : {}),
+      change: { via: 'mcp', tool, summary, ...(idem ? { idem, result: answer } : {}) },
+    } })
+    if (put.status !== 409) {
+      if (put.body?.replayed) return replayed(put.body.result, put.body.change_id, put.body.rev)
+      invalidate()
+      spend.take()
+      // The operator's trail (stderr): which change went in, at which revision. Never the token,
+      // and nothing the model sees.
+      console.error(`[opengym-mcp] ${tool} saved ${out.trail || ''}${out.trail ? ', ' : ''}rev ${put.body?.rev ?? '?'}`)
+      return {
+        ...answer, ...extra, revision: put.body?.rev ?? null, change_id: put.body?.change_id ?? null,
+        ...(idem && !put.body?.change_id ? { idempotency: 'not supported by this openGym server yet: repeating the call may repeat the change' } : {}),
+      }
+    }
+    // Another device wrote in between: the server sent its current document back with the 409, so
+    // the change is made again on top of that one. A 409 without one (a proxy's page) is not
+    // something to build on.
+    if (!put.body?.state || typeof put.body.state !== 'object' || typeof put.body.rev !== 'number') {
+      throw fail('EAPI', 'the openGym server answered 409 without the current profile; nothing was saved')
+    }
+    if (exact != null) {
+      return conflictAnswer({ expected: exact, revision: put.body.rev, current: current?.(structuredClone(put.body.state)), message: 'Another device saved in between. Nothing was saved: show the user what it is now, and ask before trying again.' })
+    }
+    got = { status: 200, body: { state: put.body.state, rev: put.body.rev, wid: put.body.wid } }
+  }
+  throw fail('ECONFLICT', `the profile kept changing on the server (${MAX_ATTEMPTS} attempts); nothing was saved, try again in a moment`)
+}

@@ -11,6 +11,7 @@
    passkeys make too — and it is never put into a result or an error message. */
 
 import { currentProfile } from './state.js'
+import { scopeError } from './access.js'
 
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]', '::1'])
 // What a session token is made of (api/server.js makeSession: `uid:exp:ver` and a base64url MAC).
@@ -44,8 +45,8 @@ export const isScoped = token => typeof token === 'string' && token.startsWith('
 /** The routes a token reads and writes the profile through: a scoped token has its own
  *  (/api/token/*, which hand it only its categories); a paired session uses the app's. */
 export const profilePaths = cfg => isScoped(cfg.token)
-  ? { me: '/api/token/me', data: '/api/token/data', rev: '/api/token/data/rev' }
-  : { me: '/api/me', data: '/api/data', rev: '/api/data/rev' }
+  ? { me: '/api/token/me', data: '/api/token/data', rev: '/api/token/data/rev', changes: '/api/token/changes', live: '/api/token/live-session' }
+  : { me: '/api/me', data: '/api/data', rev: '/api/data/rev', changes: '/api/changes', live: '/api/live-session/remote' }
 
 /** { base, token } from the environment, or ENOCONFIG saying what to set. Inside a request the
  *  HTTP server took (http.js), the token that request carried, whatever the environment says. */
@@ -96,8 +97,11 @@ export async function apiFetch(cfg, path, { method = 'GET', body, timeoutMs = TI
       : 'the openGym server did not accept OPENGYM_TOKEN: it expired or was signed out everywhere. Pair again (node mcp/scripts/pair.mjs) and update the config.')
   }
   if (res.status === 403 && data?.code === 'scope') {
-    throw fail('ESCOPE', 'this token may not make that change: give it "Change directly" for that category in Settings → API tokens (a new token), or make the change in the app. Nothing was saved.', { status: 403 })
+    // A server from before the permissions could be named (no category) says only what it refused.
+    if (typeof data.category === 'string') throw scopeError([[data.category, data.level || 'apply']])
+    throw scopeError([], { said: 'this token may not make that change: it needs "Change directly" for that category. Nothing was saved.' })
   }
+  if (res.status === 422 && data?.code === 'idempotency-mismatch') throw fail('EIDEMPOTENCY', 'this idempotency_key was used for a different change; nothing was saved. Use a new key for a new change.', { status: 422 })
   if (res.status === 429) throw fail('ERATE', 'the openGym server says this token made too many requests; wait a minute and try again', { status: 429 })
   if (res.status === 413) throw fail('ETOOBIG', 'the profile is larger than the server accepts in one write (MAX_BODY); nothing was saved')
   const said = data && typeof data.error === 'string' ? `: ${data.error.slice(0, 200)}` : ''

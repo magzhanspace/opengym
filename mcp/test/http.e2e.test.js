@@ -103,17 +103,23 @@ describe.skipIf(!HAVE_API)('MCP over HTTP with scoped tokens', () => {
     } finally { srv.close() }
   })
 
-  test('a read-only token lists read tools of its categories and reads its own profile', async () => {
+  test('a read-only token sees every tool, reads its own profile, and is told what a refused one needs', async () => {
     const { token } = await makeToken(A, { workouts: 'view' })
     const client = await connect(token)
-    const names = (await client.listTools()).tools.map(t => t.name).sort()
-    expect(names).toEqual(['estimate_1rm', 'get_workout', 'list_workouts', 'muscle_balance', 'search_exercises'])
+    const names = (await client.listTools()).tools.map(t => t.name)
+    expect(names).toEqual(expect.arrayContaining(['list_workouts', 'log_workout', 'list_routines', 'update_routine', 'delete_routine']))
+    expect(client.getInstructions()).toMatch(/Not allowed yet: .*change the templates \(needs Plans & routines at "Change directly"\)/)
     const w = await call(client, 'list_workouts')
     expect(JSON.stringify(w)).toContain('Ana day')
     expect(JSON.stringify(w)).not.toContain('Bo day')
-    // A tool it was not given is not there to call.
-    const r = await client.callTool({ name: 'log_workout', arguments: { exercises: [{ exercise: 'squat', sets: [{ reps: 5 }] }] } }).catch(e => ({ thrown: e.message }))
-    expect(JSON.stringify(r)).toMatch(/not found|Tool log_workout/i)
+    // One it was not given says what is missing and where to allow it, and changes nothing.
+    const before = stored(A)._rev
+    const r = await client.callTool({ name: 'log_workout', arguments: { exercises: [{ exercise: 'squat', sets: [{ reps: 5 }] }] } })
+    expect(r.isError).toBe(true)
+    const said = JSON.parse(r.content[0].text)
+    expect(said).toMatchObject({ code: 'ESCOPE', needs: [{ category: 'workouts', level: 'apply' }] })
+    expect(said.hint).toMatch(/Settings.*API tokens.*Workouts at "Change directly"/)
+    expect(stored(A)._rev).toBe(before)
     await client.close()
   })
 
@@ -131,7 +137,7 @@ describe.skipIf(!HAVE_API)('MCP over HTTP with scoped tokens', () => {
     const client = await connect(token)
     const names = (await client.listTools()).tools.map(t => t.name)
     expect(names).toEqual(expect.arrayContaining(['create_routine', 'update_routine', 'delete_routine', 'list_routines']))
-    expect(names).not.toContain('log_workout')
+    expect(JSON.parse((await call(client, 'log_workout', { exercises: [{ exercise: 'squat', sets: [{ reps: 5 }] }] })).error).code).toBe('ESCOPE')
 
     const made = await call(client, 'create_routine', { name: 'Legs', exercises: [{ exercise: 'squat', sets: 5, reps: 5, weight: 100 }, { exercise: 'plank', seconds: 60 }], weekdays: ['thursday'] })
     expect(made.saved).toBe(true)
@@ -149,7 +155,7 @@ describe.skipIf(!HAVE_API)('MCP over HTTP with scoped tokens', () => {
     const put = await fetch(apiBase + '/api/data', { method: 'PUT', headers: { Cookie: cookie(A), 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/json' }, body: JSON.stringify({ state: { ...S, restSec: 90 }, baseRev: S._rev }) })
     expect(put.status).toBe(200)
     const stale = await call(client, 'update_routine', { routine_id: 'r1', exercises: [{ exercise: '0025', sets: 5 }], expected_revision: got.revision })
-    expect(stale).toMatchObject({ saved: false, conflict: true })
+    expect(stale).toMatchObject({ saved: false, conflict: true, code: 'CONFLICT', expected_revision: got.revision, revision: got.revision + 1, current: { routine: { id: 'r1' } } })
     expect(stored(A).routines[0].ex[0].sets).toBe(3)
     const fresh = await call(client, 'get_routine', { routine_id: 'r1' })
     const ok = await call(client, 'update_routine', { routine_id: 'r1', exercises: [{ exercise: '0025', sets: 5 }], expected_revision: fresh.revision })

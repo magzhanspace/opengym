@@ -1,5 +1,5 @@
 /* The plan's write tools: create_routine, update_routine and delete_routine (#960, #310). They save
-   through the openGym api like log_workout (api-client.js), with a paired session or a scoped token
+   through the openGym api like every write (write-core.js), with a paired session or a scoped token
    that holds Plans at "Change directly". The rules are frontend/src/lib/routine-write.js.
 
    The revision contract (#310): list_routines and get_routine say the profile's `revision`. An edit
@@ -8,64 +8,11 @@
    and put to the user, never a retry against data the user did not see. A new routine, or an edit
    without expected_revision, is built again on the current document after a conflict, like a
    logged workout. */
-import crypto from 'node:crypto'
 import { z } from 'zod'
 import { getRoutine } from './tools.js'
-import { localUid, invalidate, withProfile, currentProfile } from './state.js'
-import { apiConfig, apiFetch, profilePaths } from './api-client.js'
-import { savesOf, WRITE_LIMIT } from './write-tools.js'
+import { localUid, withProfile, currentProfile } from './state.js'
+import { writeProfile, writeFields, problemsAnswer, needConfirm } from './write-core.js'
 import { createRoutine, updateRoutine, removeRoutine, routineWeekdays, ROUTINE_LIMITS, WEEKDAYS } from '../../frontend/src/lib/routine-write.js'
-
-const MAX_ATTEMPTS = 3
-const fail = (code, message) => Object.assign(new Error(message), { code })
-
-/**
- * Reads the profile, applies `change(S)` (→ { problems } | { result }), and writes it back.
- * `exact`: a revision the write must land on, no retry. → the tool's answer.
- */
-async function writePlan({ change, exact = null, dryRun = false, env, fetchImpl, view }) {
-  const cfg = apiConfig(env)
-  const opts = fetchImpl ? { fetchImpl } : {}
-  const paths = profilePaths(cfg)
-  const now = Date.now()
-  const saves = savesOf(crypto.createHash('sha256').update(cfg.token).digest('hex'), now)
-  if (!dryRun && saves.length >= WRITE_LIMIT) throw fail('ERATE', `already ${WRITE_LIMIT} saves in the last hour, the most this takes in one go; nothing was saved`)
-  const me = await apiFetch(cfg, paths.me, opts)
-  const uid = me.body?.user?.id
-  if (typeof uid !== 'string' || !uid) throw fail('EAPI', `the openGym server did not say which profile the token belongs to (GET ${paths.me}); nothing was saved`)
-  const local = localUid()
-  if (local && local !== uid) {
-    console.error(`[opengym-mcp] the token is for profile ${uid}, this server reads ${local}`)
-    throw fail('EPROFILE', 'the token belongs to another profile than the one this server reads: nothing was saved (the ids are on the server\'s stderr)')
-  }
-  let got = await apiFetch(cfg, paths.data, opts)
-  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-    const doc = got.body?.state
-    if (!doc || typeof doc !== 'object') throw fail('ENOSTATE', 'this profile has no synced data on the server yet: open openGym and sign in on a device once, then try again')
-    const rev = got.body.rev ?? 0
-    if (exact != null && rev !== exact) {
-      return { saved: false, conflict: true, revision: rev, message: `The profile changed since revision ${exact} (it is at ${rev} now). Nothing was saved: read the routine again (get_routine), show the user what it is now, and ask before trying again.` }
-    }
-    const S = structuredClone(doc)
-    const out = change(S)
-    if (out.problems) return { saved: false, problems: out.problems, next: 'Nothing was saved. Settle these with the user (pick a candidate id, fix a number) and call again.' }
-    const shown = view(S, out)
-    if (dryRun) return { saved: false, dry_run: true, would_save: shown, revision: rev }
-    const put = await apiFetch(cfg, paths.data, { ...opts, method: 'PUT', body: { state: S, baseRev: rev, ...(typeof got.body.wid === 'string' ? { baseWid: got.body.wid } : typeof doc._wid === 'string' ? { baseWid: doc._wid } : {}) } })
-    if (put.status !== 409) {
-      invalidate()
-      saves.push(now)
-      console.error(`[opengym-mcp] plan saved (${out.what}), rev ${put.body?.rev ?? '?'}`)
-      return { saved: true, ...shown, revision: put.body?.rev ?? null }
-    }
-    if (exact != null) {
-      return { saved: false, conflict: true, revision: put.body?.rev ?? null, message: 'Another device saved in between. Nothing was saved: read the routine again and ask the user before trying again.' }
-    }
-    if (!put.body?.state || typeof put.body.state !== 'object' || typeof put.body.rev !== 'number') throw fail('EAPI', 'the openGym server answered 409 without the current profile; nothing was saved')
-    got = { status: 200, body: { state: put.body.state, rev: put.body.rev, wid: put.body.wid } }
-  }
-  throw fail('ECONFLICT', `the profile kept changing on the server (${MAX_ATTEMPTS} attempts); nothing was saved, try again in a moment`)
-}
 
 // The routine as get_routine reads it, from the document just built.
 const routineView = (S, id) => {
@@ -73,6 +20,29 @@ const routineView = (S, id) => {
   const v = withProfile({ ...(p || {}), state: S, user: p?.user || { id: localUid() || 'profile', name: '' } }, () => getRoutine.handler({ routine_id: id }))
   delete v.revision
   return { routine: { ...v, weekdays: routineWeekdays(S, id) } }
+}
+
+// One line per exercise, as the routine editor would read it out: what a change is told in.
+const lineOf = x => [x.summary, x.rest_sec ? `rest ${x.rest_sec} s` : '', x.note ? `note: ${x.note}` : ''].filter(Boolean).join(', ')
+const currentRoutine = (S, id) => ((S.routines || []).some(r => r?.id === id) ? routineView(S, id) : null)
+/** What differs between two get_routine views (either may be null: made, or deleted). */
+export function routineChanges(before, after) {
+  const out = []
+  const put = (what, a, b) => { if (JSON.stringify(a ?? null) !== JSON.stringify(b ?? null)) out.push({ what, before: a ?? null, after: b ?? null }) }
+  put('name', before?.name, after?.name)
+  const old = [...(before?.exercises || [])]
+  for (const x of after?.exercises || []) {
+    const i = old.findIndex(o => o.id === x.id)
+    const was = i < 0 ? null : old.splice(i, 1)[0]
+    put(x.name, was && lineOf(was), lineOf(x))
+  }
+  for (const o of old) put(o.name, lineOf(o), null)
+  const order = v => (v?.exercises || []).map(x => x.id)
+  if (before && after && [...order(before)].sort().join() === [...order(after)].sort().join()) {
+    if (order(before).join() !== order(after).join()) put('order', before.exercises.map(x => x.name), after.exercises.map(x => x.name))
+  }
+  put('weekdays', before?.weekdays, after?.weekdays)
+  return out
 }
 
 const exerciseSchema = z.object({
@@ -99,12 +69,17 @@ export const createRoutineTool = {
     exercises: z.array(exerciseSchema).min(1).max(ROUTINE_LIMITS.maxExercises),
     weekdays: weekdaysSchema.optional().describe('The weekdays to plan it on.'),
     unit: z.enum(['kg', 'lb']).optional().describe('The unit weights are given in; defaults to the profile\'s.'),
-    dry_run: z.boolean().optional(),
+    ...writeFields,
   },
-  handler: async (p, { env = process.env, fetchImpl } = {}) => writePlan({
-    env, fetchImpl, dryRun: p.dry_run === true,
-    change: S => { const r = createRoutine(S, p); return r.problems ? r : { ...r, what: `new routine ${r.routine.id}` } },
-    view: (S, out) => routineView(S, out.routine.id),
+  handler: async (p, { env = process.env, fetchImpl } = {}) => writeProfile({
+    tool: 'create_routine', params: p, env, fetchImpl,
+    current: S => ({ routines: (S.routines || []).map(r => ({ id: r.id, name: r.name })) }),
+    change: S => {
+      const r = createRoutine(S, p)
+      if (r.problems) return r
+      const shown = routineView(S, r.routine.id)
+      return { summary: `Created the routine "${r.routine.name}"`, changed: routineChanges(null, shown.routine), shown, trail: `(new routine ${r.routine.id})` }
+    },
   }),
 }
 
@@ -122,17 +97,22 @@ export const updateRoutineTool = {
     add_exercises: z.array(exerciseSchema).min(1).max(ROUTINE_LIMITS.maxExercises).optional(),
     weekdays: weekdaysSchema.optional(),
     unit: z.enum(['kg', 'lb']).optional(),
-    expected_revision: z.number().int().min(0).optional(),
-    dry_run: z.boolean().optional(),
+    ...writeFields,
   },
   handler: async (p, { env = process.env, fetchImpl } = {}) => {
     if (p.name == null && p.exercises == null && p.add_exercises == null && p.weekdays == null) {
-      return { saved: false, problems: [{ field: 'routine', problem: 'nothing to change: pass name, exercises, add_exercises or weekdays' }] }
+      return problemsAnswer([{ field: 'routine', problem: 'nothing to change: pass name, exercises, add_exercises or weekdays' }])
     }
-    return writePlan({
-      env, fetchImpl, dryRun: p.dry_run === true, exact: p.expected_revision ?? null,
-      change: S => { const r = updateRoutine(S, p.routine_id, p); return r.problems ? r : { ...r, what: `routine ${p.routine_id} changed` } },
-      view: S => routineView(S, p.routine_id),
+    return writeProfile({
+      tool: 'update_routine', params: p, env, fetchImpl,
+      current: S => currentRoutine(S, p.routine_id),
+      change: S => {
+        const before = currentRoutine(S, p.routine_id)
+        const r = updateRoutine(S, p.routine_id, p)
+        if (r.problems) return r
+        const shown = routineView(S, p.routine_id)
+        return { summary: `Changed the routine "${r.routine.name}"`, changed: routineChanges(before?.routine, shown.routine), shown, trail: `(routine ${p.routine_id})` }
+      },
     })
   },
 }
@@ -143,16 +123,26 @@ export const deleteRoutineTool = {
   schema: {
     routine_id: z.string().min(1),
     confirm: z.literal(true).describe('The user agreed to delete this routine.'),
-    expected_revision: z.number().int().min(0),
-    dry_run: z.boolean().optional(),
+    ...writeFields,
+    expected_revision: z.number().int().min(0).describe('The revision the user\'s yes was given on (get_routine).'),
   },
   handler: async (p, { env = process.env, fetchImpl } = {}) => {
-    if (p.confirm !== true) return { saved: false, problems: [{ field: 'confirm', problem: 'ask the user first, then pass confirm: true' }] }
-    if (!Number.isInteger(p.expected_revision)) return { saved: false, problems: [{ field: 'expected_revision', problem: 'read the routine first (get_routine) and pass its revision' }] }
-    return writePlan({
-      env, fetchImpl, dryRun: p.dry_run === true, exact: p.expected_revision,
-      change: S => { const r = removeRoutine(S, p.routine_id); return r.problems ? r : { ...r, what: `routine ${p.routine_id} deleted` } },
-      view: (S, out) => ({ deleted: { id: out.routine.id, name: out.routine.name }, ...(Object.keys(out.dropped || {}).length ? { dates_cleared: Object.keys(out.dropped) } : {}) }),
+    if (p.confirm !== true) return needConfirm('deleting a routine')
+    if (!Number.isInteger(p.expected_revision)) return problemsAnswer([{ field: 'expected_revision', problem: 'read the routine first (get_routine) and pass its revision' }])
+    return writeProfile({
+      tool: 'delete_routine', params: p, env, fetchImpl,
+      current: S => currentRoutine(S, p.routine_id),
+      change: S => {
+        const before = currentRoutine(S, p.routine_id)
+        const r = removeRoutine(S, p.routine_id)
+        if (r.problems) return r
+        return {
+          summary: `Deleted the routine "${r.routine.name}"`,
+          changed: [{ what: `routine "${r.routine.name}"`, before: (before.routine.exercises || []).map(x => `${x.name}: ${lineOf(x)}`), after: null }],
+          shown: { deleted: { id: r.routine.id, name: r.routine.name }, ...(Object.keys(r.dropped || {}).length ? { dates_cleared: Object.keys(r.dropped) } : {}) },
+          trail: `(routine ${p.routine_id} deleted)`,
+        }
+      },
     })
   },
 }
