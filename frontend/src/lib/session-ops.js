@@ -229,10 +229,17 @@ const RUN = {
       if (typing(ctx.focus, op.eid, mate.sid) || setsMoved(ctx, op, e, true, rowsOfSet(e, op.sid))) return skip(KEPT)
       if (rowDone(mate) && op.allow_done !== true) return skip('set_done')
     }
-    const before = readSet(ctx.S, e, row, ctx), from = setSpanAt(e.sets, e.sets.indexOf(row))[0]
+    const before = readSet(ctx.S, e, row, ctx), rows = clone(rowsOfSet(e, op.sid)), from = afterOf(e, setSpanAt(e.sets, e.sets.indexOf(row))[0])
     const done = entryOps(ctx, [op])
     if (done.skipped) return done
-    const row2 = findSet(findEntry(ctx.A, op.eid), op.sid), after = readSet(ctx.S, findEntry(ctx.A, op.eid), row2, ctx)
+    const e2 = findEntry(ctx.A, op.eid), now = rowsOfSet(e2, op.sid)
+    // A set that changed its kind went to the edge of the warm-ups, and a warm-up keeps only its weight and
+    // reps: the way back has the rows as they were. A picture of the set never leaves the phone, so it stays.
+    if (rows.length === now.length && isWarmupRow(rows[0]) !== isWarmupRow(now[0])) {
+      now.forEach((r, i) => Object.assign(r, own(rows[i])))
+      return { ...done, inverse: [rowsBack(ctx, e2, now, rows, from)], set: true }
+    }
+    const row2 = findSet(e2, op.sid), after = readSet(ctx.S, e2, row2, ctx)
     const effort = a => (both === fields ? {} : { rir: a.rir ?? null, rpe: a.rpe ?? null })
     const back = (b, a, side) => {
       const was = Object.fromEntries(both.filter(k => (b[k] == null) !== (a[k] == null) || !same(b[k], a[k])).map(k => [k, b[k] ?? null]))
@@ -241,18 +248,8 @@ const RUN = {
       return Object.keys(was).length ? [{ op: 'set_update', eid: op.eid, sid: op.sid, ...(side ? { side } : {}), ...was, base: { ...pick(a, fields), ...effort(a), ...(fields.includes('incline') ? { incline: a.incline ?? null } : {}), done: a.done }, ...(a.done ? { allow_done: true } : {}) }] : []
     }
     const inverse = before.L
-      ? [...['L', 'R'].filter(sd => !op.side || sd === op.side).flatMap(sd => back({ ...before[sd], type: undefined }, { ...after[sd], type: undefined }, sd)),
-        ...(before.type !== after.type ? [{ op: 'set_update', eid: op.eid, sid: op.sid, type: before.type, base: { type: after.type, done: after.done }, ...(after.done ? { allow_done: true } : {}) }] : [])]
+      ? ['L', 'R'].filter(sd => !op.side || sd === op.side).flatMap(sd => back({ ...before[sd], type: undefined }, { ...after[sd], type: undefined }, sd))
       : back(before, after)
-    // A set that changed its kind went to the edge of the warm-ups: back to its place too. One that is a
-    // warm-up now is a working set again first, since only that takes an effort.
-    if (before.type !== after.type) {
-      if (after.type === 'warmup') inverse.sort((a, b) => (b.type !== undefined) - (a.type !== undefined))
-      const yes = after.done || (mate && rowDone(mate)) ? { allow_done: true } : {}
-      for (const o of inverse) if (o.type !== undefined) Object.assign(o, yes)
-      const e2 = findEntry(ctx.A, op.eid)
-      if (setSpanAt(e2.sets, e2.sets.indexOf(row2))[0] !== from) inverse.push({ op: 'set_move', eid: op.eid, sid: op.sid, to: from, ...yes })
-    }
     return { ...done, inverse, set: true }
   },
 
@@ -291,9 +288,12 @@ const RUN = {
     const logged = rows.some(r => rowDone(r))
     if (logged && op.allow_done !== true) return skip('set_done')
     const from = e.sets.indexOf(rows[0])
-    const done = entryOps(ctx, [op])
+    // An order with a warm-up behind a working set is refused, but one that was there is given back
+    // (`as_was`, which only an inverse has).
+    const odd = e.sets.some((r, i) => i > 0 && isWarmupRow(r) && !isWarmupRow(e.sets[i - 1]))
+    const done = op.as_was === true && Number.isInteger(op.to) ? placeRows(e, rows, op) : entryOps(ctx, [op])
     if (done.skipped) return done
-    return { ...done, inverse: done.changes.length ? [{ op: 'set_move', eid: op.eid, sid: op.sid, to: from, base: { done: rowDone(row), sets: rows.map(r => ({ sid: r.sid, done: rowDone(r) })) }, ...(logged ? { allow_done: true } : {}) }] : [] }
+    return { ...done, inverse: done.changes.length ? [{ op: 'set_move', eid: op.eid, sid: op.sid, to: from, ...(odd ? { as_was: true } : {}), base: { done: rowDone(row), sets: rows.map(r => ({ sid: r.sid, done: rowDone(r) })) }, ...(logged ? { allow_done: true } : {}) }] : [] }
   },
 
   exercise_replace(ctx, op) {
@@ -431,6 +431,7 @@ const RUN = {
   sets_put(ctx, op) {
     const e = findEntry(ctx.A, op.eid)
     if (!e) return missing(ctx, op)
+    if (isObj(op.base)) return rowsAsWere(ctx, op, e)
     const rows = list(op.rows).filter(r => isObj(r) && !findSet(e, r.sid)).map(setOut)
     if (!rows.length) return skip(KEPT)
     const after = op.after == null ? -1 : e.sets.findIndex(s => s.sid === op.after)
@@ -466,6 +467,33 @@ const RUN = {
   },
 }
 
+// What a row has that the snapshot does not tell: a picture or a video of the set, the heart rate.
+const own = row => Object.fromEntries(Object.entries(row).filter(([k]) => !SET_KEYS.includes(k)))
+// sets_put with a `base`: the rows are there, and become what they were, in the place they had.
+function rowsAsWere(ctx, op, e) {
+  const was = list(op.rows).filter(isObj), here = was.map(r => findSet(e, r.sid))
+  if (!here.length || here.some(r => !r)) return missing(ctx, { ...op, sid: was[0]?.sid })
+  if (here.some(r => typing(ctx.focus, op.eid, r.sid)) || setsMoved(ctx, op, e, true, here)) return skip(KEPT)
+  if (op.allow_done !== true && here.some(r => rowDone(r))) return skip('set_done')
+  const from = afterOf(e, e.sets.indexOf(here[0])), before = here.map(r => readSet(ctx.S, e, r, ctx))
+  const rows = was.map((r, i) => ({ ...own(here[i]), ...setOut(r) })), rest = e.sets.filter(s => !here.includes(s))
+  const after = op.after == null ? -1 : rest.findIndex(s => s.sid === op.after)
+  rest.splice(op.after != null && after < 0 ? rest.length : after + 1, 0, ...rows)
+  e.sets = rest
+  e.topW = bestWeightForEntry(e) || null
+  return { changes: rows.map((r, i) => ({ op: op.op, eid: op.eid, sid: r.sid, what: 'set as it was', before: before[i], after: readSet(ctx.S, e, r, ctx) })), inverse: [rowsBack(ctx, e, rows, here, from)] }
+}
+// The way back of `rows` that were something else (`was`), behind the set `after`.
+const rowsBack = (ctx, e, rows, was, after) => ({ op: 'sets_put', eid: e.eid, after, rows: was.map(setOut), base: { sets: seenSets(ctx, e, rows) }, ...yesIf(rows.some(r => rowDone(r))) })
+// Moves the rows of one set to `op.to`, whatever the order that gives, but never into a hold per side.
+function placeRows(e, rows, op) {
+  const from = e.sets.indexOf(rows[0]), next = e.sets.filter(s => !rows.includes(s))
+  let to = Math.max(0, Math.min(op.to, next.length))
+  if (to < next.length && setSpanAt(next, to)[0] !== to) to++
+  next.splice(to, 0, ...rows)
+  e.sets = next
+  return { changes: to === from ? [] : [{ op: op.op, eid: op.eid, sid: op.sid, what: 'place', before: from, after: to }] }
+}
 // The way back of a set taken out, its rows as they were.
 function takenOut(e, i) {
   const [start, count] = setSpanAt(e.sets, i)

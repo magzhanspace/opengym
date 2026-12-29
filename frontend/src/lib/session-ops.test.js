@@ -24,6 +24,7 @@ const two = () => state([
 ])
 const run = (S, ops, ctx = {}, batch = {}) => applySessionBatch(S, { id: 'b_1', sessionId: 'live1', ops: [].concat(ops), ...batch }, ctx)
 const sets = (S, i = 0) => S.active.entries[i].sets
+const findRow = (S, sid) => sets(S).find(s => s.sid === sid)
 // Runs a batch, then what it says takes it back.
 function thereAndBack(S, ops, ctx) {
   const before = JSON.stringify(sessionSnapshot(S))
@@ -275,6 +276,51 @@ describe('the list of exercises', () => {
     const T = make({ incline: 2 }), { inverse } = run(T, { op: 'set_update', eid: 'e~0', sid: 's~0.0', incline: 0 })
     sets(T)[0].incline = 5
     expect(run(T, inverse).parts[0].reason).toBe(KEPT)
+  })
+  it('gives back all that was hung on a set that became a warm-up, or a warm-up that became a set', () => {
+    const marks = { note: 'left felt odd', tag: 'red', bands: ['b1'], tempo: '3010', restSec: 0 }
+    const video = [{ hash: 'c'.repeat(64), kind: 'video' }]
+    const reps = extra => state([{ id: BENCH, target: target(3, 8, 60), sets: [row(60, 8), row(60, 8), row(60, 8, false, extra)] }])
+    const sided = extra => { const s = makeSideSet(row(12, 8)); s.sides.L.rir = 0; return state([{ id: BENCH, target: target(2, 8, 12), sets: [makeSideSet(row(12, 8)), { ...s, ...extra }] }]) }
+    const hold = extra => state([{ id: PLANK, target: { mode: 'time', sets: 2, sec: 30, perSide: true }, sets: ['L', 'R', 'L', 'R'].map((side, i) => ({ sec: 30, w: 0, done: false, side, ...(i > 1 ? extra : {}) })) }])
+    for (const [make, sid] of [[reps, 's~0.2'], [sided, 's~0.1'], [hold, 's~0.2'], [hold, 's~0.3']]) for (const [type, extra] of [['warmup', { failure: true }], ['warmup', { done: true, at: 7, failure: true }], ['work', { phase: 'warmup', warmup: true }]]) {
+      if (extra.done && make === sided) continue
+      const S = make({ ...marks, ...extra, media: video })
+      const op = { op: 'set_update', eid: 'e~0', sid, type, weight: 5, allow_done: true }
+      const res = run(S, op), was = make({ ...marks, ...extra })
+      expect(res.status).toBe('applied')
+      expect(JSON.stringify(res.inverse)).not.toMatch(/media|video/)
+      const back = run(S, res.inverse)
+      expect([sid, type, back.parts.filter(p => p.status !== 'applied')]).toEqual([sid, type, []])
+      expect(sessionSnapshot(S).entries[0].sets).toEqual(sessionSnapshot(was).entries[0].sets)
+      expect(findRow(S, sid).media).toEqual(video)
+      // And there once more.
+      expect(run(S, back.inverse).status).toBe('applied')
+      expect(!!findRow(S, sid).warmup).toBe(type === 'warmup')
+    }
+  })
+  it('leaves a set that became a warm-up as the person has it by then', () => {
+    for (const touch of [s => { s.w = 25 }, s => { s.note = 'easy' }, s => { s.done = true }]) {
+      const S = two(), { inverse } = run(S, { op: 'set_update', eid: 'e~0', sid: 's~0.2', type: 'warmup' })
+      touch(findRow(S, 's~0.2'))
+      const was = JSON.stringify(S.active)
+      expect(run(S, inverse).parts[0].reason).toBe(KEPT)
+      expect(JSON.stringify(S.active)).toBe(was)
+    }
+    const S = two(), { inverse } = run(S, { op: 'set_update', eid: 'e~0', sid: 's~0.2', type: 'warmup' })
+    expect(run(S, inverse, { focus: [{ eid: 'e~0', sid: 's~0.2' }] }).parts[0].reason).toBe(KEPT)
+    S.active.entries[0].sets = sets(S).filter(s => s.sid !== 's~0.2')
+    expect(run(S, inverse).parts[0].status).toBe('skipped')
+  })
+  it('puts a warm-up back behind the working sets, where it was before it was moved to the front', () => {
+    const S = state([{ id: BENCH, target: target(2, 8, 60), sets: [row(60, 8), row(60, 8), row(20, 10, false, { phase: 'warmup', warmup: true })] }]), order = () => sets(S).map(s => s.sid)
+    const back = run(S, run(S, { op: 'set_move', eid: 'e~0', sid: 's~0.2', to: 0 }).inverse)
+    expect(back.status).toBe('applied')
+    expect(order()).toEqual(['s~0.0', 's~0.1', 's~0.2'])
+    expect(run(S, back.inverse).status).toBe('applied')
+    expect(order()).toEqual(['s~0.2', 's~0.0', 's~0.1'])
+    // Nobody else may ask for that order.
+    expect(run(S, { op: 'set_move', eid: 'e~0', sid: 's~0.2', to: 2 }).parts[0].reason).toBe('invalid')
   })
   it('a set that stays where it is has nothing to take back', () => {
     expect(run(two(), { op: 'set_move', eid: 'e~0', sid: 's~0.1', to: 1 })).toMatchObject({ status: 'applied', inverse: [] })
