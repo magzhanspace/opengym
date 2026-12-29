@@ -5444,4 +5444,13 @@ export default {
   "A voice note could not be turned into text.": "Одну голосовую заметку не удалось перевести в текст.",
   "No note yet. Tap the mic beside the exercise name and say it.": "Заметки пока нет. Нажми на микрофон рядом с названием упражнения и надиктуй.",
   "Delete note": "Удалить заметку",
+  "Skipped": "Пропущено",
+  "“{0}” skipped.": "«{0}» пропущена.",
+  "Skip {0}": "Пропустить {0}",
+  "Bring back": "Вернуть",
+  "Bring back {0}": "Вернуть {0}",
+  "Move to another day": "Перенести на другой день",
+  "Several routines this day": "Несколько программ в этот день",
+  "Already done this week. You can still start it from Home.": "Уже сделана на этой неделе. Начать её ещё раз можно с главного экрана.",
+  "This day has passed, so its plan stays as it was.": "Этот день уже прошёл, его план останется как был.",
 }

@@ -31,6 +31,15 @@
 // is fulfilled (`pinState === 'done'`) and reads as no override at all. Pins change which session
 // is NEXT, never what counts as DONE, so the tally a planner reads is untouched.
 //
+// SKIPPED (shared with the frontend): `S.queue.skipped = [{ id, at }]`, sessions let go of this week.
+// Neither done nor to do: the queue moves on past them. A skip from before `since` was the old
+// week's and says nothing, and a session trained after all is done.
+//
+// SEVERAL ON ONE DATE (shared with the frontend): `S.dayPlan[iso]` is one routine id, 'rest' or a
+// list of ids. One id reads as described above. A list is the whole day as written, nothing added:
+// its sessions still to do and its own routines, in that order. overrideOn below is the one reader
+// of that value.
+//
 // The `?.` on each workout is this copy's own, like the one on each routine below: a state file
 // written before PUT /api/data dropped null entries can still hold one, and a throw here is
 // caught by the tick and logged, so that profile's day reminders stop with nothing to say why.
@@ -127,53 +136,93 @@ function queueOf(S) {
 function queueNext(S, iso) {
   const q = queueOf(S);
   if (!q || iso < q.startsOn) return null;
-  const done = doneIds(S, q, iso);
-  const remaining = q.ids.filter(id => !done.has(id));
-  const open = new Set(remaining);
-  const pins = Object.entries(S.dayPlan || {}).filter(([d, id]) => d >= iso && open.has(id));
-  const here = pins.find(([d]) => d === iso);
-  if (here) return here[1];
-  const pinned = new Set(pins.map(([, id]) => id));
+  const closed = closedIds(S, q, iso);
+  const remaining = q.ids.filter(id => !closed.has(id));
+  const open = new Set(remaining), pinned = new Set();
+  for (const [d, v] of Object.entries(S.dayPlan || {})) {
+    if (d < iso) continue;
+    for (const id of overrideIds(v)) {
+      if (!open.has(id)) continue;
+      if (d === iso) return id;
+      pinned.add(id);
+    }
+  }
   return remaining.find(id => !pinned.has(id)) ?? null;
 }
+// The sessions no longer to do as of `today`: done, or skipped in this week.
+function closedIds(S, q, today) {
+  const closed = doneIds(S, q, today), since = S.queue.since;
+  for (const x of Array.isArray(S.queue.skipped) ? S.queue.skipped : []) {
+    if (q.want.has(x?.id) && (!(since > 0) || Number(x.at) >= since)) closed.add(x.id);
+  }
+  return closed;
+}
+// The routine ids a per-date override names, each once: one id, a list of them, or none ('rest').
+function overrideIds(v) {
+  return [...new Set(Array.isArray(v) ? v : [v])].filter(id => typeof id === 'string' && id !== '' && id !== 'rest');
+}
+// What the override on `iso` says that day, or null when it says nothing (none, only sessions done
+// or skipped since, only routines that are gone). `exact` is false for one pinned session alone,
+// which has the weekday's own routines beside it; everything else is the whole day.
+function overrideOn(S, iso) {
+  const v = S.dayPlan?.[iso];
+  if (v === 'rest') return { ids: [], exact: true };
+  const raw = overrideIds(v);
+  if (!raw.length) return null;
+  const q = queueOf(S), known = knownIds(S);
+  const closed = q && raw.some(id => q.want.has(id)) ? closedIds(S, q, iso) : null;
+  const ids = raw.filter(id => known.has(id) && !closed?.has(id));
+  if (!ids.length) return null;
+  return { ids, exact: Array.isArray(v) || !q?.want.has(ids[0]) };
+}
+const knownIds = S => stateQueue(S)?.known ?? new Set((S.routines || []).map(r => r?.id));
 
 // What a per-date override pointing at `id` means for the queue: 'open' — a pin on a session
-// still to do (its day's session, skipped elsewhere); 'done' — a fulfilled pin, to be read as no
-// override; null — not a queue session (no queue, a malformed one, a routine override, 'rest', a
-// deleted routine), so the plain override rules apply. As of `today`: by default the user's
+// still to do (its day's session, passed over elsewhere); 'done' — a fulfilled pin, and 'skipped' —
+// a session let go of this week, both to be read as no override; null — not a queue session (no
+// queue, a malformed one, a routine override, 'rest', a deleted routine), so the plain override rules apply. As of `today`: by default the user's
 // date in the zone the reminder fires by, as the frontend's copy defaults to the device's.
 export function pinState(S, id, today = dayIn(Date.now(), S.reminder?.tz)) {
   const q = queueOf(S);
   if (!q || !id || !q.ids.includes(id)) return null;
-  return doneIds(S, q, today).has(id) ? 'done' : 'open';
+  if (doneIds(S, q, today).has(id)) return 'done';
+  return closedIds(S, q, today).has(id) ? 'skipped' : 'open';
 }
 
-// A weekday can hold a routine-id list (combine routines); the reminder only needs the first.
+// The routines planned for `iso`, in merge order; [] on a rest day. The frontend's
+// effectiveRoutineIds (lib/history.js) asked with `today` = `iso`, as a reminder does.
 // The `?.` on each routine entry is this copy's own: it reads whatever is on disk, including a
 // file written before PUT /api/data dropped null entries.
-// Per-date overrides: 'rest' -> null; a pin on an open queue session -> that session; a pin on a
-// done one is fulfilled and ignored; an explicit routine id -> that id. Otherwise a live queue's
-// next session wins over the plain weekday assignment, falling back to the weekday only once the
-// queue is finished, not yet started, or absent.
-export function effectiveRoutineId(S, iso) {
-  const ov = S.dayPlan?.[iso];
-  if (ov === 'rest') return null;
-  const pin = pinState(S, ov, iso);
-  if (pin === 'open') return ov;
-  if (!pin && ov && S.routines?.some(r => r?.id === ov)) return ov;
-  const q = queueNext(S, iso);
-  if (q) return q;
+// Per-date overrides: 'rest' -> nothing; a list -> what of it is still to do; a pin on an open queue
+// session -> that session and the weekday's own routines; a pin on a done or skipped one is
+// ignored; an explicit routine id -> that id. Otherwise a live queue's next session comes first,
+// with the weekday's own routines after it, and the weekday alone once the queue is finished, not
+// yet started, or absent.
+export function effectiveRoutineIds(S, iso) {
+  const ov = overrideOn(S, iso);
+  if (ov?.exact) return ov.ids;
+  const q = ov ? ov.ids[0] : queueNext(S, iso);
   const wd = new Date(iso + 'T12:00:00').getDay();
   // The planner's weekday pointers stay hidden on a live queue day even when it has no session for
   // it (every remaining one pinned to another day): those sessions have their days.
-  const live = queueLiveOn(S, iso);
+  const live = !!q || queueLiveOn(S, iso);
   const list = [].concat(S.week?.[wd] || []);
-  if (!list.length) return null;
-  const sq = stateQueue(S);
-  const known = sq ? sq.known : new Set((S.routines || []).map(r => r?.id));
+  if (!list.length) return q ? [q] : [];
+  const known = knownIds(S);
   // A live queue has its known ids in `want`, and only known ids are looked up in it.
-  const queued = live ? sq.queue.want : null;
-  return list.find(id => known.has(id) && !(live && queued.has(id))) || null;
+  const queued = live ? queueOf(S).want : null;
+  const own = list.filter(id => known.has(id) && !(live && queued.has(id)));
+  return q ? [q, ...own] : own;
+}
+/** The first routine planned for `iso`, or null on a rest day. */
+export const effectiveRoutineId = (S, iso) => effectiveRoutineIds(S, iso)[0] ?? null;
+// The planned day as one routine for a notification: "Push + Core" with the first one's icon. Null
+// when nothing is planned.
+export function dayRoutine(S, ids) {
+  const want = new Set(ids || []), found = new Map();
+  for (const r of want.size ? S.routines || [] : []) if (want.has(r?.id) && !found.has(r.id)) found.set(r.id, r);
+  const day = [...want].map(id => found.get(id)).filter(Boolean);
+  return day.length > 1 ? { emoji: day[0].emoji, name: day.map(r => r.name).filter(Boolean).join(' + ') } : day[0] ?? null;
 }
 
 // Is `iso` a day the queue speaks for, with sessions still to do? (`today === iso` here, so
@@ -181,6 +230,6 @@ export function effectiveRoutineId(S, iso) {
 export function queueLiveOn(S, iso) {
   const q = queueOf(S);
   if (!q || iso < q.startsOn) return false;
-  const done = doneIds(S, q, iso);
-  return q.ids.some(id => !done.has(id));
+  const closed = closedIds(S, q, iso);
+  return q.ids.some(id => !closed.has(id));
 }

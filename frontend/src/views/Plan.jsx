@@ -81,6 +81,7 @@ export function takeOutOfLoop(idOrAt, setSeq, seq, label) {
   setSeq(seq.filter((x, i) => i !== at))
   const after = useStore.getState().S
   const mark = loopMark(after)
+  snap.left = structuredClone(after.dayPlan ?? {})
   const marks = undoMarks(before, after)
   const name = id === REST ? t('Rest day') : before.routines.find(r => r.id === id)?.name ?? id
   useUI.getState().toast(t('“{0}” is out of the loop.', name), { action: t('Undo'), onAction: () => undoTakeOut({ id, at, label, snap, mark, marks }) })
@@ -97,7 +98,8 @@ export function undoTakeOut({ id, at, label, snap, mark, marks }) {
     if (loopMark(s) === mark) {
       s.rotation = snap.rotation
       s.queue = snap.queue
-      const pins = Object.entries(snap.dayPlan).filter(([iso]) => s.dayPlan?.[iso] == null)
+      // A date the removal emptied, or took one of several routines from, unless it was planned again since.
+      const pins = Object.entries(snap.dayPlan).filter(([iso]) => JSON.stringify(s.dayPlan?.[iso] ?? null) === JSON.stringify(snap.left?.[iso] ?? null))
       if (pins.length) s.dayPlan = { ...(s.dayPlan || {}), ...Object.fromEntries(pins) }
       // Put back exactly: a reorder another device made before it saw the removal still wins.
       if (marks) markUndone(s, marks)
@@ -298,7 +300,7 @@ function Schedule({ S, update, nav, mode }) {
   const plannedDays = weekOrder(ws).filter(d => extraRoutines(d).length)
   const doneCount = qv ? qv.items.filter(i => i.state === 'done').length : 0
   const stateWord = item => item.state === 'pinned' ? fmtDate(item.on, true)
-    : { done: t('Done'), next: t('Up next'), later: t('Later') }[item.state]
+    : { done: t('Done'), next: t('Up next'), skipped: t('Skipped'), later: t('Later') }[item.state]
   const editing = editLoop && !external
 
   return <>
