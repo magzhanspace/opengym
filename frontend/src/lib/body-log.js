@@ -35,6 +35,14 @@ function withReading(day, tz) {
 /** The weigh-ins of a day as [{ id, time, weight, source? }], times on the person's clock. */
 export const weighInsOf = (day, tz = null) => readingsOf(day ? withReading({ ...day }, tz) : null)
   .map(r => ({ id: r.id, time: r.at || null, weight: r.w, ...(r.src ? { source: r.src } : {}) }))
+/** A day of weigh-ins as the person would tell it: the weights, their times and where they came from,
+    without ids, without when they were typed and without what was removed. */
+export function saidOfDay(day, tz = null) {
+  const { ins, t, gone, ...rest } = withReading({ ...day }, tz)
+  if (!Array.isArray(ins)) delete rest.src
+  const readings = readingsOf({ ...rest, ins, t, src: day.src }).map(({ id, t: typed, ...r }) => r)
+  return { ...rest, readings: readings.sort((a, b) => (JSON.stringify(a) < JSON.stringify(b) ? -1 : 1)) }
+}
 const dayOf = (S, d) => list(S?.bodyweight).find(b => b?.d === d)
 const dayView = (S, d, tz) => { const day = dayOf(S, d); return day ? { date: d, weight: day.w, readings: weighInsOf(day, tz) } : null }
 

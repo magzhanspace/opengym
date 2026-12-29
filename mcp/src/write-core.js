@@ -17,6 +17,8 @@ import { apiConfig, apiFetch, profilePaths } from './api-client.js'
 import { missingOf, scopeError } from './access.js'
 import { STAMPED_MAPS } from '../../frontend/src/lib/sync-merge.js'
 import { basesInUnit } from '../../frontend/src/lib/units.js'
+import { saidOfDay } from '../../frontend/src/lib/body-log.js'
+import { userToday } from './clock.js'
 
 // Two writers racing the same profile resolve in a round or two; past that something keeps
 // writing, and the user is better told than retried at.
@@ -136,17 +138,29 @@ const SYNC_NOTES = new Set(['_rev', '_wid', '_wids', '_ts', '_unstamped', '_prio
 const STAMPS = new Set(['_ts', '_f', '_u'])
 // Lists and maps of records: one with nothing in it is as good as none.
 const RECORDS = new Set([...STAMPED_MAPS, 'workouts', 'routines', 'customEx', 'bodyweight', 'measurements', 'gymCards', 'equipProfiles', 'week', 'dayPlan', 'exWeights', 'exNotes'])
-const TIMED = new Set(['bodyweight', 'measurements'])   // `t` is when the day was last touched
+const PLANS = new Set(['week', 'dayPlan'])
 const isMap = v => !!v && typeof v === 'object' && !Array.isArray(v)
-function said(key, v) {
+// What the user said, without when. The stamps go at every depth: a gym keeps one on its dumbbells. What
+// was only stamps (a removed entry stays as its own) is as good as not there.
+const isStampOnly = (x, was) => isMap(x) && !Object.keys(x).length && Object.keys(was).length > 0
+function bare(v) {
+  if (Array.isArray(v)) return v.map(bare)
+  if (!isMap(v)) return v
+  return Object.fromEntries(Object.entries(v).filter(([k]) => !STAMPS.has(k)).map(([k, x]) => [k, bare(x), x]).filter(([, x, was]) => !isStampOnly(x, was)))
+}
+// A check-in saved again has every field it could have, the ones not measured as null.
+const measured = ({ t, ...day }) => Object.fromEntries(Object.entries(day).filter(([, x]) => x != null && x !== '' && !(Array.isArray(x) && !x.length)))
+function said(key, v, zone) {
   if (!RECORDS.has(key) || !v || typeof v !== 'object') return JSON.stringify(canonical(v))
-  const bare = x => (isMap(x) ? Object.fromEntries(Object.entries(x).filter(([k]) => !STAMPS.has(k) && !(k === 't' && TIMED.has(key)))) : x)
-  // A removed entry of a stamped map stays as its stamp alone.
-  const left = Array.isArray(v) ? v.map(bare) : Object.fromEntries(Object.entries(v).map(([k, x]) => [k, bare(x), x]).filter(([, x, was]) => !(isMap(x) && !Object.keys(x).length && Object.keys(was).length)))
+  let left = bare(v)
+  if (Array.isArray(v) && key === 'bodyweight') left = left.map(day => (isMap(day) ? saidOfDay(day, zone) : day))
+  if (Array.isArray(v) && key === 'measurements') left = left.map(day => (isMap(day) ? measured(day) : day))
+  // A day with one routine is that routine, or a list of it.
+  if (isMap(v) && PLANS.has(key)) left = Object.fromEntries(Object.entries(left).map(([k, x]) => [k, Array.isArray(x) && x.length === 1 ? x[0] : x]))
   return Object.keys(left).length ? JSON.stringify(canonical(left)) : undefined
 }
 const sameDocument = (a, b) => [...new Set([...Object.keys(a), ...Object.keys(b)])]
-  .every(k => SYNC_NOTES.has(k) || JSON.stringify(a[k]) === JSON.stringify(b[k]) || said(k, a[k]) === said(k, b[k]))
+  .every(k => SYNC_NOTES.has(k) || JSON.stringify(a[k]) === JSON.stringify(b[k]) || said(k, a[k], userToday(a).zone) === said(k, b[k], userToday(b).zone))
 
 // A batch asks each of its tools for the change it would make, and saves them together (batch-tools.js).
 const collecting = new AsyncLocalStorage()
