@@ -22,7 +22,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { DEL_LISTS, PER_KEY, STAMPED_MAPS, orderMoved } from './sync-stamps.js';
-import { weightRow, weightsWithout } from './kept-weights.js';
+import { isRow, narrowRows, weightRow, weightsWithout } from './kept-weights.js';
 import { categoriesOf, isPrivateKey, allows, guardsDeletes, DELETE_GUARDED } from './tokens.js';
 
 export const KEEP = 200;
@@ -180,7 +180,7 @@ export function createJournal({ fileOf, write, now = Date.now }) {
   };
   const stepBack = (rows, d) => {
     const fresh = new Set(list(d?.fresh)), out = rows.filter((_, i) => !fresh.has(i));
-    for (const [i, x] of list(d?.lost)) out.splice(i, 0, x);
+    for (const x of list(d?.lost)) if (Array.isArray(x)) out.splice(x[0], 0, x[1]);
     return out;
   };
 
@@ -214,7 +214,7 @@ export function createJournal({ fileOf, write, now = Date.now }) {
     const said = changes.length + trash.length + loads.length;
     changes = changes.filter(x => ok(x) && Array.isArray(x.items));
     trash = trash.filter(ok);
-    loads = loads.filter(x => ok(x) && Array.isArray(x.w) && isMap(x.kw));
+    loads = loads.slice(loads.findLastIndex(x => !(ok(x) && isRow(x))) + 1);   // over a gap nothing adds up
     const reset = undone ? d.prev.reset : d ? d.reset : null;
     b = heed({ changes: changes.map(row), trash: trash.map(row), loads: loads.map(row), reset: reset === null ? null : Number(reset) || 0, stale: undone || changes.length + trash.length + loads.length < said }, S);
     // Without a document to hold it against (one that cannot be read just now) nothing is kept of this.
@@ -239,12 +239,18 @@ export function createJournal({ fileOf, write, now = Date.now }) {
       });
     }
     while (size > 2 * MAX_BEFORE && b.changes.length > 1) size -= b.changes.shift().s.length;
-    // The loads as far back as a line may need them.
-    const kept = new Set(b.changes.filter(r => !r.v.lost && r.v.items.some(i => i.key === 'workouts' || i.key === 'exWeights')).map(r => r.v.id));
-    const from = b.loads.findIndex(r => kept.has(r.v.id));
-    let loads = 0, n = b.loads.length;
-    while (n > Math.max(from, 0) && (loads += b.loads[n - 1].s.length) <= LOADS_BYTES) n--;
-    b.loads = from < 0 ? [] : b.loads.slice(n);
+    // The loads as far back, and of those exercises, as a line may need them.
+    const asks = new Map();
+    for (const { v } of b.changes) if (!v.lost) {
+      const own = v.items.flatMap(i => (i.key === 'exWeights' ? [String(i.id)] : i.key === 'workouts' ? list(i.before?.entries).map(e => String(e?.id)) : []));
+      if (own.length || v.items.some(i => i.key === 'workouts')) asks.set(v.id, own);
+    }
+    const from = b.loads.findIndex(r => asks.has(r.v.id)), rows = from < 0 ? [] : b.loads.slice(from);
+    const less = narrowRows(rows.map(r => r.v), v => asks.get(v.id) || null);
+    let loads = 0, n = rows.length;
+    b.loads = rows.map((r, i) => (less[i] === r.v ? r : row(less[i])));
+    while (n > 0 && (loads += Buffer.byteLength(b.loads[n - 1].s) + 1) <= LOADS_BYTES) n--;
+    b.loads = b.loads.slice(n);
     const t = now();
     b.trash = b.trash.filter(r => t - r.v.at < TRASH_MS).slice(-TRASH_MAX);
     let held = b.trash.reduce((n, r) => n + r.s.length, 0);
@@ -321,8 +327,8 @@ export function createJournal({ fileOf, write, now = Date.now }) {
     let held = reset ? [] : b.trash, trash = [];
     const bin = x => held.findLast(r => r.v.key === 'workouts' && r.v.id === x)?.v;
     let loads = reset || !cur ? null : weightRow(cur, next, items, { by: by.kind, now: t, bin });
-    // Past a switch of the unit, or a write too big to keep, nothing reads on (see weightsWithout).
-    if (loads && (unitOf(cur) !== unitOf(next) || JSON.stringify(loads).length > MAX_ENTRY)) loads = { w: [], kw: {}, unit: null };
+    // Past a switch of the unit nothing reads on (see weightsWithout).
+    if (loads && unitOf(cur) !== unitOf(next)) loads = { w: [], kw: {}, unit: null };
     if (!reset) {
       const out = items.filter(i => i.what === 'removed' && TRASHED.has(i.key));
       const several = out.filter(i => i.key === 'workouts').length > 1;
