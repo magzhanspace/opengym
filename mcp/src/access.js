@@ -28,6 +28,7 @@ export const TOOL_NEEDS = {
   log_workout: all(W2), update_workout: all(W2), replace_exercise: all(W2), restore_workout: all(W2),
   delete_workout: all(W2, D),
   create_routine: all(P2), update_routine: all(P2), delete_routine: all(P2, D),
+  duplicate_routine: all(P2), archive_routine: all(P2), reorder_routines: all(P2),
   set_day_plan: all(P2), pin_session: all(P2), skip_session: all(P2), move_day_plan: all(P2), update_week_plan: all(P2),
   set_exercise_settings: all(G),
   // The server shows only the changes of the categories the token reads, and undoes only what it may write.
@@ -115,6 +116,7 @@ const GROUPS = [
   ['see the workout in progress: get_active_session', 'get_active_session'],
   ['change one day or the week without touching the templates: set_day_plan, pin_session, skip_session, move_day_plan, update_week_plan', 'set_day_plan'],
   ['change the templates: create_routine, update_routine', 'update_routine'],
+  ['copy a routine, put it in the archive or change the order of the list: duplicate_routine, archive_routine, reorder_routines', 'archive_routine'],
   ['delete a routine: delete_routine', 'delete_routine'],
   ['say how the weight of an exercise is counted, its other names and favourites: set_exercise_settings', 'set_exercise_settings'],
   ['see what was changed: list_changes', 'list_changes'],

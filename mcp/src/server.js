@@ -8,6 +8,7 @@ import { ROUTINE_TOOLS } from './routine-tools.js'
 import { WORKOUT_TOOLS } from './workout-tools.js'
 import { SESSION_TOOLS } from './session-tools.js'
 import { PLAN_TOOLS } from './plan-tools.js'
+import { TEMPLATE_TOOLS } from './template-tools.js'
 import { CHANGE_TOOLS } from './change-tools.js'
 import { EXERCISE_TOOLS } from './exercise-tools.js'
 import { BODY_TOOLS } from './body-tools.js'
@@ -19,11 +20,11 @@ import { TOOL_NEEDS, toolAllowed, missingOf, scopeError, scopeAnswer, instructio
 
 export { TOOL_NEEDS, toolAllowed }
 export const VERSION = '0.3.0'
-export const ALL_TOOLS = [...TOOLS, ...WRITE_TOOLS, ...WORKOUT_TOOLS, ...SESSION_TOOLS, ...PLAN_TOOLS, ...ROUTINE_TOOLS, ...CHANGE_TOOLS, ...EXERCISE_TOOLS, ...BODY_TOOLS, ...CUSTOM_EXERCISE_TOOLS, ...GYM_TOOLS, ...WELLBEING_TOOLS, ...BATCH_TOOLS]
+export const ALL_TOOLS = [...TOOLS, ...WRITE_TOOLS, ...WORKOUT_TOOLS, ...SESSION_TOOLS, ...PLAN_TOOLS, ...ROUTINE_TOOLS, ...TEMPLATE_TOOLS, ...CHANGE_TOOLS, ...EXERCISE_TOOLS, ...BODY_TOOLS, ...CUSTOM_EXERCISE_TOOLS, ...GYM_TOOLS, ...WELLBEING_TOOLS, ...BATCH_TOOLS]
 
 const READ_ONLY = new Set([...TOOLS.map(t => t.name), 'list_changes', 'get_active_session', 'get_measurements', 'list_gyms', 'find_substitutes', 'list_wellbeing_notes'])
 const DESTRUCTIVE = new Set(['delete_routine', 'delete_workout', 'finish_session', 'discard_session', 'undo_last_change', 'delete_bodyweight', 'delete_measurements', 'batch'])
-const IDEMPOTENT = new Set(['log_workout', 'set_day_plan', 'pin_session', 'skip_session', 'update_week_plan', 'set_exercise_settings', 'log_bodyweight', 'log_measurements', 'update_exercise', 'update_gym', 'set_active_gym', 'update_wellbeing_note'])
+const IDEMPOTENT = new Set(['log_workout', 'set_day_plan', 'pin_session', 'skip_session', 'update_week_plan', 'archive_routine', 'reorder_routines', 'set_exercise_settings', 'log_bodyweight', 'log_measurements', 'update_exercise', 'update_gym', 'set_active_gym', 'update_wellbeing_note'])
 const annotationsOf = name => READ_ONLY.has(name)
   ? { readOnlyHint: true, openWorldHint: false }
   : { readOnlyHint: false, destructiveHint: DESTRUCTIVE.has(name), idempotentHint: IDEMPOTENT.has(name), openWorldHint: false }

@@ -31,6 +31,7 @@ import { weighInsOf } from '../../frontend/src/lib/body-log.js'
 import { setVideosOf, setVideoCount } from '../../frontend/src/lib/set-videos.js'
 import { withIds } from '../../frontend/src/lib/session-ids.js'
 import { syncKeyOf } from '../../frontend/src/lib/workout-date.js'
+import { activeRoutines, isArchived } from '../../frontend/src/lib/routine-archive.js'
 
 /* ---------- helpers ---------- */
 
@@ -139,18 +140,20 @@ function prTable(S, formula) {
 /** list_routines — names + counts of each routine in the user's plan. */
 export const listRoutines = {
   name: 'list_routines',
-  description: 'List the workout routines saved in the user\'s openGym profile (the same list the Plan screen shows). Each routine is a named set of exercises with set/rep targets. Use this to discover the plan structure before diving into a specific routine or today\'s workout.',
-  schema: {},
-  handler: () => {
+  description: 'List the workout routines saved in the user\'s openGym profile (the same list the Plan screen shows). Each routine is a named set of exercises with set/rep targets. Use this to discover the plan structure before diving into a specific routine or today\'s workout. Routines the user archived are left out and only counted (`archived_count`); include_archived: true lists them too, marked archived.',
+  schema: { include_archived: z.boolean().optional().describe('Also list the routines in the archive.') },
+  handler: ({ include_archived } = {}) => {
     const S = getState()
     if (!S) return noState()
     return {
       unit: S.unit || 'kg',
       // The profile's revision: what update_routine and delete_routine take as expected_revision.
       revision: typeof S._rev === 'number' ? S._rev : null,
-      routines: (S.routines || []).map(r => ({
+      ...(include_archived !== true && (S.routines || []).some(isArchived) ? { archived_count: S.routines.filter(isArchived).length } : {}),
+      routines: (include_archived === true ? S.routines || [] : activeRoutines(S)).map(r => ({
         id: r.id,
         name: r.name,
+        ...(isArchived(r) ? { archived: true, archived_at: new Date(r.archivedAt).toISOString() } : {}),
         emoji: r.emoji || null,
         exercise_count: (r.ex || []).length,
         superset_groups: [...new Set((r.ex || []).map(e => e.sg).filter(Boolean))].length || 0,
@@ -174,6 +177,7 @@ export const getRoutine = {
     return {
       id: r.id,
       name: r.name,
+      ...(isArchived(r) ? { archived: true } : {}),
       emoji: r.emoji || null,
       policy: policyFor(null, r, 'reps', profileRule(S)),
       policy_name: policyName(policyFor(null, r, 'reps', profileRule(S))),
@@ -599,7 +603,7 @@ const SOURCE_TEXT = {
 export const previewSession = {
   name: 'preview_session',
   description:
-    'Preview the session a routine will actually open with — the numbers the user will see after the progression policy and their training history have overridden the routine\'s own targets. This is NOT the same as get_routine: a routine storing "squat 3x8 @ 60kg" can open at 75kg because the policy progressed or deloaded from that routine\'s last logged session. The reps are the routine\'s own unless a policy that moves reps moved them, or the profile starts planned sessions from the last session (starts_from). Always call this (not get_routine) before telling someone what weight they are about to lift, or before judging whether an edit to a routine had any effect. Returns, per exercise, the planned target, the policy\'s decision and its stated reason, the opening set rows, and where each number came from. Defaults to what is planned today. A day can hold several routines: `exercises` is then the whole session in the order the app opens it, each with its routine_id, and `routines` lists them; routine_id, routine_name and policy at the top are the first one\'s. `wellbeing_notes` are the user\'s open notes on pain and how they feel: bring them up; null means this connection may not see them.',
+    'Preview the session a routine will actually open with — the numbers the user will see after the progression policy and their training history have overridden the routine\'s own targets. This is NOT the same as get_routine: a routine storing "squat 3x8 @ 60kg" can open at 75kg because the policy progressed or deloaded from that routine\'s last logged session. The reps are the routine\'s own unless a policy that moves reps moved them, or the profile starts planned sessions from the last session (starts_from). Always call this (not get_routine) before telling someone what weight they are about to lift, or before judging whether an edit to a routine had any effect. Returns, per exercise, the planned target, the policy\'s decision and its stated reason, the opening set rows, and where each number came from. After 14 days or more without an exercise it opens lighter: `after_break` says how many days, what it was and what is suggested, and `warning` says it where the plan keeps its number; tell the user why. Defaults to what is planned today. A day can hold several routines: `exercises` is then the whole session in the order the app opens it, each with its routine_id, and `routines` lists them; routine_id, routine_name and policy at the top are the first one\'s. `wellbeing_notes` are the user\'s open notes on pain and how they feel: bring them up; null means this connection may not see them.',
   schema: {
     routine_id: z.string().min(1).optional().describe('Routine to preview. Defaults to every routine planned for `date`.'),
     date: isoDate().optional().describe('Date the session would be started on, YYYY-MM-DD. Affects which routine is scheduled and any one-off day override. Defaults to today.')
@@ -634,7 +638,8 @@ export const previewSession = {
     // there, so the preview cannot drift from what the screen shows.
     // Several routines are one session, one after the other (session-merge.js).
     const slots = withCustomsIndexed(S, () => routines.flatMap(from => {
-      const built = buildSessionEntries(S, from)
+      // As on the date asked about: a break, a deload week and a programme's week are counted to it.
+      const built = buildSessionEntries({ ...S, active: { d: iso } }, from)
       return (from.ex || []).map((cfg, i) => ({ cfg, from, plan: built[i].plan, rows: built[i].sets }))
     }))
     const exercises = slots.map(({ cfg, from, plan, rows }, i) => {
@@ -672,6 +677,10 @@ export const previewSession = {
           row_reps: Array.isArray(plan.rowReps) ? plan.rowReps : undefined,
           sec: plan.sec != null ? plan.sec : undefined,
           why: plan.why ? fmt(plan.why[0], plan.why.slice(1)) : null,
+          // Back after 14 days or more without this exercise (lib/layoff.js). applied: the numbers here
+          // are the lowered ones; otherwise they stayed as planned and `warning` has the suggestion.
+          after_break: plan.layoff ? { days: plan.layoff.days, percent: plan.layoff.pct, was: plan.layoff.was, suggested: plan.layoff.now, of: plan.layoff.of, applied: plan.layoff.applied === true } : undefined,
+          warning: plan.warn ? fmt(plan.warn[0], plan.warn.slice(1)) : undefined,
           // This week's target of a running programme, when it speaks to this exercise.
           programme: plan.prog ? { week: plan.prog.week, weeks: plan.prog.weeks, pct_1rm: plan.prog.pct, target_rpe: plan.prog.rpe, deload: plan.prog.deload === true } : undefined
         },

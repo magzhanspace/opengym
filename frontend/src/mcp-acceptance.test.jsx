@@ -119,7 +119,7 @@ describe.skipIf(!HAVE_SERVERS)('the acceptance criteria, app and assistant toget
     const best = async id => (await ai('estimate_1rm', { exercise_id: id })).best
     expect([await best(ROW), await best(PLATE_ROW)]).toMatchObject([{ w: 50, r: 5, date: day(-14) }, { w: 55, r: 8, date: day(-7) }])
     const next = Object.fromEntries((await ai('preview_session', { routine_id: 'pull' })).exercises.map(e => [e.id, e.prescription]))
-    expect(next[ROW]).toMatchObject({ kind: 'up', weight: 55 })            // 50 went well two weeks ago
+    expect(next[ROW]).toMatchObject({ kind: 'comeback', weight: 45 })      // 50 went well, but two weeks ago: 10 % less (lib/layoff.js)
     expect(next[PLATE_ROW]).toMatchObject({ kind: 'hold', weight: 55 })    // 55 x 4 fell short of 5
     // The muscles were trained as before: both are rows.
     expect(JSON.stringify(await ai('muscle_balance', { period: 'all' }))).toMatch(/back|lats/i)
@@ -263,6 +263,7 @@ describe.skipIf(!HAVE_SERVERS)('the acceptance criteria, app and assistant toget
       create_gym: { name: 'Hotel', dumbbells: { weights: [5] } }, update_gym: { gym_id: 'big', patch: { dumbbells: { weights: [10, 20, 30] } } }, set_active_gym: { gym_id: 'home' },
       log_wellbeing_note: { text: 'Slept badly' }, update_wellbeing_note: { note_id: 'n1', resolved: true },
       batch: { operations: [{ tool: 'log_bodyweight', params: { weight: 81 } }, { tool: 'update_routine', params: { routine_id: 'legs', name: 'X' } }] },
+      duplicate_routine: { routine_id: 'push' }, archive_routine: { routine_id: 'pull', archived: true }, reorder_routines: { routine_ids: ['pull'] },
       undo_last_change: { confirm: true }, finish_session: { confirm: true }, discard_session: { confirm: true },
     }
     const names = (await ai.client.listTools()).tools.filter(x => x.inputSchema.properties?.dry_run).map(x => x.name)
@@ -286,9 +287,9 @@ describe.skipIf(!HAVE_SERVERS)('the acceptance criteria, app and assistant toget
 
   // The profile without what only the sync and the journal count: revisions and stamps (`t` is a day's own).
   // A day's weigh-ins count as they are read, with their times, whichever way the day holds them; an
-  // entry with only its time is one taken back.
+  // entry with only its time is one taken back. The open app picks the month's challenges by itself.
   const kept = m => Object.fromEntries(Object.entries(m).filter(([, x]) => Object.keys(x).some(k => k !== '_ts')))
-  const plain = v => JSON.parse(JSON.stringify(v, (k, x) => (/^_/.test(k) || k === 't' || k === 'edited' || k === 'deleted' ? undefined
+  const plain = v => JSON.parse(JSON.stringify(v, (k, x) => (/^_/.test(k) || k === 't' || k === 'edited' || k === 'deleted' || k === 'challenges' ? undefined
     : k === 'bodyweight' && Array.isArray(x) ? x.map(e => ({ d: e.d, w: e.w, readings: readingsOf(e) }))
       : ['bodyNotes', 'loadType'].includes(k) && x ? kept(x) : x)))
   it('criterion 8: undo_last_change brings back what was there before the change', async () => {
@@ -311,6 +312,7 @@ describe.skipIf(!HAVE_SERVERS)('the acceptance criteria, app and assistant toget
       set_exercise_settings: { exercise_id: BENCH, load_type: 'total', favourite: true, aliases: ['Flat bench'] },
       create_gym: { name: 'Hotel', dumbbells: { weights: [5] } }, update_gym: { gym_id: 'big', patch: { name: 'Bigger', dumbbells: { weights: [10, 20, 30] } } }, set_active_gym: { gym_id: 'home' },
       log_wellbeing_note: { text: 'Slept badly' }, update_wellbeing_note: { note_id: 'n1', level: 1, resolved: true },
+      duplicate_routine: { routine_id: 'push' }, archive_routine: { routine_id: 'legs', archived: true }, reorder_routines: { routine_ids: ['pull'] },
       batch: { operations: [{ tool: 'delete_measurements', params: { date: day(-20), confirm: true } }, { tool: 'update_routine', params: { routine_id: 'push', name: 'Push heavy' } }] },
     }
     const was = stored()

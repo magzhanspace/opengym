@@ -5504,4 +5504,22 @@ export default {
   // fork: the right to exercise settings and gyms (lib/scope-labels.js)
   "Exercise settings & gyms": "Настройки упражнений и залы",
   "See reads. Change directly also writes, over the exact version it read. Delete entries works for what it may change. Exercise settings & gyms covers how a weight is counted, names, favourites and the equipment of your gyms.": "Смотреть только читает. Менять сразу ещё и записывает, поверх именно той версии, что прочитал. Удаление записей работает там, где можно менять. Настройки упражнений и залы: как считать вес, названия, избранное и оборудование ваших залов.",
+  // fork: back after a break (lib/layoff.js)
+  "Back after a break": "После перерыва",
+  "Days since last time: {0}. It was {1} {2}, start at {3} {2} (about {4} % less).": "Дней с прошлого раза: {0}. Было {1} {2}, начни с {3} {2} (примерно на {4} % меньше).",
+  "Days since last time: {0}. The plan sets the weight, so it stays. Consider {1} {2} (about {3} % less).": "Дней с прошлого раза: {0}. Вес задан планом и остаётся прежним. Можно взять {1} {2} (примерно на {3} % меньше).",
+  "Days since last time: {0}. It was {1} {2} of help, start with {3} {2} (about {4} % more).": "Дней с прошлого раза: {0}. Помощь была {1} {2}, начни с {3} {2} (примерно на {4} % больше).",
+  "Days since last time: {0}. The plan sets the help, so it stays. Consider {1} {2} (about {3} % more).": "Дней с прошлого раза: {0}. Помощь задана планом и остаётся прежней. Можно поставить {1} {2} (примерно на {3} % больше).",
+  "Days since last time: {0}. It was {1} reps, aim for {2} (about {3} % less).": "Дней с прошлого раза: {0}. Повторов было {1}, цель {2} (примерно на {3} % меньше).",
+  "Days since last time: {0}. The plan sets the reps, so they stay. Consider {1} (about {2} % less).": "Дней с прошлого раза: {0}. Повторы заданы планом и остаются прежними. Можно сделать {1} (примерно на {2} % меньше).",
+  "Days since last time: {0}. It was {1}s, aim for {2}s (about {3} % less).": "Дней с прошлого раза: {0}. Было {1} с, цель {2} с (примерно на {3} % меньше).",
+  "Days since last time: {0}. The plan sets the time, so it stays. Consider {1}s (about {2} % less).": "Дней с прошлого раза: {0}. Время задано планом и остаётся прежним. Можно держать {1} с (примерно на {2} % меньше).",
+  "Days since last time: {0}. The plan sets every weight, so they stay. Consider about {1} % less.": "Дней с прошлого раза: {0}. Все веса заданы планом и остаются прежними. Можно взять примерно на {1} % меньше.",
+  "Days since last time: {0}. There is nothing lighter to load than {1} {2}, so take it easy.": "Дней с прошлого раза: {0}. Легче, чем {1} {2}, поставить нечего, поэтому работай без спешки.",
+  // fork: archived routines (lib/routines.js archiveRoutine)
+  "To archive": "В архив",
+  "Move “{0}” to the archive": "Убрать «{0}» в архив",
+  "“{0}” is in the archive.": "«{0}» теперь в архиве.",
+  "“{0}” is part of the running programme. End the programme first.": "«{0}» входит в запущенный цикл. Сначала заверши цикл.",
+  "Archived routines are on no day. Their workouts stay in your history.": "Архивные программы не стоят ни на одном дне. Тренировки по ним остаются в истории.",
 }

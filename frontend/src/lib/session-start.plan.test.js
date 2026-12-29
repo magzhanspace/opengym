@@ -2,12 +2,16 @@
 // the session the way beginWorkout does (buildCombinedEntries → buildSessionEntries) and logs it
 // the way the finish path does (buildCompletedWorkout), so the history each one reads has the
 // exact shape the app saves — `target`, `rid` and all.
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, afterAll, beforeAll, vi, beforeEach } from 'vitest'
 import { buildCombinedEntries } from './session-merge.js'
 import { buildSessionEntries } from './session-start.js'
 import { buildCompletedWorkout } from './finish-workout.js'
 import { POLICIES } from './progression.js'
 import { isWarmupRow } from './workout-model.js'
+
+// A break is counted from today (lib/layoff.js), so today is the week of the sessions below.
+beforeAll(() => { vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 7, 10, 12) }) })
+afterAll(() => { vi.useRealTimers() })
 
 const BENCH = '0025'   // barbell bench press — loaded, 2.5 kg step
 const work = e => e.sets.filter(s => !isWarmupRow(s))
@@ -20,6 +24,7 @@ const start = (st, rids) => buildCombinedEntries(st, rids).entries
 // Train the given routines: start them for real, optionally type something else into the work
 // rows (`typed`: an object, or a function of the row index), tick everything and finish.
 let day = 1
+beforeEach(() => { day = 1; vi.setSystemTime(new Date(2026, 7, 10, 12)) })
 function train(st, rids, typed) {
   const entries = start(st, rids).map(e => {
     let i = -1

@@ -15,6 +15,7 @@
 import { resolveExercise } from './log-workout.js'
 import { pickedExerciseConfig, cleanupSg, modeOf, isPerSide, isBw, repStep, lastEntryFor, MAX_PLANNED_WARMUPS } from './history.js'
 import { deleteRoutine } from './routines.js'
+import { isArchived } from './routine-archive.js'
 import { isCardio } from './exercises.js'
 import { POLICIES_FOR } from './progression.js'
 import { normalizeRepRange } from './rep-range.js'
@@ -542,6 +543,7 @@ export function updateRoutine(S, routineId, patch) {
   if ((next.ex || []).length > ROUTINE_LIMITS.maxExercises) problems.push({ field: 'exercises', problem: `at most ${ROUTINE_LIMITS.maxExercises}` })
   const days = patch?.weekdays == null ? { days: null } : weekdaysOf(patch.weekdays)
   if (days.problem) problems.push({ field: 'weekdays', problem: days.problem })
+  if (days.days?.length && isArchived(old)) problems.push({ code: 'archived-routine', field: 'weekdays', problem: 'this routine is in the archive, so it cannot be planned; bring it back first' })
   if (next.ex !== old.ex && !problems.length) next.ex = finishedList(next.ex, groups, problems)
   if (problems.length) return { problems }
   const routines = [...S.routines]

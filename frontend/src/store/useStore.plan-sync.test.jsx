@@ -8,7 +8,7 @@
    though nothing changed, and one that kept the stale routine would restart nothing at all.
    Every session here is started and finished the way the app does it (buildCombinedEntries →
    buildCompletedWorkout), and every sync goes through the store. */
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi, afterAll, beforeAll } from 'vitest'
 
 vi.mock('../lib/api.js', () => ({ api: vi.fn(), setRemoteAuth: vi.fn() }))
 const { toast } = vi.hoisted(() => ({ toast: vi.fn() }))
@@ -20,6 +20,10 @@ import { buildCombinedEntries } from '../lib/session-merge.js'
 import { buildCompletedWorkout } from '../lib/finish-workout.js'
 import { convertWeight } from '../lib/units.js'
 import { isWarmupRow } from '../lib/workout-model.js'
+
+// A break is counted from today (lib/layoff.js), so today is the week of the sessions below.
+beforeAll(() => { vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 7, 10, 12) }) })
+afterAll(() => { vi.useRealTimers() })
 
 const BENCH = '0025'   // barbell bench press — loaded, 2.5 kg step
 const PLAN_CHANGED = 'Plan changed, so starting from your new target.'

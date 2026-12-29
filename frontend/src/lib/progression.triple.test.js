@@ -1,9 +1,13 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, afterAll, beforeAll, vi } from 'vitest'
 import { nextPrescription, readSession, stallCount, sessionsFor, tripleSetsOf, plannedOf, planChanged, applyPrescription, POLICIES_FOR, POLICY_NAME, POLICY_DESC, DELOAD_AFTER } from './progression.js'
 import { buildSessionEntries } from './session-start.js'
 import { routineFromSession } from './session-routines.js'
 import { isWarmupRow, makeSideSet } from './workout-model.js'
 import { EXDB, isAssisted } from './exercises.js'
+
+// A break is counted from today (lib/layoff.js), so today is the week of the sessions below.
+beforeAll(() => { vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 0, 20, 12) }) })
+afterAll(() => { vi.useRealTimers() })
 
 // Triple progression (issue #179): reps, then sets, then load.
 const LIFT = EXDB.find(e => e.bp !== 'cardio' && !['upper legs', 'lower legs', 'back', 'hips', 'glutes'].includes(e.bp) && !['body weight', 'band', 'resistance band'].includes(e.eq) && !isAssisted(e.id)).id
@@ -21,6 +25,7 @@ function train(st, lift = aim => aim) {
   const done = sets.map(s => { if (isWarmupRow(s)) return { ...s, done: true }; k++; return { ...s, r: lift(s.r, k), done: true } })
   day++
   const w = { d: `2026-01-${String(day).padStart(2, '0')}`, routineId: 'r', entries: [{ ...entry, rid: 'r', sets: done }] }
+  vi.setSystemTime(new Date(w.d + 'T12:00:00'))   // the next one is the day after, never back from a break
   return { st: { ...st, workouts: [...st.workouts, w] }, entry }
 }
 const aims = entry => work(entry.sets).map(s => s.r)
