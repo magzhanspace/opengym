@@ -30,7 +30,7 @@ const workRowsForMode = (entry = {}, mode = 'reps') => {
 import { t } from './i18n-core.js'
 import { isoRun, ltrRun } from './bidi.js'
 import { gymSplitView } from './gym-split.js'
-import { queueNext, pinState, queueLiveOn } from './queue.js'
+import { queueNext, overrideOn, queueLiveOn } from './queue.js'
 import { isPyramid, pyramidLabel, pyramidTargetAt, pyramidWeightAt, PYRAMID_MAX } from './pyramid.js'
 
 // When a workout happened, as epoch ms: its own recorded start, else noon on its calendar day.
@@ -576,8 +576,8 @@ export function bestWeightFor(S, exId, as) {
  * are thin wrappers. `[]` — a stray empty array, or a key that is absent — all mean rest, so
  * "is this a rest day?" is `effectiveRoutineIds(S, iso).length === 0`.
  *
- * `S.dayPlan[iso]` stays scalar (a routine id, the `'rest'` sentinel, or undefined): the
- * per-date override and Start-time are single-pick. All array-tolerance is on `S.week`.
+ * `S.dayPlan[iso]` is a routine id, a list of them, the `'rest'` sentinel or undefined, read by
+ * queue.js overrideOn only. A list is the whole day as written; one id reads as it always did.
  *
  * A coach week (`S.queue`, lib/queue.js) has no weekdays: its sessions are done in order, and
  * the first undone one is today's session — so it goes in front of whatever the weekday
@@ -587,26 +587,24 @@ export function bestWeightFor(S, exId, as) {
  *
  * An override naming a queue session is a PIN (queue.js): the session is that day's, with the
  * weekday's own routines riding along as on any queue day, and the floating rule skips it on
- * other days. Once the session is done the pin is fulfilled and the day reads as if unpinned.
+ * other days. Once the session is done (or skipped) the day reads as if unpinned.
  */
 export function effectiveRoutineIds(S, iso, today = todayISO()) {
-  const ov = S.dayPlan[iso]
-  if (ov === 'rest') return []
-  const pin = pinState(S, ov, today)
-  if (!pin && ov && S.routines.some(r => r.id === ov)) return [ov]
+  const ov = overrideOn(S, iso, today)
+  if (ov?.exact) return ov.ids
   const wd = new Date(iso + 'T12:00:00').getDay()
   const weekday = [].concat(S.week[wd] || []).filter(id => S.routines.some(r => r.id === id))
-  const q = pin === 'open' ? ov : queueNext(S, iso, today)
+  const q = ov ? ov.ids[0] : queueNext(S, iso, today)
   // The planner's weekday pointers stay hidden on the queue's day even when it has no session for
   // it (every remaining one pinned to another day): those sessions have their days.
   const own = q || queueLiveOn(S, iso, today) ? weekday.filter(id => !S.queue.ids.includes(id)) : weekday
   return q ? [q, ...own] : own
 }
-export function effectiveRoutines(S, iso) {
-  return effectiveRoutineIds(S, iso).map(id => S.routines.find(r => r.id === id)).filter(Boolean)
+export function effectiveRoutines(S, iso, today = todayISO()) {
+  return effectiveRoutineIds(S, iso, today).map(id => S.routines.find(r => r.id === id)).filter(Boolean)
 }
-export const effectiveRoutineId = (S, iso) => effectiveRoutineIds(S, iso)[0] ?? null
-export const effectiveRoutine = (S, iso) => effectiveRoutines(S, iso)[0] ?? null
+export const effectiveRoutineId = (S, iso, today = todayISO()) => effectiveRoutineIds(S, iso, today)[0] ?? null
+export const effectiveRoutine = (S, iso, today = todayISO()) => effectiveRoutines(S, iso, today)[0] ?? null
 
 /**
  * The next day that actually has something to train, looking forward from `iso` (exclusive).
@@ -625,7 +623,7 @@ export function nextTrainingDay(S, iso) {
     const d = new Date(iso + 'T12:00:00')
     d.setDate(d.getDate() + i)
     const nextIso = isoOf(d)
-    const routines = effectiveRoutines(S, nextIso)
+    const routines = effectiveRoutines(S, nextIso, iso)
     if (routines.some(r => (r.ex || []).length)) {
       return { iso: nextIso, weekday: d.getDay(), routines, routine: routines[0] }
     }
