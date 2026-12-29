@@ -185,3 +185,18 @@ test('what is read back can be passed back and changes nothing', () => {
   expect(ok(editAt(S, read))).toEqual(before.ex)
   expect(ok(updateRoutine(S, 'r1', { exercises: read }))).toEqual(before.ex)
 })
+
+test('cardio read back with the rule it is under changes nothing; off is taken everywhere', () => {
+  const run = { id: RUN, sets: 1, min: 20, speed: 8, incline: 3 }
+  for (const said of [{ policy: 'off' }, { policy: 'off', policy_override: null }, { policy: null }]) {
+    const S = state([run])
+    const read = { position: 1, exercise: RUN, sets: 1, ...said, ...slotFields(S, run, [run]) }
+    expect(ok(editAt(S, read))).toEqual([run])
+    expect(ok(updateRoutine(S, 'r1', { exercises: [read] }))).toEqual([run])
+  }
+  expect(ok(make([{ exercise: RUN, minutes: 20, policy: 'off' }]))[0]).not.toHaveProperty('prog')
+  expect(fail(make([{ exercise: RUN, policy: 'linear' }]))[0].field).toBe('exercises[0].policy')
+  expect(ok(make([{ exercise: SQUAT, policy: 'off' }, { exercise: PLANK, seconds: 30, policy: 'off' }, { exercise: BENCH, set_targets: [{ reps: 5 }], policy: 'off' }])).map(e => e.prog)).toEqual(['off', 'off', 'off'])
+  const sled = { id: SQUAT, sets: 3, mode: 'distance', m: 20, weight: 0 }
+  expect(ok(editAt(state([sled]), { position: 1, policy: 'off' }))).toEqual([sled])
+})
