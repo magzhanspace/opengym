@@ -61,7 +61,7 @@ const shift = (iso, days) => { const d = new Date(iso + 'T12:00:00'); d.setDate(
 // name and a count, which is all a widget has room for.
 function dayOf (S, iso, today) {
   let routines = []
-  try { routines = effectiveRoutines(S, iso).filter(r => (r.ex || []).length) } catch { routines = [] }
+  try { routines = effectiveRoutines(S, iso, today).filter(r => (r.ex || []).length) } catch { routines = [] }
   const weekday = new Date(iso + 'T12:00:00').toLocaleDateString(dateLocale(), { weekday: 'long' })
   if (!routines.length) return { iso, weekday, name: null, count: 0 }
   const day = {

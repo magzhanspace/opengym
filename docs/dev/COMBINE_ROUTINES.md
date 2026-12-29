@@ -406,6 +406,10 @@ scalar**.
   unchanged from today, so every existing truthiness gate keeps working after a `.length`
   tweak rather than a rewrite. Helpers still *defensively* treat a stray `[]` as rest
   (tolerant-reader policy — no migration), but the app maintains the no-empty-array invariant.
+- **Superseded for `S.dayPlan`:** since the day plan contract (`frontend/src/lib/day-plan.js`)
+  a date with two or more routines holds an array. One routine is still a plain id, and
+  `overrideOn` in `lib/queue.js` is the one reader of both shapes. The text below is the
+  original design.
 - **`S.dayPlan[iso]` stays scalar** — a routine id, the `'rest'` sentinel, or `undefined`.
   Never an array. Every `dayPlan` reader stays scalar-only; all array-tolerance is on
   `S.week`. The reader inventory's "`dayPlan[iso] → rid[]`" line is retracted.
