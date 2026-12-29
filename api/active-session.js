@@ -350,6 +350,8 @@ export function createActiveStore({ fileOf, write, onResult = () => {}, now = Da
     const b = d.batches.find(x => x.id === id);
     return b ? { id: b.id, status: b.status, parts: b.parts || [], exp: b.exp } : null;
   };
+  /** Whether an undo of change "id" is on its way to the phone already. */
+  const undoing = (uid, id) => { const d = load(uid); prune(d); return pendingOf(d).some(b => b.undoes === id); };
   /** GET .../ops: the result now, or once the phone has answered, at most "ms" from now. */
   async function waitResult(uid, id, { ms = 0, signal } = {}) {
     const first = resultOf(uid, id);
@@ -371,5 +373,5 @@ export function createActiveStore({ fileOf, write, onResult = () => {}, now = Da
     closed = true;
     for (const set of [...waiters.values()]) for (const w of [...set]) w.end(null);
   }
-  return { putSnapshot, wait, view, enqueue, waitResult, drop, close, get waiting() { return [...waiters.values()].reduce((n, s) => n + s.size, 0); } };
+  return { putSnapshot, wait, view, enqueue, undoing, waitResult, drop, close, get waiting() { return [...waiters.values()].reduce((n, s) => n + s.size, 0); } };
 }
