@@ -9,7 +9,6 @@ import { restoreWorkout, deleteWorkout } from '../src/workout-tools.js'
 import { missingOf, toolAllowed, TOOL_NEEDS, instructionsFor, scopeAnswer, scopeError } from '../src/access.js'
 import { ALL_TOOLS } from '../src/server.js'
 import { TOOLS } from '../src/tools.js'
-import { SESSION_TOOLS } from '../src/session-tools.js'
 
 const DOC = () => ({
   unit: 'kg', workouts: [], customEx: [], exWeights: {}, week: { 1: ['r1'] }, dayPlan: {}, _wid: 'w-1', _ts: 1,
@@ -253,7 +252,7 @@ describe('what a token lacks', () => {
   test('every tool that changes something, or finds the change, shows a call', () => {
     const OLD = ['log_workout', 'create_routine', 'update_routine', 'delete_routine']
     for (const t of ALL_TOOLS) {
-      if (TOOLS.includes(t) || OLD.includes(t.name) || SESSION_TOOLS.includes(t)) continue
+      if (TOOLS.includes(t) || OLD.includes(t.name)) continue
       const said = /Example[^{]*(\{.*?\})\.(?: |$)/.exec(t.description)?.[1]
       expect(said, t.name).toBeTruthy()
       // Only what the tool takes.

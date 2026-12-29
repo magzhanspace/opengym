@@ -96,7 +96,7 @@ export const getActiveSession = {
     'See the workout the user is doing right now, as it is on their phone: every exercise with its eid, every set with its sid and whether it is done (`sets_done` counts each side of a per-side set, as the phone does), the current exercise, the rest running on the screen (`timer`, null when none runs or the app does not tell), and `session_revision`.',
     'Call it before update_active_session, and again when the user has gone on training since.',
     '`state`: "active" (this is on the phone now), "none" (the phone says no workout is going on), "stale" (the phone is not connected; the last it said, from `as_of`), "unknown" (no phone ever reported). With "stale" and "unknown" do not say there is no workout: say it cannot be seen, and ask.',
-    'With operation_id it tells what became of a change sent earlier. Weights are in the profile\'s unit.',
+    'With operation_id it tells what became of a change sent earlier. Example, for that: {operation_id: "b_x1Yz"}. Without parameters it reads the workout. Weights are in the profile\'s unit.',
   ].join(' '),
   schema: { operation_id: z.string().min(1).max(80).optional().describe('From update_active_session, start_session, finish_session or discard_session.') },
   handler: async (p, { env = process.env, fetchImpl } = {}) => {
@@ -264,6 +264,7 @@ export const updateActiveSession = {
   description: [
     'Change the workout the user is doing right now, on their phone, without a restart: "make the third set 50", "swap the next exercise for cables", "two minutes rest here", "one more set".',
     'Call get_active_session first and pass its eid, sid and session_revision (as expected_revision).',
+    'Example, "make the third set 50": {operations: [{op: "set_update", eid: "e_k2", sid: "s_9d", weight: 50}], expected_revision: 12}.',
     OPS_TEXT,
     'Only here: rest_set {eid, seconds} the rest after each set of an exercise (0 for none, null for the default); set_count {eid, count} how many working sets it has; timer {action: "start"|"stop"|"skip"|"pause"|"resume"|"add", seconds?} the rest running on the screen.',
     'Sets already done stay as they are (left_alone says set_done) unless you pass allow_done: true on that operation, and only when the user asked for exactly that. What the user did or typed in the meantime wins: those parts come back as kept_user_value; an exercise with such a set is not swapped or removed.',
@@ -344,6 +345,7 @@ export const startSession = {
   name: 'start_session',
   description: [
     'Start a workout on the user\'s phone, as if they pressed Start: today\'s plan, or the routines you name. Only when they ask to start now.',
+    'Example, "start legs": {routine_ids: ["r_legs"]}.',
     'openGym has to be open on the phone; an unanswered start expires after 30 minutes. A workout already going on is never replaced.',
     'If the state is "stale" or "unknown" a workout may be going on that cannot be seen from here: tell the user, the phone refuses the start if so.',
     'Say it started only when applied_on_phone is true.',
@@ -391,11 +393,11 @@ const ending = (name, op, { description, ask, summary }) => ({
 })
 
 export const finishSession = ending('finish_session', 'finish', {
-  description: 'Finish the workout in progress and save it to the history, as the Finish button on the phone does: records and the next weights follow. Only when the user explicitly says they are done and asks to finish it: tell them how many sets are still open (dry_run shows it), then pass confirm: true. It is in the history once applied_on_phone is true. It cannot be undone: undo_last_change does not reopen a finished workout, only its record can be corrected (update_workout).',
+  description: 'Finish the workout in progress and save it to the history, as the Finish button on the phone does: records and the next weights follow. Only when the user explicitly says they are done and asks to finish it: tell them how many sets are still open (dry_run shows it), then pass confirm: true. Example: {confirm: true, expected_revision: 12}. It is in the history once applied_on_phone is true. It cannot be undone: undo_last_change does not reopen a finished workout, only its record can be corrected (update_workout).',
   ask: 'The user asked to finish this workout now.', summary: 'Finish',
 })
 export const discardSession = ending('discard_session', 'discard', {
-  description: 'Throw away the workout in progress without saving it to the history, the sets already done as well. Only when the user explicitly asked to discard it: say how many done sets go (dry_run shows it), then pass confirm: true. Never use it to start another workout. The server keeps the discarded workout in its journal: undo_last_change brings it back.',
+  description: 'Throw away the workout in progress without saving it to the history, the sets already done as well. Only when the user explicitly asked to discard it: say how many done sets go (dry_run shows it), then pass confirm: true. Example: {confirm: true, expected_revision: 12}. Never use it to start another workout. The server keeps the discarded workout in its journal: undo_last_change brings it back.',
   ask: 'The user asked to throw this workout away.', summary: 'Discard',
 })
 

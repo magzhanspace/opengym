@@ -89,7 +89,7 @@ where to allow it, so the assistant can tell you instead of saying openGym canno
 | `replace_exercise` | *Writes.* "That was the incline press, not the flat one": swaps the exercise in one workout, its sets stay as logged. |
 | `delete_workout` | *Writes.* Only with `confirm: true`. Comes back with `restore_workout` for 90 days. Refused, with nothing deleted, where the server keeps no copy. |
 | `restore_workout` | *Writes.* Brings a deleted workout back, sets, notes and records. |
-| `get_active_session` | What is on the phone right now: exercises, sets, what is done, and whether that is fresh (`active`, `none`, `stale`, `unknown`). |
+| `get_active_session` | What is on the phone right now: exercises, sets, what is done, the rest that is running (`workout.timer`: whose it is, running or paused, `ends_at`, `remaining_sec`; null when none runs), and whether that is fresh (`active`, `none`, `stale`, `unknown`). |
 | `update_active_session` | *Writes.* "Make the third set 50", "swap the next one", "two minutes rest": on the phone's screen without a restart. `save_to_routine: true` changes the template too. |
 | `start_session` | *Writes.* Starts today's plan or the routines named, on the phone. Never replaces a workout going on. |
 | `finish_session`, `discard_session` | *Writes.* The Finish and Discard buttons. Only with `confirm: true`. |
