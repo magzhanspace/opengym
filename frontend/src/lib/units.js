@@ -147,15 +147,18 @@ function convBase(S, cfg, id, from, to) {
  * the load types switches kg and lb without it: the sets moved, the base stayed, and the cached volume
  * was added up without it. The base says its own unit, so it is put right on reading (the store, the
  * MCP server's profile); the state itself when there is nothing to do. One without a unit stays.
+ * Where the last switch only changed the label (`unitSet.convert === false`, which those apps write
+ * too) the base was in the new unit all along, like every other number: it stays, volume and all.
  */
 export function basesInUnit(S) {
+  const label = S?.unitSet?.convert === false
   const to = S?.unit === 'lb' ? 'lb' : 'kg', from = to === 'lb' ? 'kg' : 'lb'
   const off = cfg => cfg?.loadUnit === from
   const session = s => {
     if (!Array.isArray(s?.entries) || !s.entries.some(e => off(e?.target) || off(e?.planned))) return s
-    const fix = (e, k) => (off(e?.[k]) ? { [k]: convBase(S, e[k], e.id, from, to) } : {})
+    const fix = (e, k) => (off(e?.[k]) ? { [k]: label ? { ...e[k], loadUnit: to } : convBase(S, e[k], e.id, from, to) } : {})
     const out = { ...s, entries: s.entries.map(e => (off(e?.target) || off(e?.planned) ? { ...e, ...fix(e, 'target'), ...fix(e, 'planned') } : e)) }
-    if (Number.isFinite(out.vol)) out.vol = workoutVolume({ entries: out.entries.filter(e => Array.isArray(e?.sets)) })
+    if (!label && Number.isFinite(out.vol)) out.vol = workoutVolume({ entries: out.entries.filter(e => Array.isArray(e?.sets)) })
     return out
   }
   const workouts = Array.isArray(S?.workouts) ? S.workouts.map(session) : null
@@ -165,10 +168,17 @@ export function basesInUnit(S) {
   return { ...S, ...(moved ? { workouts } : {}), ...(active ? { active } : {}) }
 }
 
+/** A new state object with `unit` set to `to` and every number kept: they were in it all along. */
+export function relabelStateUnit(S, to) {
+  const { workouts, active } = basesInUnit({ ...basesInUnit(S), unit: to, unitSet: { convert: false } })
+  return { ...S, unit: to, ...(workouts ? { workouts } : {}), ...(active ? { active } : {}) }
+}
+
 /** A new state object with every weight expressed in `to`, and `unit` set to it. */
 export function convertStateUnit(S, to) {
   const from = S.unit || 'kg'
   if (from === to) return S
+  if (S.unitSet?.convert === false) S = basesInUnit(S)   // a base an older app left under the old label
   const convOf = convertersOf(S, from, to)
   // A step is not a load on the bar: its usual counterpart, else exact to the hundredth. The plate
   // grid made a 0.1 kg step 0 lb (and so the default again) and a 2.5 kg one 5.5 lb.

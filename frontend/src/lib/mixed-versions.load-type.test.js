@@ -97,6 +97,28 @@ describe.skipIf(!has)('an app from 933fb38f9 and the load type', () => {
     await old.useStore.getState().pushState()
     expect(await read()).toEqual(['kg', 45, 45, 850])
   })
+  it('changes the label and keeps the numbers: so does the new app, there and when it switches itself', async () => {
+    const seen = () => { const { S } = useStore.getState(), t = S.workouts[0].entries[0].target; return [S.unit, S.barWeights[PRESS], t.loadBase, t.loadUnit, workoutVolume(S.workouts[0])] }
+    await old.useStore.getState().setUnit('lb', { convert: false })
+    await old.useStore.getState().pushState()
+    expect(srv.doc.unitSet.convert).toBe(false)
+    expect(srv.doc.workouts[0].entries[0].target.loadUnit).toBe('kg')
+    const start = async doc => {
+      localStorage.clear()
+      localStorage.setItem('gym_owner', USER.id)
+      if (doc) serve(doc)
+      useStore.setState({ S: clone(DEF), user: USER, ready: true })
+      await useStore.getState().pullState()
+    }
+    await start()
+    expect(seen()).toEqual(['lb', 45, 45, 'lb', 850])
+    await start({ ...doc0(), active: null })
+    useStore.getState().update(s => { s.active = { id: 'a1', d: '2026-12-29', start: NOW, entries: clone(s.workouts[0].entries) } }, false)
+    await useStore.getState().setUnit('lb', { convert: false })
+    expect(seen()).toEqual(['lb', 45, 45, 'lb', 850])
+    expect(useStore.getState().S.active.entries[0].target).toMatchObject({ loadBase: 45, loadUnit: 'lb' })
+    useStore.setState({ user: null, ready: false })
+  })
   it('meets a conflict: a choice made meanwhile on another phone stays', async () => {
     srv.doc = { ...change(srv.doc, Date.now(), s => { setLoadType(s, PRESS, 'total'); setLoadType(s, LEVER, 'per_hand') }), _rev: 6 }
     await save(s => { s.restSec = 77 })

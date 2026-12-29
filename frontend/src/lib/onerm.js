@@ -1,7 +1,7 @@
 import { isAssisted } from './exercises.js'
 import { isSideSet } from './workout-model.js'
 import { entriesForExercise, metricRowsForEntry, workoutAt } from './history.js'
-import { entryReading, loadParts, readingOf, workoutAs } from './dumbbells.js'
+import { entryReading, loadParts, meaningOf, readingOf, workoutAs } from './dumbbells.js'
 // Estimated one-rep max (issue #18, extended issue #155).
 //
 // Deliberately knows nothing about the exercise database: an estimate needs a weight AND a
@@ -170,7 +170,7 @@ function bestSetOfEntries(entries, formula = DEFAULT_FORMULA) {
   let best = null
   for (const entry of entries || []) {
     const candidate = bestSetOf(entry, formula)
-    if (candidate && (!best || candidate.est > best.est)) best = candidate
+    if (candidate && (!best || candidate.est > best.est)) best = { ...candidate, said: !!meaningOf(entry?.target) }
   }
   return best
 }
@@ -185,7 +185,8 @@ export function e1rmSeries(S, exId, formula = formulaOf(S), as) {
   const reading = readingOf(S, exId, as)
   ;(S.workouts || []).forEach(w => {
     const best = bestSetOfEntries(entriesForExercise(workoutAs(w, exId, reading), exId), formula)
-    if (best) pts.push({ t: workoutAt(w), d: w.d, y: best.est, w: best.w, r: best.r })
+    // Of a set nobody said the meaning of, taken as it stands among those that say: `unsaid`.
+    if (best) pts.push({ t: workoutAt(w), d: w.d, y: best.est, w: best.w, r: best.r, ...(reading.as !== 'as' && !best.said ? { unsaid: true } : {}) })
   })
   return pts
 }
@@ -194,7 +195,7 @@ export function e1rmSeries(S, exId, formula = formulaOf(S), as) {
 // matters, because "142.5 kg est. from 100×10" is a very different claim from "from 140×1".
 export function best1RM(S, exId, formula = formulaOf(S), as) {
   let best = null
-  e1rmSeries(S, exId, formula, as).forEach(p => { if (!best || p.y > best.est) best = { est: p.y, w: p.w, r: p.r, d: p.d, t: p.t } })
+  e1rmSeries(S, exId, formula, as).forEach(p => { if (!best || p.y > best.est) best = { est: p.y, w: p.w, r: p.r, d: p.d, t: p.t, ...(p.unsaid ? { unsaid: true } : {}) } })
   return best
 }
 
