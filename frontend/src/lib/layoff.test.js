@@ -98,6 +98,24 @@ describe('which days count', () => {
     expect(open(S, cfg(BENCH, { weight: 100 }), { on: '2026-11-02' }).plan).toMatchObject({ kind: 'comeback', weight: 90 })
   })
 
+  // Review P2: a preview of the 10th read the 150 of the 12th.
+  it('nothing logged after the day of the session is read', () => {
+    const S = state([log(30, BENCH, twice(100), { weight: 100 }), log(0, BENCH, twice(150), { weight: 150 })], { exWeights: { [BENCH]: { w: 150, d: TODAY } } })
+    const e = open(S, cfg(BENCH, { weight: 100 }), { on: ago(2) })
+    expect(e.plan).toMatchObject({ kind: 'comeback', weight: 85, layoff: { days: 28, was: 100 } })
+    expect(rows(e)).toEqual([85, 85])
+    expect(rows(open(S, cfg(BENCH, { weight: 0, sets: 2, pyramid: [8, 5] }), { on: ago(2) }))).toEqual([100, 100])
+    // A second session of the same day does read the first.
+    expect(rows(open(S, cfg(BENCH, { weight: 100 })))[0]).toBeGreaterThan(145)
+  })
+
+  it('seconds come down from what was held, not from what was asked', () => {
+    const S = state([log(30, PUSHUP, [{ sec: 30, done: true }], { mode: 'time', sec: 120, reps: undefined })])
+    const e = open(S, cfg(PUSHUP, { mode: 'time', sets: 1, sec: 120, prog: 'time' }))
+    expect(e.plan).toMatchObject({ kind: 'comeback', sec: 25, layoff: { was: 30, now: 25 } })
+    expect(e.sets[0].sec).toBe(25)
+  })
+
   it('without a day the rule alone answers', () => {
     const S = state([log(100, BENCH, twice(100), { weight: 100 })])
     expect(nextPrescription(S, cfg(BENCH, { weight: 100 }), { id: 'r', ex: [] })).toMatchObject({ kind: 'up', weight: 102.5 })
@@ -105,9 +123,67 @@ describe('which days count', () => {
 
   it('a lift trained every two weeks on purpose is not back from a break', () => {
     const S = state([42, 28, 14].map(d => log(d, BENCH, twice(100), { weight: 100 })))
-    expect(open(S, cfg(BENCH, { weight: 100 })).plan.kind).toBe('up')
+    const e = open(S, cfg(BENCH, { weight: 100 }))
+    expect(e.plan.kind).toBe('up')
+    expect(rows(e)).toEqual([102.5, 102.5])
+    expect(e.target.comeback).toBeUndefined()
+    // It says so all the same, with the lighter weight, and why the plan's own reason stands.
+    expect(e.plan.layoff).toMatchObject({ days: 14, pct: 10, rhythm: true, was: 100, now: 90, applied: false })
+    const said = progressionGuidance(e.plan)
+    expect(said.why).toEqual(e.plan.why)
+    expect(said.warn).toEqual(['Days since last time: {0}. That is your usual gap, so nothing is taken off. Consider {1} {2} (about {3} % less).', 14, 90, 'kg', 10])
     // Five weeks on, it is.
     expect(open(S, cfg(BENCH, { weight: 100 }), { on: '2026-11-20' }).plan.kind).toBe('comeback')
+  })
+})
+
+describe('the usual gap: help, reps and seconds', () => {
+  const every2 = (id, sets, target) => state([42, 28, 14].map(d => log(d, id, sets, target)))
+  it.each([
+    [PULLUP, twice(20), { weight: 20 }, {}, 'help', w => w > 20],
+    [PUSHUP, twice(0, 12), { reps: 12 }, { reps: 12 }, 'reps', w => w === 10],
+    [PUSHUP, [{ sec: 40, done: true }], { mode: 'time', sec: 40, reps: undefined }, { mode: 'time', sets: 1, sec: 40, prog: 'time' }, 'sec', w => w === 36],
+  ])('%s', (id, sets, target, extra, of, right) => {
+    const e = open(every2(id, sets, target), cfg(id, { weight: target.weight || 0, ...extra }))
+    expect(e.plan.kind).not.toBe('comeback')
+    expect(e.plan.layoff).toMatchObject({ of, rhythm: true, applied: false })
+    expect(right(e.plan.layoff.now), String(e.plan.layoff.now)).toBe(true)
+    expect(e.plan.warn[0]).toMatch(/That is your usual gap/)
+  })
+})
+
+describe('a target for every set', () => {
+  const PYR = { sets: 3, pyramid: [10, 8, 6] }
+  const three = (...ws) => ws.map((w, i) => done(w, [10, 8, 6][i]))
+  const S = state([log(30, BENCH, three(60, 80, 100), { weight: 60, ...PYR })])
+  const EACH = 'Days since last time: {0}. The sets open at {1} {2}. Consider {3} {2} (about {4} % less).'
+  it('without weights in the plan: says the ones of last time it opens at, and lighter ones', () => {
+    const e = open(S, cfg(BENCH, PYR))
+    expect(rows(e)).toEqual([60, 80, 100])
+    expect(e.plan.warn).toEqual([EACH, 30, '60 · 80 · 100', 'kg', '50 · 67.5 · 85', 15])
+    expect(e.plan.layoff).toMatchObject({ of: 'weight', was: [60, 80, 100], now: [50, 67.5, 85], applied: false })
+    expect(open(state(S.workouts, { startFrom: 'last' }), cfg(BENCH, PYR)).plan.warn).toEqual(e.plan.warn)
+  })
+  it('with weights: the planned ones, and lighter than last time', () => {
+    const e = open(S, cfg(BENCH, { ...PYR, pyramidWeight: [62.5, 0, 80] }))
+    expect(rows(e)).toEqual([62.5, 80, 80])
+    // The last set is planned under the suggestion already.
+    expect(e.plan.warn).toEqual([EACH, 30, '62.5 · 80 · 80', 'kg', '50 · 67.5 · 80', 15])
+    expect(open(S, cfg(BENCH, { ...PYR, pyramidWeight: [40, 60, 80] })).plan.warn).toBeUndefined()
+  })
+  it('one weight for all is said once; more help; fewer reps without a load', () => {
+    expect(open(state([log(30, BENCH, three(60, 60, 60), { ...PYR })]), cfg(BENCH, PYR)).plan.warn).toEqual([EACH, 30, 60, 'kg', 50, 15])
+    const help = open(state([log(30, PULLUP, three(20, 20, 20), PYR)]), cfg(PULLUP, PYR)).plan
+    expect(help.layoff.of).toBe('help')
+    expect(help.warn[4]).toBeGreaterThan(20)
+    const push = open(state([log(30, PUSHUP, three(0, 0, 0), PYR)]), cfg(PUSHUP, PYR)).plan
+    expect(push.warn).toEqual(['Days since last time: {0}. The sets open at {1} reps. Consider {2} (about {3} % less).', 30, '10 · 8 · 6', '8 · 6 · 5', 15])
+  })
+  it('a programme\'s % of 1RM is one weight, and the word is about that one', () => {
+    const c = cfg(BENCH, PYR)
+    const e = open(state(S.workouts, { routines: [{ id: 'r', name: 'A', ex: [c] }], programmes: { P: { id: 'P', at: 1, name: 'P', days: { 4: ['r'] }, weeks: [{ t: { [BENCH]: { pct: 85 } } }] } }, programme: { id: 'P', startedOn: '2026-10-26', cycle: 1, bump: 0 } }), c)
+    expect(new Set(rows(e)).size).toBe(1)
+    expect(e.plan.warn).toEqual(['Days since last time: {0}. The plan sets the weight, so it stays. Consider {1} {2} (about {3} % less).', 30, 85, 'kg', 15])
   })
 })
 

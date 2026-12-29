@@ -44,7 +44,7 @@ describe('28 days without the exercise', () => {
   it('a target for every set stays as planned, with a word about the break', () => {
     const e = after28({ exercise: CURL, side: true, set_targets: [{ weight: 10, reps: 10 }, { weight: 12, reps: 8 }] })
     expect(work(e).map(s => [s.sides.L.w, s.sides.L.r])).toEqual([[10, 10], [12, 8]])
-    expect(e.plan).toMatchObject({ layoff: { days: 28, pct: 15, applied: false }, warn: [expect.stringContaining('The plan sets every weight'), 28, 15] })
+    expect(e.plan).toMatchObject({ layoff: { days: 28, pct: 15, applied: false }, warn: [expect.stringContaining('The sets open at'), 28, '10 · 12', 'kg', '7.5 · 10', 15] })
     expect(e.target.comeback).toBeUndefined()
   })
   it('the effort asked for stays, and the warm-ups ramp to the lighter weight', () => {

@@ -49,6 +49,9 @@ export const sessionHistory = S => {
   return S
 }
 
+/** S as its log stood by the end of day `iso`, for a session asked about on that day; S itself when nothing is later. */
+export const historyOn = (S, iso) => ((S?.workouts || []).some(w => (w?.d || '') > iso) ? historyAsOf(S, { d: iso, start: Infinity }) : S)
+
 // The workouts array is chronological (History reverses it), so a past workout cannot just be
 // pushed — it goes where its date and start time put it, after anything from the same moment.
 export function insertChronological(workouts, w) {

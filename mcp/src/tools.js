@@ -29,6 +29,7 @@ import {
 import { loadOfWorkouts, rankOf, levelsOf } from '../../frontend/src/lib/muscles.js'
 import { policyFor, profileRule } from '../../frontend/src/lib/progression.js'
 import { buildSessionEntries, startsFromLast } from '../../frontend/src/lib/session-start.js'
+import { historyOn } from '../../frontend/src/lib/backfill.js'
 import { programmesOf, programmeStatus, programmeRoutineIds } from '../../frontend/src/lib/programmes.js'
 import { dailyModeOf } from '../../frontend/src/lib/weigh-ins.js'
 import { weighInsOf } from '../../frontend/src/lib/body-log.js'
@@ -701,7 +702,7 @@ const SOURCE_TEXT = {
 export const previewSession = {
   name: 'preview_session',
   description:
-    'Preview the session a routine will actually open with — the numbers the user will see after the progression policy and their training history have overridden the routine\'s own targets. This is NOT the same as get_routine: a routine storing "squat 3x8 @ 60kg" can open at 75kg because the policy progressed or deloaded from that routine\'s last logged session. The reps are the routine\'s own unless a policy that moves reps moved them, or the profile starts planned sessions from the last session (starts_from). Always call this (not get_routine) before telling someone what weight they are about to lift, or before judging whether an edit to a routine had any effect. Returns, per exercise, the planned target, the policy\'s decision and its stated reason, the opening set rows, and where each number came from. After 14 days or more without an exercise it opens lighter: `after_break` says how many days, what it was and what is suggested, and `warning` says it where the plan keeps its number; tell the user why. Defaults to what is planned today. A day can hold several routines: `exercises` is then the whole session in the order the app opens it, each with its routine_id, and `routines` lists them; routine_id, routine_name and policy at the top are the first one\'s. `wellbeing_notes` are the user\'s open notes on pain and how they feel: bring them up; null means this connection may not see them.',
+    'Preview the session a routine will actually open with — the numbers the user will see after the progression policy and their training history have overridden the routine\'s own targets. This is NOT the same as get_routine: a routine storing "squat 3x8 @ 60kg" can open at 75kg because the policy progressed or deloaded from that routine\'s last logged session. The reps are the routine\'s own unless a policy that moves reps moved them, or the profile starts planned sessions from the last session (starts_from). Always call this (not get_routine) before telling someone what weight they are about to lift, or before judging whether an edit to a routine had any effect. Returns, per exercise, the planned target, the policy\'s decision and its stated reason, the opening set rows, and where each number came from. After 14 days or more without an exercise it opens lighter: `after_break` says how many days, what it was and what is suggested, and `warning` says it where the numbers stay (the plan sets them, or `usual_gap`: the user trains it that rarely anyway); tell the user why. Defaults to what is planned today. A day can hold several routines: `exercises` is then the whole session in the order the app opens it, each with its routine_id, and `routines` lists them; routine_id, routine_name and policy at the top are the first one\'s. `wellbeing_notes` are the user\'s open notes on pain and how they feel: bring them up; null means this connection may not see them.',
   schema: {
     routine_id: z.string().min(1).optional().describe('Routine to preview. Defaults to every routine planned for `date`.'),
     date: isoDate().optional().describe('Date the session would be started on, YYYY-MM-DD. Affects which routine is scheduled and any one-off day override. Defaults to today.')
@@ -735,9 +736,10 @@ export const previewSession = {
     // prescription, step, progression-off targets, deload routines and warm-up ramps all come from
     // there, so the preview cannot drift from what the screen shows.
     // Several routines are one session, one after the other (session-merge.js).
+    const past = historyOn(S, iso)
     const slots = withCustomsIndexed(S, () => routines.flatMap(from => {
       // As on the date asked about: a break, a deload week and a programme's week are counted to it.
-      const built = buildSessionEntries({ ...S, active: { d: iso } }, from)
+      const built = buildSessionEntries({ ...past, active: { d: iso } }, from)
       return (from.ex || []).map((cfg, i) => ({ cfg, from, plan: built[i].plan, rows: built[i].sets }))
     }))
     const exercises = slots.map(({ cfg, from, plan, rows }, i) => {
@@ -748,8 +750,8 @@ export const previewSession = {
       const openR = work.length ? (work[0].r || 0) : 0
       const openSec = work.length ? (work[0].sec || 0) : 0
       const openMin = work.length ? (work[0].min || 0) : 0
-      const wSrc = sourceOf(S, cfg, plan, 'weight', from)
-      const rSrc = sourceOf(S, cfg, plan, 'reps', from)
+      const wSrc = sourceOf(past, cfg, plan, 'weight', from)
+      const rSrc = sourceOf(past, cfg, plan, 'reps', from)
       return {
         position: i + 1,
         routine_id: from.id,
@@ -777,7 +779,8 @@ export const previewSession = {
           why: plan.why ? fmt(plan.why[0], plan.why.slice(1)) : null,
           // Back after 14 days or more without this exercise (lib/layoff.js). applied: the numbers here
           // are the lowered ones; otherwise they stayed as planned and `warning` has the suggestion.
-          after_break: plan.layoff ? { days: plan.layoff.days, percent: plan.layoff.pct, was: plan.layoff.was, suggested: plan.layoff.now, of: plan.layoff.of, applied: plan.layoff.applied === true } : undefined,
+          // usual_gap: the last sessions were as far apart. A target for every set: was and suggested are lists.
+          after_break: plan.layoff ? { days: plan.layoff.days, percent: plan.layoff.pct, ...(plan.layoff.rhythm ? { usual_gap: true } : {}), was: plan.layoff.was, suggested: plan.layoff.now, of: plan.layoff.of, applied: plan.layoff.applied === true } : undefined,
           warning: plan.warn ? fmt(plan.warn[0], plan.warn.slice(1)) : undefined,
           // This week's target of a running programme, when it speaks to this exercise.
           programme: plan.prog ? { week: plan.prog.week, weeks: plan.prog.weeks, pct_1rm: plan.prog.pct, target_rpe: plan.prog.rpe, deload: plan.prog.deload === true } : undefined

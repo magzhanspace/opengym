@@ -44,6 +44,34 @@ describe('preview_session after a break', () => {
     expect(seen.map(e => e.opening_sets.filter(s => s.phase === 'work').map(s => s.w))).toEqual(app.map(weights))
   })
 
+  test('a target for every set without weights: the ones of last time it opens at, and lighter ones', () => {
+    S.routines[0].ex = [{ ...cfg(BENCH, 0), sets: 2, pyramid: [8, 6] }]
+    _seedStateForTests(S)
+    const [e] = previewSession.handler({ routine_id: 'A' }).exercises
+    expect(e.opening_sets.map(s => s.w)).toEqual([75, 75])
+    expect(e.prescription.warning).toBe('Days since last time: 28. The sets open at 75 kg. Consider 65 kg (about 15 % less).')
+    expect(e.prescription.after_break).toMatchObject({ was: [75, 75], suggested: [65, 65], applied: false })
+  })
+
+  test('trained every four weeks: the numbers stay, and the lighter one is still suggested', () => {
+    S.routines[0].ex = [cfg(BENCH, 75)]
+    S.workouts = ['2026-08-06', '2026-09-03', '2026-10-01'].map((d, i) => ({ ...S.workouts[0], id: 'w' + i, d, start: new Date(d + 'T18:00:00').getTime() }))
+    _seedStateForTests(S)
+    const [{ prescription }] = previewSession.handler({ routine_id: 'A' }).exercises
+    expect(prescription).toMatchObject({ kind: 'up', weight: 77.5, after_break: { days: 28, usual_gap: true, applied: false, suggested: 65 } })
+    expect(prescription.warning).toBe('Days since last time: 28. That is your usual gap, so nothing is taken off. Consider 65 kg (about 15 % less).')
+  })
+
+  // Review P2: a preview of an earlier day read what was lifted after it.
+  test('a day before the last workout is previewed from what was there by then', () => {
+    S.workouts.push({ ...S.workouts[0], id: 'w2', d: '2026-10-29', start: new Date(2026, 9, 29, 9).getTime(), entries: [{ id: BENCH, rid: 'A', target: cfg(BENCH, 150), sets: done(150) }] })
+    _seedStateForTests(S)
+    const at = date => previewSession.handler({ routine_id: 'A', date }).exercises[0]
+    expect(at('2026-10-27').prescription).toMatchObject({ kind: 'comeback', weight: 67.5, after_break: { days: 26, percent: 10, was: 75 } })
+    expect(at('2026-10-05').opening_sets[0].w).toBe(77.5)
+    expect(at('2026-10-30').opening_sets[0].w).toBeGreaterThan(145)
+  })
+
   test('a day asked about counts to that day', () => {
     const [bench] = previewSession.handler({ routine_id: 'A', date: '2026-10-10' }).exercises
     expect(bench.prescription.after_break).toBeUndefined()

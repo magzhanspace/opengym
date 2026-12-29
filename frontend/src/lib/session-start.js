@@ -10,7 +10,7 @@ import { dropGrid } from './plates.js'
 import { backoffStepOf, applyBackoff } from './backoff.js'
 import { dbLoadFor, historyAs, ownedWeightsFor, withMeaning } from './dumbbells.js'
 import { isAssisted } from './exercises.js'
-import { sessionHistory } from './backfill.js'
+import { historyOn, sessionHistory } from './backfill.js'
 import { programmeSlot, pctWeight, programmeStatus } from './programmes.js'
 import { isDeloadDay, deloadSets } from './deload-cycle.js'
 import { todayISO } from './format.js'
@@ -97,7 +97,9 @@ function carriedWarmups(st, cfg, routine, noProg) {
  * `noProg` builds the routine's own numbers with no prescription, as an excluded routine does.
  */
 export function buildPlannedEntry(stored, cfg, routine, opts) {
-  return inExUnit(stored, cfg, (st, c) => planEntry(st, c, routine, opts))
+  // What was logged after the day of the session is not its past (a preview of an earlier day).
+  const day = stored?.active?.d
+  return inExUnit(day ? historyOn(stored, day) : stored, cfg, (st, c) => planEntry(st, c, routine, opts))
 }
 
 function planEntry(stored, { loadType: _type, loadBase: _base, ...cfg }, routine, { noProg = false } = {}) {
@@ -225,7 +227,9 @@ function inExUnit(stored, cfg, build) {
 export function programmePlan(st, cfg, plan, slot, step) {
   const reps = modeOf(cfg) === 'reps' && !isBw(cfg) && !isAssisted(cfg)
   const owned = reps ? ownedWeightsFor(st, cfg) : null
-  const back = plan.layoff
+  // One weight for the whole exercise, where the pyramid had one for each set.
+  const back = Array.isArray(plan.layoff?.now) && slot.pct != null && plan.layoff.of === 'weight'
+    ? { ...plan.layoff, was: Math.max(...plan.layoff.was), now: Math.max(...plan.layoff.now) } : plan.layoff
   let weight = reps && slot.pct != null ? pctWeight(st, cfg.id, slot.pct, { step, owned, floor: barFloor(st, cfg.id) }) : null
   if (weight == null && slot.deload && reps) {
     // The week's own cut, from what was lifted: not on top of the one for a break.
