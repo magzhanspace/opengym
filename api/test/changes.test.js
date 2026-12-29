@@ -285,6 +285,34 @@ test('a file that cannot be written or read costs the line, never the caller', t
   assert.deepEqual(h.make().read('u', { _rev: 9 }).changes, []);
 });
 
+test('a line that could not be written is nowhere: not in memory either, where a restart would lose it', t => {
+  const h = setup(t);
+  h.write(MCP, S => { S.restSec = 1; });
+  let full = true;
+  const j = createJournal({ fileOf: uid => path.join(h.dir, uid + '.json'), write: (f, s) => { if (full) throw new Error('disk full'); fs.writeFileSync(f, s); }, now: () => h.clock.t });
+  const said = x => JSON.stringify(x.read('u', h.S, { deleted: true }));
+  const before = said(j), quiet = console.error; console.error = () => {};
+  const idem = { key: 'k', hash: 'h' };
+  try {
+    h.j = j;
+    h.write(MCP, S => { S.workouts.splice(0, 1); }, { change: { idem } });
+    assert.equal(said(j), before);
+    assert.equal(said(h.make()), before);
+    assert.equal(j.replay('u', h.S, idem, 't_1'), null);
+    full = false;
+    h.write(MCP, S => { S.workouts.splice(0, 1); });
+    assert.equal(j.read('u', h.S, { deleted: true }).deleted.length, 1);
+    assert.equal(said(h.make()), said(j));
+    // But a reset: what was in it is gone, written or not, and from the disk with the next save.
+    full = true;
+    h.write(APP, () => ({ workouts: [], routines: [], resetAt: NOW + 9e6, resetIds: {} }));
+    assert.deepEqual(j.read('u', h.S, { deleted: true }).deleted, []);
+    full = false;
+    h.write(APP, () => {});
+    assert.ok(!fs.readFileSync(path.join(h.dir, 'u.json'), 'utf8').includes('w2'));
+  } finally { console.error = quiet; }
+});
+
 test('what a writer says of its change is cleaned', () => {
   assert.equal(cleanChange(undefined, idemOf), null);
   assert.equal(cleanChange('x', idemOf), false);

@@ -36,7 +36,7 @@ import { excusedOn, nudgeFor, nudgeIdsFor, nudgeWindowOpen, toneOf } from './nud
 import { wrappedPushYear, wrappedSummary, wrappedPushOwed, wrappedPush } from './wrapped.js';
 import { createToken, findToken, touchToken, listTokens, revokeTokens, setScopes, scopedState, mergeScoped, allows, ScopeError, TOKEN_CATEGORIES, TOKEN_DAYS, DEFAULT_DAYS, TOKEN_PREFIX } from './tokens.js';
 import * as oauth from './oauth.js';
-import { createActiveStore, idemOf } from './active-session.js';
+import { createActiveStore, idemOf, DONE as LIVE_DONE } from './active-session.js';
 import { createJournal, cleanChange, undoState, otherUnit } from './changes.js';
 
 const PORT = +(process.env.PORT || 3000);
@@ -1348,7 +1348,7 @@ const undoChange = who => async (req, res) => {
   LIVE.settle(uid);
   if (replayed(res, uid, cur, change, w.id, w.scopes)) return;
   const asked = LIVE.replay(uid, change?.idem, w.id);
-  if (asked) return json(res, asked.status, asked.status === 202 ? { ...asked.body, queued: true } : asked.body);
+  if (asked) return json(res, asked.status, asked.status === 202 ? { ...asked.body, queued: !LIVE_DONE.has(asked.body.status) } : asked.body);
   const found = JOURNAL.target(uid, cur, { id: body.id ?? null, scopes: w.scopes });
   if (found.miss) return scopeRefused(req, res, w, found.miss.category, found.miss.level);
   if (found.refuse) return json(res, found.refuse.status, found.refuse.body);

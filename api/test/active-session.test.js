@@ -168,6 +168,17 @@ test('the same key again is the first batch, even after the workout moved on', t
   assert.equal(store.view('u').pending.length, 1);
 });
 
+test('a repeat tells what became of the first one by now, and is a new one once that is forgotten', t => {
+  const { store, clock, put } = setup(t);
+  put(null);
+  const idem = { key: 'k', hash: 'h' };
+  const { id } = store.enqueue('u', { ops: [{ op: 'start', routineIds: ['r1'] }], idem }, { by: BY }).body;
+  assert.equal(store.replay('u', idem, 't_1').body.status, 'queued');
+  clock.t += START_TTL_MS + 1;
+  assert.deepEqual(store.replay('u', idem, 't_1').body, { id, status: 'expired', replayed: true });
+  clock.t += 25 * 3600000;
+  assert.equal(store.replay('u', idem, 't_1'), null);
+});
 test('a batch waits 12 hours, a start half an hour, and a late ack still tells the truth', async t => {
   const { store, put, ops, clock } = setup(t);
   put(null);
