@@ -15,6 +15,7 @@ import { best1RM, bestSetOf, formulaOf } from '../../frontend/src/lib/onerm.js'
 import { savedEntryRecords } from '../../frontend/src/lib/set-records.js'
 import { policyFor, profileRule } from '../../frontend/src/lib/progression.js'
 import { entryDbLoad } from '../../frontend/src/lib/dumbbells.js'
+import { loadTypeOf, entryLoadType, loadTypeFields } from '../../frontend/src/lib/load-type.js'
 import { withIds } from '../../frontend/src/lib/session-ids.js'
 
 const may = (category, level = 'view') => !missingOf([[category, level]], currentProfile()?.scopes).length
@@ -45,6 +46,7 @@ export const getExercise = {
   description: [
     'Everything about one exercise. Call it when the user asks what an exercise is, how it is done or which muscles it works, or to tell two similar search results apart.',
     'Returns the names (`name` in English, `name_ru`, `shown_name` when the user named it, `aliases`), description and steps (in Russian for a Russian profile where there is a translation, else in English; `…_language` says which), muscles, equipment, category, how it is logged (`mode`), the last time the user did it with its sets, their standing note, which routines hold it and which progression rule is in force there.',
+    '`load_type` is what its weight counts: total, per_side (plates on one side, `base_weight` is the empty bar or machine), per_hand, bodyweight_plus, assisted, or unknown: then ask before adding weights up.',
     '`image_url` and `clip_url` are links to a still and a short clip on the user\'s own server, null when its public address is not known. Show the links; do not download, copy or analyse the pictures, their licence does not allow it.',
     'Weights are in the profile\'s unit (`unit`). Example: { "exercise_id": "0025" }. Reads only.',
   ].join(' '),
@@ -66,6 +68,7 @@ export const getExercise = {
         ...text,
         ...traitsOf(ex), mode, secondary_muscles: smOf(ex),
         unit: S.unit || 'kg',
+        ...(mode === 'reps' ? loadTypeFields(loadTypeOf(S, ex.id)) : {}),
         ...(may('workouts') ? { last_done: lastTime(S, ex.id) } : {}),
         ...(note ? { note } : {}),
         ...(may('plans') ? {
@@ -114,6 +117,7 @@ export const getExerciseHistory = {
   description: [
     'Every time the user did one exercise, newest first, in one call. Use it for "how did my bench go this month", before advising a weight, and to find the set to correct with update_workout (it takes the workout_id, eid and sid given here).',
     'Each item is the exercise in one workout: `date`, `workout_id`, `eid`, the exercise\'s `note` that day, `estimated_1rm` from its best set, `pr: true` when the workout counts as a weight record of it, and `sets`, each with `sid`, `done`, `type` (work or warmup), `w` weight, `r` reps, `sec` seconds, `rir` or `rpe` when rated, its note, and `record`: what that set beat at the time (weight, reps, e1rm, volume).',
+    '`load_type` says what the weights of that day counted (total, per_side with `base_weight`, per_hand, bodyweight_plus, assisted, unknown): do not compare numbers of different types.',
     'A set done on each side has `L` and `R` with their own numbers; its `r` is both sides together.',
     'Weights are in `unit`, the profile\'s. `matching_count` is how many there are in the range, `truncated` says the limit cut the list.',
     'Example: { "exercise_id": "0025", "from": "2026-01-01", "limit": 10 }. Reads only.',
@@ -149,6 +153,8 @@ export const getExerciseHistory = {
             date: w.d, workout_id: w.id || null, eid: e.eid, routine_name: w.name || null, mode,
             ...(e.note ? { note: e.note } : {}),
             ...((w.prs || []).includes(exercise_id) ? { pr: true } : {}),
+            // As it was logged then, whatever the exercise says today.
+            ...(mode === 'reps' ? loadTypeFields(entryLoadType(e)) : {}),
             estimated_1rm: est ? est.est : null,
             sets: v.sets.map((s, i) => setView(s, e.sets[i], mode, kinds[i])),
           }

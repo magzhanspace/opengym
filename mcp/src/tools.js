@@ -34,6 +34,8 @@ import { setVideosOf, setVideoCount } from '../../frontend/src/lib/set-videos.js
 import { withIds } from '../../frontend/src/lib/session-ids.js'
 import { syncKeyOf } from '../../frontend/src/lib/workout-date.js'
 import { workoutsNamed } from '../../frontend/src/lib/workout-patch.js'
+import { slotFields } from '../../frontend/src/lib/routine-write.js'
+import { loadTypeOf, loadTypeFields } from '../../frontend/src/lib/load-type.js'
 import { withOwnNames, namesOf, traitsOf } from './exercise-names.js'
 
 /* ---------- helpers ---------- */
@@ -168,7 +170,14 @@ export const listRoutines = {
 /** get_routine — the full exercise list for one routine, including set/rep targets. */
 export const getRoutine = {
   name: 'get_routine',
-  description: 'Get the full exercise list for a single routine (the same view the routine editor shows). Returns mode (reps/time/cardio), set/rep/weight targets (a `pyramid` list of per-set rep targets, \'max\' meaning as many reps as possible, when the exercise uses pyramid sets, with `pyramid_rest_sec` and `pyramid_weight` per set where planned, 0 meaning the exercise\'s rest or last time\'s weight), superset links, any per-exercise custom increment or Epley deload factor, and each exercise\'s own rest in seconds (absent means it inherits the global rest timer). Use routine_id from list_routines.',
+  description: [
+    'One routine with everything set on each exercise, as the routine editor shows it. Call it before changing a routine, and to answer what is planned. Use routine_id from list_routines.',
+    'Each exercise has position, id, name, mode (reps, time or cardio), sets, reps (the stored number: on an exercise with `side: true` both sides together, with `reps_per_side` beside it), weight, rest_sec (absent: the global rest timer) and note. When set: reps_min, seconds, minutes, speed with speed_unit, incline, level, warmup_sets, set_targets (a target per set), side, group (superset or circuit), tempo, target_rir or target_rpe, increment.',
+    '`policy` is the progression rule in force, `policy_override` the exercise\'s own one, null when it follows the routine.',
+    '`load_type` is what the weight counts: total, per_side (plates on one side, with `base_weight` for the empty bar or machine), per_hand, bodyweight_plus, assisted, or unknown: then ask before adding weights up.',
+    'The names are those of update_routine: to change one exercise pass its position and the new values in edit_exercises; passing the list back in `exercises`, with id as exercise, changes nothing (leave policy out for cardio, which has no rule).',
+    'pyramid, pyramid_rest_sec, pyramid_weight, sec, min and superset_group are the older names of the same values. Weights are in `unit`. Example: { "routine_id": "r1" }. Reads only.',
+  ].join(' '),
   schema: { routine_id: z.string().min(1) },
   handler: ({ routine_id }) => {
     const S = getState()
@@ -216,7 +225,10 @@ export const getRoutine = {
           policy: policyFor(cfg, r, mode, profileRule(S)),
           policy_override: cfg.prog || null,
           superset_group: cfg.sg || null,
-          summary: exLine(cfg, S.unit || 'kg')
+          summary: exLine(cfg, S.unit || 'kg'),
+          // Every setting under the name update_routine takes it by.
+          ...slotFields(S, cfg, r.ex),
+          ...(mode === 'reps' ? loadTypeFields(loadTypeOf(S, cfg)) : {}),
         }
       })
     }
