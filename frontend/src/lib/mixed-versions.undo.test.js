@@ -100,6 +100,17 @@ const KEYS = ['workouts', 'routines', 'week', 'dayPlan', 'queue', 'exWeights', '
 const weighIns = days => (days || []).map(e => [e.d, e.w, readingsOf(e).map(r => [r.id, r.at, r.w, r.src ?? null])]).sort()
 const facts = s => ({ ...Object.fromEntries(KEYS.map(k => [k, bare(s[k] ?? null)])), bodyweight: weighIns(s.bodyweight), bodyNotes: bodyNotesOf(s) })
 
+// A day's weigh-ins deleted and another one logged: a device that was away has the old ones still.
+const again = { date: D2, time: '08:00', weight: 77 }
+const DAY_AGAIN = {
+  'in one save': s => write(s, x => { ok(deleteBodyweight(x, { date: D2, all: true }, { tz: TZ })); ok(logBodyweight(x, again, { tz: TZ })) }),
+  'in two': s => write(write(s, x => ok(deleteBodyweight(x, { date: D2, all: true }, { tz: TZ }))), x => ok(logBodyweight(x, again, { tz: TZ }))),
+  'the second after an undo of another': s => {
+    const gone = write(s, x => ok(deleteBodyweight(x, { date: D2, all: true }, { tz: TZ })))
+    return write(undo(gone, write(gone, x => ok(logBodyweight(x, { ...again, weight: 78 }, { tz: TZ })))), x => ok(logBodyweight(x, again, { tz: TZ })))
+  },
+}
+
 for (const [name, lib, gyms] of [['this app', () => merge, () => syncGymInventory], ['the app of 933fb38f9', () => old, () => oldGyms.syncGymInventory]]) {
   describe.skipIf(name !== 'this app' && !has)('an undo on the server, and ' + name, () => {
     for (const [what, fn] of Object.entries(CASES)) {
@@ -121,5 +132,23 @@ for (const [name, lib, gyms] of [['this app', () => merge, () => syncGymInventor
         }
       })
     }
+    for (const [what, fn] of Object.entries(DAY_AGAIN)) {
+      it('deleted weigh-ins stay deleted when the day is written again ' + what, () => {
+        const before = base(), now = fn(before)
+        const mine = clone(before); mine.restSec = 45
+        mine._ts = lib().stampChange(before, mine, Date.now() + 1000)
+        for (const [a, b] of [[mine, now], [now, mine]]) {
+          const day = lib().mergeStates(clone(a), clone(b)).bodyweight.find(e => e.d === D2)
+          expect([day.w, readingsOf(day).map(r => [r.at, r.w])]).toEqual([77, [['08:00', 77]]])
+        }
+      })
+    }
+    it('a weigh-in that was logged and undone stays out of a day written again', () => {
+      const before = base(), had = write(before, s => ok(logBodyweight(s, { date: '2026-12-18', time: '07:00', weight: 81 }, { tz: TZ })))
+      const now = write(undo(before, had), s => ok(logBodyweight(s, { date: '2026-12-18', time: '08:00', weight: 77 }, { tz: TZ })))
+      const mine = clone(had); mine.restSec = 45
+      mine._ts = lib().stampChange(had, mine, Date.now() + 1000)
+      expect(readingsOf(lib().mergeStates(mine, clone(now)).bodyweight.find(e => e.d === '2026-12-18')).map(r => r.w)).toEqual([77])
+    })
   })
 }

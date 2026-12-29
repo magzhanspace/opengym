@@ -82,7 +82,7 @@ import { sanitizeAccent } from './accent.js'
 import { readDayNote as readNote } from './day-notes.js'
 import { mergeAdvent } from './advent-merge.js'
 import { mergeChallenges } from './challenges.js'
-import { mergeDay, dailyModeOf, settleAll } from './weigh-ins.js'
+import { goneKeys, noteGone, mergeDay, dailyModeOf, settleAll } from './weigh-ins.js'
 import { applyExerciseMerges } from './exercise-merge.js'
 
 const clone = o => JSON.parse(JSON.stringify(o))
@@ -638,6 +638,7 @@ export function stampDeletions(prev, next, now = Date.now()) {
     const before = list(prev?.[f]), after = list(next[f])
     if (before === after) continue
     const have = new Set(after.filter(x => x != null).map(x => String(key(x))))
+    const days = f === 'bodyweight' ? new Map(after.filter(x => x != null).map(x => [x.d, x])) : null
     const m = isMap(del[f]) ? del[f] : {}
     let changed = false
     const time = DEL_TIME[f] || (() => 0)
@@ -646,7 +647,12 @@ export function stampDeletions(prev, next, now = Date.now()) {
       const k = String(key(x))
       // Never stamped before the entry's own time: a removal is always after what it removed,
       // whatever this device's clock says (stampChange).
-      if (!have.has(k)) { m[k] = Math.max(now, time(x) + 1); changed = true }
+      if (have.has(k)) {
+        if (days && days.get(x.d) !== x) noteGone(x, days.get(x.d), now)
+        continue
+      }
+      m[k] = Math.max(now, time(x) + 1); changed = true
+      if (days) for (const r of goneKeys(x)) m[r] = m[k]
     }
     // Added back: only a key this change brought in, not every key the copy merely still holds.
     // A copy keeps an entry whose removal it has on record when that entry was edited after the

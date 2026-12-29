@@ -134,12 +134,34 @@ describe('edit, delete and Undo of one weigh-in', () => {
     const undo = removeWeighIn(s, '2026-10-28', '0', 20)
     expect(s.bodyweight).toEqual([])
     stampDeletions(prev, s, 20)
-    expect(s.deleted.bodyweight).toEqual({ '2026-10-28': 20 })
+    expect(s.deleted.bodyweight).toEqual({ '2026-10-28': 20, '2026-10-28|0': 20 })
     const before = clone(s)
     restoreWeighIn(s, undo, 30)
     expect(s.bodyweight).toEqual([{ d: '2026-10-28', w: 80, t: 5 }])
     stampDeletions(before, s, 30)
     expect(s.deleted.bodyweight['2026-10-28']).toBe(-30)
+  })
+
+  // The day and the time it was removed are not enough once the day is written again: another copy
+  // that still holds the old readings is joined reading by reading (mergeDay).
+  it('a day removed and written again does not get its old readings back from another copy', () => {
+    const D1 = '2026-10-12', T = ms(D1, '07:00')
+    const all = { ins: [{ id: 'a', at: '07:00', w: 80, t: T }, { id: 'b', at: '21:00', w: 82, t: ms(D1, '21:00') }], t: ms(D1, '21:00') }
+    for (const held of [{ d: D1, w: 80, ...all }, { d: D1, w: 80, t: T }]) {
+      const prev = { _ts: T, bodyweight: [clone(held)] }, offline = clone(prev)
+      const change = (from, wall, fn) => { const n = clone(from); fn(n); n._ts = stampChange(from, n, wall); return n }
+      const drop = s => { for (const r of readingsOf(s.bodyweight[0])) removeWeighIn(s, D1, r.id, T + 9e7) }
+      const again = s => addWeighIn(s, { d: D1, at: '08:00', w: 77, t: T + 9.1e7, id: 'new' })
+      // In one change, and in two with a sync between them.
+      for (const mine of [change(prev, T + 9e7, s => { drop(s); again(s) }), change(clone(change(prev, T + 9e7, drop)), T + 9.1e7, again)]) {
+        for (const m of [mergeStates(clone(mine), clone(offline)), mergeStates(clone(offline), clone(mine))]) {
+          expect(m.bodyweight.map(e => [e.d, e.w, readingsOf(e).map(r => r.id)])).toEqual([[D1, 77, ['new']]])
+        }
+        // One of them corrected on the other copy after the removal is a later word, and stays.
+        const late = change(offline, T + 9.9e7, s => editWeighIn(s, D1, readingsOf(s.bodyweight[0])[0].id, { w: 79 }, T + 9.9e7))
+        expect(readingsOf(mergeStates(clone(mine), late).bodyweight[0]).map(r => r.w)).toEqual([79, 77])
+      }
+    }
   })
 
   it('edits the weight and the time, and moves one to another day', () => {

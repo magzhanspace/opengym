@@ -15,6 +15,9 @@
 //     mark the day used to carry), `sid` the hub's own id of the sample.
 //   - `gone`, the readings removed from a day that still has others: id → when. A reading edited
 //     after its removal comes back, as everywhere else in the sync (lib/sync-merge.js).
+//     A day that goes as a whole has nowhere to keep them, so its readings are noted among the
+//     removed days, S.deleted.bodyweight['2026-10-28|r8a1d'] (stampDeletions), and go into `gone` when
+//     the day is written again: a copy that still has the old readings would bring them back.
 //   - `w` is a mirror: the day's one value as the profile's "Daily value" setting
 //     (S.bwDaily: 'first', the default, since a morning weight is the one worth comparing,
 //     'avg' or 'last') picks it from the readings. Every chart, the trend, the goal line, the
@@ -189,6 +192,29 @@ function toReadings(e, mode) {
   return e
 }
 
+/** The keys S.deleted.bodyweight notes a removed day's readings under, beside the day's own. */
+export const goneKeys = day => [...new Set([...readingsOf(day).map(r => r.id), ...Object.keys(isMap(day?.gone) ? day.gone : {})])].map(id => `${day.d}|${id}`)
+
+/**
+ * What `now`, the same day after a change, no longer holds of `was` and says nothing of (the day was
+ * taken out and written again at once), noted as removed at `at`. Mutates `now`.
+ */
+export function noteGone(was, now, at) {
+  if (!isMap(was) || !Array.isArray(now?.ins)) return
+  const have = new Set(readingsOf(now).map(r => r.id))
+  const lost = readingsOf(was).filter(r => !have.has(r.id) && !(num(now.gone?.[r.id]) >= Math.max(1, num(r.t))))
+  if (!lost.length) return
+  const t = Math.max(num(at), num(was.t) + 1)
+  now.gone = { ...(isMap(now.gone) ? now.gone : {}), ...Object.fromEntries(lost.map(r => [r.id, t])) }
+  now.t = Math.max(num(now.t), t)
+}
+// The readings day `d` had before it was removed, as its `gone`; without the one written now.
+function goneBefore(S, d, id) {
+  const m = isMap(S.deleted?.bodyweight) ? S.deleted.bodyweight : {}, own = `${d}|`
+  const gone = Object.fromEntries(Object.keys(m).filter(k => k.startsWith(own) && k !== own + id && num(m[k]) > 0).map(k => [k.slice(own.length), m[k]]))
+  return Object.keys(gone).length ? { gone } : {}
+}
+
 const OWN = { absorb: false }
 const sortDays = S => S.bodyweight.sort((a, b) => (a.d < b.d ? -1 : a.d > b.d ? 1 : 0))
 
@@ -209,7 +235,7 @@ export function addWeighIn(S, { d, at = null, w, t = Date.now(), id = null, src 
   let day = S.bodyweight.find(b => b && b.d === d)
   let kept = r.id
   if (!day) {
-    day = { d, w: n, t: r.t, ins: [r] }
+    day = { d, w: n, t: r.t, ins: [r], ...goneBefore(S, d, r.id) }
     S.bodyweight.push(day)
   } else {
     toReadings(day, mode)
