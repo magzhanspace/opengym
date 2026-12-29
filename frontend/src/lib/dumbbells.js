@@ -30,10 +30,17 @@
 // LifeFitness fly really has (5, 11.3, 18.1 …), as S.stackWeights[exId] = { unit, weights, _ts }.
 // It wins over the rack on that one exercise, since it is what that machine really has.
 //
-// Only lib/exercises.js is imported, so history.js, progression.js and plates.js can all use
-// this file without a cycle.
+// Everything else that is loaded can say what its weight means too (lib/load-type.js): S.loadType
+// [exId] = { mode, _ts }, 'total' | 'per_side' | 'per_hand' | 'bodyweight_plus'. A session stamps it
+// on the target the same way (target.loadType, and target.loadBase, the empty bar, sled or frame,
+// for per side), and it reads here as one more meaning: 'per_hand' is 'each', 'total' is 'total', and
+// 'per_side' is the plates on one side, so the load is that twice plus the base once.
+//
+// Only lib/exercises.js and lib/bar.js are imported, so history.js, progression.js and plates.js can
+// all use this file without a cycle.
 
 import { exerciseOf as exOf, isBodyweightEq, isAssisted } from './exercises.js'
+import { usesBar, barWeightFor } from './bar.js'
 
 const unitOf = S => (S?.unit === 'lb' ? 'lb' : 'kg')
 const isMap = v => !!v && typeof v === 'object' && !Array.isArray(v)
@@ -50,13 +57,48 @@ export function dbLoadOf(value) {
   return m === 'each' || m === 'total' || m === 'as' ? m : null
 }
 
+// The load types as meanings, and back.
+const MEANS = new Map([['total', 'total'], ['per_hand', 'each'], ['per_side', 'per_side'], ['bodyweight_plus', 'as']])
+const TYPE_OF = new Map([['total', 'total'], ['each', 'per_hand'], ['per_side', 'per_side']])
+/** The load type stored for an exercise that is no dumbbell lift ('total', 'per_side', 'per_hand', 'bodyweight_plus'), or null. */
+export function storedLoadType(S, exId) {
+  const v = isMap(S?.loadType) && Object.hasOwn(S.loadType, exId) ? S.loadType[exId] : null
+  return MEANS.has(v?.mode) ? v.mode : null
+}
 /**
- * What a weight means for this exercise right now: the routine's own choice (cfg.dbLoad), else
- * the exercise's default (S.dbLoad), else 'as' (as entered, today's behaviour).
+ * The stored load type as far as it says anything for `cfg`: a bell has S.dbLoad, an assistance
+ * machine's number is help, and the weight of a bodyweight slot is on top of the body already.
+ */
+export function ownLoadType(S, cfg) {
+  if (!cfg?.id || isBellEx(cfg.id) || isAssisted(cfg)) return null
+  if (cfg.bodyweight != null ? cfg.bodyweight : isBodyweightEq(cfg.id)) return null
+  return storedLoadType(S, cfg.id)
+}
+/** What a stamped target (or a slot) says its weight means, or null when it says nothing. */
+export const meaningOf = cfg => MEANS.get(cfg?.loadType) || dbLoadOf(cfg?.dbLoad)
+/** The stamp a target carries, to put on another one: any of dbLoad, loadType and loadBase. */
+export const stampOf = target => Object.fromEntries(['dbLoad', 'loadType', 'loadBase'].filter(k => target?.[k] != null).map(k => [k, target[k]]))
+/** `target` with the stamp `from` carries in place of its own. */
+export function withStampOf(target, from) {
+  const { dbLoad: _d, loadType: _t, loadBase: _b, ...rest } = target || {}
+  return { ...rest, ...stampOf(from) }
+}
+/** The empty bar, sled or frame of an exercise in the profile's unit, or null when nobody has said:
+ *  S.barWeights, the base the plate line counts from (lib/plates.js), else the bar's own default. */
+export function loadBaseOf(S, exId) {
+  if (usesBar(exId)) return barWeightFor(S, exId)
+  const own = S?.barWeights?.[exId]
+  return typeof own === 'number' && Number.isFinite(own) && own >= 0 ? own : null
+}
+
+/**
+ * What a weight means for this exercise right now: a session's own stamp or the routine's own choice
+ * (cfg.dbLoad), else the exercise's default (S.loadType, S.dbLoad), else 'as' (as entered, today's
+ * behaviour).
  */
 export function dbLoadFor(S, cfgOrId) {
   const cfg = typeof cfgOrId === 'string' ? { id: cfgOrId } : (cfgOrId || {})
-  return dbLoadOf(cfg.dbLoad) || dbLoadOf(S?.dbLoad?.[cfg.id]) || 'as'
+  return meaningOf(cfg) || MEANS.get(ownLoadType(S, cfg)) || dbLoadOf(S?.dbLoad?.[cfg.id]) || 'as'
 }
 
 /**
@@ -74,23 +116,39 @@ const ONE_ARM = /\b(one|single)[- ]?(arm|hand|handed)\b/i
 export const isOneArm = cfg => !!cfg?.side || ONE_ARM.test(exOf(cfg?.id)?.n || '')
 /** How many bells are lifted at once: 1 for one-arm work, else 2. */
 export const bellsIn = cfg => (isOneArm(cfg) ? 1 : 2)
+/** How many loaded sides are lifted at once: both on a bar or a sled, even on one leg; one on a
+ *  lever machine worked one arm at a time, whose arms move on their own. */
+export const sidesIn = cfg => (isOneArm(cfg) && exOf(cfg?.id)?.eq === 'leverage machine' ? 1 : 2)
 
 /**
  * A freestyle entry's target with the meaning it is logged in stamped on it, as buildPlannedEntry
  * stamps a planned one: `cfg` as it is when the exercise is "as entered".
  */
 export function withMeaning(S, cfg, id = cfg?.id) {
-  const m = dbLoadFor(S, { ...(cfg || {}), id })
-  return m === 'as' ? { ...cfg } : { ...cfg, dbLoad: m }
+  // A load type is only ever the exercise's own: one that came along on a copied target is not kept.
+  const { loadType: _type, loadBase: _base, ...rest } = cfg || {}
+  const type = ownLoadType(S, { ...rest, id })
+  if (type) {
+    const base = type === 'per_side' ? loadBaseOf(S, id) : null
+    const { dbLoad: _bells, ...own } = rest
+    return { ...own, loadType: type, ...(base != null ? { loadBase: base } : {}) }
+  }
+  const m = dbLoadFor(S, { ...rest, id })
+  return m === 'as' ? rest : { ...rest, dbLoad: m }
 }
 
 /** The meaning a logged entry was saved with: its target's stamp, 'as' when it has none. */
-export const entryDbLoad = entry => dbLoadOf(entry?.target?.dbLoad) || 'as'
+export const entryDbLoad = entry => meaningOf(entry?.target) || 'as'
 const cfgOfEntry = entry => ({ ...(entry?.target || {}), id: entry?.id })
 
-/** What one logged kilo of this entry is worth in volume: 2 for "each" on two bells, else 1. */
+/** What one logged kilo of this entry is worth in volume: 2 for "each" on two bells, else 1. An
+ *  entry logged per side has a base to add as well: loadedWeight. */
 export const volumeFactor = entry =>
   (entryDbLoad(entry) === 'each' ? bellsIn(cfgOfEntry(entry)) : 1)
+const sideLoad = cfg => { const n = sidesIn(cfg), base = Math.max(0, Number(cfg?.loadBase) || 0); return w => w * n + base }
+/** For an entry logged per side, what turns the weight on one side into the whole load (both sides
+ *  and the base once); null for every other entry. */
+export const loadedWeight = entry => (entryDbLoad(entry) === 'per_side' ? sideLoad(cfgOfEntry(entry)) : null)
 
 /**
  * The factor that turns a weight meant as `from` into the same load meant as `to`. Only the two
@@ -107,32 +165,46 @@ export function meaningFactor(from, to, cfg) {
 const scaleRow = (row, f) => {
   if (!isMap(row)) return row
   const out = { ...row }
-  if (Number.isFinite(Number(row.w)) && row.w != null) out.w = tidy(Number(row.w) * f)
-  if (Array.isArray(row.drops)) out.drops = row.drops.map(d => (isMap(d) ? { ...d, w: tidy((Number(d.w) || 0) * f) } : d))
+  if (Number.isFinite(Number(row.w)) && row.w != null) out.w = f(Number(row.w))
+  if (Array.isArray(row.drops)) out.drops = row.drops.map(d => (isMap(d) ? { ...d, w: f(Number(d.w) || 0) } : d))
   if (isMap(row.sides)) out.sides = Object.fromEntries(Object.entries(row.sides).map(([k, s]) => [k, scaleRow(s, f)]))
   return out
 }
+// What turns a weight of `cfg` meant as `from` into the same load meant as `to` (with `base` under
+// it, for per side), or null when nothing converts.
+function convertFn(from, to, cfg, base) {
+  if (from !== 'per_side' && to !== 'per_side') {
+    const f = meaningFactor(from, to, cfg)
+    return f === 1 ? null : w => tidy(w * f)
+  }
+  if (from === to || from === 'as' || to === 'as' || !from || !to) return null
+  const whole = from === 'per_side' ? sideLoad(cfg) : w => w * (from === 'each' ? bellsIn(cfg) : 1)
+  const part = to === 'per_side' ? w => Math.max(0, (w - (Number(base) || 0)) / sidesIn(cfg)) : w => w / (to === 'each' ? bellsIn(cfg) : 1)
+  return w => tidy(part(whole(w)))
+}
 
 /**
- * The entry with its weights read as `to`: a scaled copy when the meanings differ (see
- * meaningFactor), the entry itself otherwise. For comparing, never for storing.
+ * The entry with its weights read as `to`: a converted copy when the meanings differ (see
+ * meaningFactor), the entry itself otherwise. For comparing, never for storing. `base` is the empty
+ * bar or machine a per-side weight sits on; an entry logged per side brings its own.
  */
-export function entryAs(entry, to) {
-  const from = entryDbLoad(entry)
-  const f = meaningFactor(from, to, cfgOfEntry(entry))
-  if (f === 1) return entry
-  const out = { ...entry, target: { ...(entry.target || {}), dbLoad: to }, sets: (entry.sets || []).map(s => scaleRow(s, f)) }
-  if (Number(entry.topW) > 0) out.topW = tidy(entry.topW * f)
+export function entryAs(entry, to, base = null) {
+  const f = convertFn(entryDbLoad(entry), to, cfgOfEntry(entry), base)
+  if (!f) return entry
+  const { dbLoad: _d, loadType: _t, loadBase: _b, ...target } = entry.target || {}
+  const stamp = isBellEx(entry.id) ? { dbLoad: to } : { loadType: TYPE_OF.get(to), ...(to === 'per_side' && base != null ? { loadBase: base } : {}) }
+  const out = { ...entry, target: { ...target, ...stamp }, sets: (entry.sets || []).map(s => scaleRow(s, f)) }
+  if (Number(entry.topW) > 0) out.topW = f(entry.topW)
   return out
 }
 
 /** A workout with every entry of `exId` read as `to` (entryAs); the workout itself when nothing changes. */
-export function workoutAs(w, exId, to) {
+export function workoutAs(w, exId, to, base = null) {
   if (!to || to === 'as' || !Array.isArray(w?.entries)) return w
   let changed = false
   const entries = w.entries.map(e => {
     if (e?.id !== exId) return e
-    const next = entryAs(e, to)
+    const next = entryAs(e, to, base)
     if (next !== e) changed = true
     return next
   })
@@ -147,8 +219,9 @@ export function workoutAs(w, exId, to) {
 export function historyAs(S, exId, to) {
   if (!S || !to || to === 'as' || !Array.isArray(S.workouts)) return S
   let changed = false
+  const base = to === 'per_side' ? loadBaseOf(S, exId) : null
   const workouts = S.workouts.map(w => {
-    const next = workoutAs(w, exId, to)
+    const next = workoutAs(w, exId, to, base)
     if (next !== w) changed = true
     return next
   })
@@ -160,12 +233,12 @@ export function historyAs(S, exId, to) {
  * default, else the meaning it was last logged with, else 'as'.
  */
 export function currentDbLoad(S, exId) {
-  const own = dbLoadOf(S?.dbLoad?.[exId])
+  const own = MEANS.get(ownLoadType(S, { id: exId })) || dbLoadOf(S?.dbLoad?.[exId])
   if (own) return own
   const ws = Array.isArray(S?.workouts) ? S.workouts : []
   for (let i = ws.length - 1; i >= 0; i--) {
     const list = Array.isArray(ws[i]?.entries) ? ws[i].entries : []
-    for (let j = list.length - 1; j >= 0; j--) if (list[j]?.id === exId && list[j]?.target?.dbLoad) return entryDbLoad(list[j])
+    for (let j = list.length - 1; j >= 0; j--) if (list[j]?.id === exId && meaningOf(list[j]?.target)) return entryDbLoad(list[j])
   }
   return 'as'
 }

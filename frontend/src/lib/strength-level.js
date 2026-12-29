@@ -101,7 +101,7 @@ export function strengthLevel(S, exId, { formula = formulaOf(S) } = {}) {
   const bw = Number(bwEntry?.w)
   if (!(bw > 0)) return null
   const st = STANDARDS[lift]
-  const best = best1RM(S, exId, formula, st.perBell ? 'each' : undefined)
+  const best = best1RM(S, exId, formula, st.perBell ? 'each' : 'total')
   if (!best || !(best.est > 0)) return null
   const sex = sexOf(S), age = ageOf(S)
   const th = thresholdsFor(lift, { sex, age })

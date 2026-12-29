@@ -62,15 +62,24 @@ export const KEY_CATEGORY = {
   // Body facts the Tools page and the strength levels read (v1.4.5): personal, so not a setting
   // that rides along with a plans-only token.
   heightCm: ['bodyweight', 'measurements'], birthYear: ['bodyweight', 'measurements'], sex: ['bodyweight', 'measurements'],
+  // What the profile says of an exercise itself (P1.2, P1.5): how its weight is counted, the empty
+  // bar or frame, its names and the favourites. They are part of how it plans.
+  loadType: ['plans'], dbLoad: ['plans'], barWeights: ['plans'], exAliases: ['plans'], exShownName: ['plans'], favEx: ['plans'],
 };
 // Never in a token's read, whatever it holds: pictures and videos (their own category, not
 // offered), the Coach's conversation, the live workout, linked services, and the server's notes.
 // Your own sounds (`sounds`, v1.4.5) are recordings of yours like the photos.
 const NEVER = new Set(['dayPhotos', 'exMedia', 'dayForm', 'avatar', 'sounds', 'active', 'coach', 'integrations', '_unstamped', '_prior', 'deleted', 'edited', 'undone']);
 const NEVER_RE = /photo|avatar|video|secret|token|password|integration/i;
-// Settings only some tokens read, and none writes: the device's time zone, by which a reader of
-// anything dated knows which day is today. A notes-only token has no day to work out.
-const SEEN_BY = { tz: ['plans', 'session', 'workouts', 'bodyweight', 'measurements'] };
+// Keys read by other tokens than the categories above say. The device's time zone, which none
+// writes: by it a reader of anything dated knows which day is today, and a notes-only token has no
+// day to work out. How a weight is counted: whoever sees weights needs it. The older settings of
+// an exercise stay readable by any token that reads anything, as they were before one could write them.
+const SEEN_BY = {
+  tz: ['plans', 'session', 'workouts', 'bodyweight', 'measurements'],
+  loadType: ['plans', 'session', 'workouts'],
+  dbLoad: SEEING_IDS, barWeights: SEEING_IDS, exAliases: SEEING_IDS, exShownName: SEEING_IDS, favEx: SEEING_IDS,
+};
 // What the server keeps itself and the token reads along with the document, never writes.
 const BOOK = new Set(['_rev', '_wid', '_wids', '_ts']);
 

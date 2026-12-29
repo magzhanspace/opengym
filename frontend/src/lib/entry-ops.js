@@ -20,6 +20,7 @@ import {
   hasCompletedWork, WEIGHT_ORIGIN_MANUAL,
 } from './workout-model.js'
 import { withMeaning, dbLoadOf, isBellEx } from './dumbbells.js'
+import { loadTypesFor } from './load-type.js'
 import { isGymSplit, brandAt } from './gym-split.js'
 import { exerciseMuscleSnapshot } from './muscles.js'
 import { fromSpeed, toSpeed, speedUnitOf } from './speed.js'
@@ -645,12 +646,15 @@ function snapshotOf(S, entry) {
 function relabel(env, entry, id, mode) {
   const { S, work } = env
   const old = entry.target || {}
-  const { dbLoad, subs: _subs, subCfg: _subCfg, bodyweight: _bodyweight, inc: _inc, ...target } = old
+  const { dbLoad, loadType, loadBase, subs: _subs, subCfg: _subCfg, bodyweight: _bodyweight, inc: _inc, ...target } = old
   entry.id = id
   target.id = id
-  // The numbers were typed as they were typed: two dumbbell lifts share what "20" meant, any other
-  // exercise starts from its own setting.
-  entry.target = dbLoadOf(dbLoad) && isBellEx(exerciseOf(S, id)) ? { ...target, dbLoad } : withMeaning(S, target, id)
+  // The numbers were typed as they were typed: two dumbbell lifts share what "20" meant, two
+  // machines what "20 per side" did. Any other exercise starts from its own setting.
+  const bell = isBellEx(exerciseOf(S, id)), types = loadType && !bell ? loadTypesFor(id) : []
+  entry.target = dbLoadOf(dbLoad) && bell ? { ...target, dbLoad }
+    : types.length > 1 && types.includes(loadType) ? { ...target, loadType, ...(loadBase != null ? { loadBase } : {}) }
+      : withMeaning(S, target, id)
   if (modeOf(entry.target) !== mode) entry.target.mode = mode
   snapshotOf(S, entry)
   delete entry.brand
