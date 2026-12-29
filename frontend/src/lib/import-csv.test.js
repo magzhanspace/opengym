@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { workoutVolume } from './history.js'
 import { parseWhen, parseWorkoutCSV, parseBodyweight, mergeImport } from './import-csv.js'
+import { ensureIds } from './session-ids.js'
 
 const CSV = [
   'Date,Exercise,Weight,Reps,Set Type',
@@ -120,6 +121,18 @@ describe('mergeImport and custom exercises', () => {
     // The new day points at the existing exercise, so its history is one line, not two.
     expect(S.workouts.map(w => w.entries[0].id)).toEqual([zorb.id, zorb.id])
     expect(S.exWeights[zorb.id]).toEqual({ w: 30, d: '2025-03-09' })
+  })
+
+  it('the same file again adds nothing, also after a set of it was corrected and has an id', () => {
+    const S = fresh()
+    const parsed = parseWorkoutCSV(EXPORT_A, { unit: 'kg' })
+    mergeImport(S, parsed)
+    const ids = S.workouts.map(w => w.id), n = S.workouts.length
+    for (const w of S.workouts) ensureIds(w, { derived: true })
+    S.workouts[0].entries[0].sets[0].w += 5
+    const again = parseWorkoutCSV(EXPORT_A, { unit: 'kg' })
+    expect(again.workouts.map(w => w.id)).toEqual(ids)
+    expect(mergeImport(S, again)).toEqual({ added: 0, skipped: n })
   })
 
   it('matches the name regardless of case and spacing, including one the user made by hand', () => {
