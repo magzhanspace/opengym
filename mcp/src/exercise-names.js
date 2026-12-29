@@ -20,13 +20,13 @@ export const nameRuOf = id => RU[id] || null
 /** The exercise behind an id: the user's own, the catalogue's, or exOr's placeholder (`missing`). */
 export const findExercise = (S, id) => ownOf(S, id) || exOr(id)
 
-/** { id, name, name_ru?, own_name?, favourite?, own? }: the same in every tool that names one. */
+/** { id, name, name_ru?, shown_name?, favourite?, own? }: the same in every tool that names one. */
 export function namesOf(S, ex, { ru = S.lang === 'ru' } = {}) {
   const shown = shownNameOf(ex, S.exShownName, S.exAliases)
   return {
     id: ex.id, name: ex.n,
     ...(ru && nameRuOf(ex.id) && !ownOf(S, ex.id) ? { name_ru: nameRuOf(ex.id) } : {}),
-    ...(shown ? { own_name: shown } : {}),
+    ...(shown ? { shown_name: shown } : {}),
     ...(favIds(S).includes(ex.id) ? { favourite: true } : {}),
     ...(ownOf(S, ex.id) ? { own: true } : {}),
   }

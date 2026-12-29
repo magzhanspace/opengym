@@ -60,7 +60,7 @@ describe('search_exercises', () => {
   test('by the user\'s own name, which no other profile can find or see', () => {
     const S = doc({ exAliases: { [ROW]: ['Зюзя'] }, exShownName: { [ROW]: 'Зюзя' } })
     const r = find(S, { query: 'зюзя' })
-    expect(r.exercises[0]).toMatchObject({ id: ROW, own_name: 'Зюзя' })
+    expect(r.exercises[0]).toMatchObject({ id: ROW, shown_name: 'Зюзя' })
     expect(JSON.stringify(find(doc(), { query: 'зюзя' }))).not.toMatch(/Зюзя|0027/)
     const mine = doc({ customEx: [{ id: 'c1', n: 'Zorbl press', bp: 'chest', tg: 'pectorals', eq: 'barbell', custom: true }] })
     expect(find(mine, { query: 'zorbl' }).exercises[0]).toMatchObject({ id: 'c1', own: true })

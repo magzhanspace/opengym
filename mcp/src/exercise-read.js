@@ -14,7 +14,7 @@ import { isSideSet, isWarmupRow, hasCompletedWork } from '../../frontend/src/lib
 import { best1RM, bestSetOf, formulaOf } from '../../frontend/src/lib/onerm.js'
 import { savedEntryRecords } from '../../frontend/src/lib/set-records.js'
 import { policyFor, profileRule } from '../../frontend/src/lib/progression.js'
-import { dbLoadFor, entryDbLoad } from '../../frontend/src/lib/dumbbells.js'
+import { entryDbLoad } from '../../frontend/src/lib/dumbbells.js'
 import { withIds } from '../../frontend/src/lib/session-ids.js'
 
 const may = (category, level = 'view') => !missingOf([[category, level]], currentProfile()?.scopes).length
@@ -44,7 +44,7 @@ export const getExercise = {
   name: 'get_exercise',
   description: [
     'Everything about one exercise. Call it when the user asks what an exercise is, how it is done or which muscles it works, or to tell two similar search results apart.',
-    'Returns the names (`name` in English, `name_ru`, `own_name` when the user named it), description and steps (in Russian for a Russian profile where there is a translation, else in English; `…_language` says which), muscles, equipment, category, how it is logged (`mode`), the last time the user did it with its sets, their standing note, which routines hold it and which progression rule is in force there.',
+    'Returns the names (`name` in English, `name_ru`, `shown_name` when the user named it, `aliases`), description and steps (in Russian for a Russian profile where there is a translation, else in English; `…_language` says which), muscles, equipment, category, how it is logged (`mode`), the last time the user did it with its sets, their standing note, which routines hold it and which progression rule is in force there.',
     '`image_url` and `clip_url` are links to a still and a short clip on the user\'s own server, null when its public address is not known. Show the links; do not download, copy or analyse the pictures, their licence does not allow it.',
     'Weights are in the profile\'s unit (`unit`). Example: { "exercise_id": "0025" }. Reads only.',
   ].join(' '),
@@ -62,12 +62,10 @@ export const getExercise = {
       const note = exNoteFor(S, ex.id)
       return {
         ...namesOf(S, ex, { ru: true }),
-        ...(otherNames(S, ex).length ? { other_names: otherNames(S, ex) } : {}),
+        ...(otherNames(S, ex).length ? { aliases: otherNames(S, ex) } : {}),
         ...text,
         ...traitsOf(ex), mode, secondary_muscles: smOf(ex),
         unit: S.unit || 'kg',
-        // What a dumbbell's weight means to this user, once they said so.
-        ...(dbLoadFor(S, ex.id) !== 'as' ? { dumbbell_weight: dbLoadFor(S, ex.id) === 'each' ? 'one dumbbell' : 'both together' } : {}),
         ...(may('workouts') ? { last_done: lastTime(S, ex.id) } : {}),
         ...(note ? { note } : {}),
         ...(may('plans') ? {

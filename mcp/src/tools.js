@@ -878,7 +878,7 @@ export const searchExercises = {
     'Search openGym\'s exercise library (the built-in catalogue plus the user\'s own exercises) by name, muscle or equipment, in English or Russian, e.g. "romanian deadlift", "rear delt dumbbell", "жим гантелей лёжа", "тяга верхнего блока". Part of the words, gym slang, typos and the names the user gave an exercise are understood.',
     'Use it before create_routine, update_routine or log_workout whenever a name could mean several exercises (there are many curls and presses): pass the id you picked as `exercise`, and the save cannot land on the wrong one.',
     '`exercises` are the matches, best first; among equally good ones those the user has done lead (`last_done`), then favourites (`favourite`), so prefer them. `exact` lists the ids of the matches again: when it is empty nothing matched every word, and `similar` holds the nearest, each with `missing_words` (what it lacks) or `read_as` (a typo and the word it was taken for). Offer those to the user as options, never as the exercise they named.',
-    'Each has id, name, name_ru for a Russian question or profile, own_name when the user named it, body part, target muscle, equipment and category.',
+    'Each has id, name, name_ru for a Russian question or profile, shown_name when the user named it, body part, target muscle, equipment and category.',
     'Filter with body_part, equipment (as the results spell it: "barbell", "dumbbell", "body weight", "cable", "leverage machine", "band"...), category or favourites to build a plan from what the user owns and likes. Example: { "query": "reverse grip pulldown", "limit": 5 }. Reads only.',
   ].join(' '),
   schema: {
