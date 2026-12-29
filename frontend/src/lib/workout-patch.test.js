@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { patchWorkout, removeWorkout, putWorkoutBack } from './workout-patch.js'
+import { editCompletedSession, saveWorkoutEdit } from './session-edit.js'
 import { withIds } from './session-ids.js'
 import { mergeStates, stampChange } from './sync-merge.js'
 import { stampPut } from '../../../api/sync-stamps.js'
@@ -298,6 +299,84 @@ describe('delete and put back', () => {
     ],
     exWeights: { [BENCH]: { w: 200, d: '2026-12-12' }, [V2]: { w: 55, d: '2026-12-14' } },
   })
+  describe('a correction acts as the delete does', () => {
+    const sets = (_id, eid, w) => ({ operations: [{ op: 'set_update', eid, sid: `s~${eid.slice(2)}.0`, weight: w }] })
+    const prs = S => S.workouts.map(w => [w.id, [...w.prs].sort()])
+    const holders = (S, ex) => S.workouts.filter(w => w.prs.includes(ex)).map(w => w.id)
+    // The same edit made in the app's editor, by the store's own functions.
+    const editor = (S, id, mut) => { editCompletedSession(S, id); mut(S.active); saveWorkoutEdit(S, NOW); return S }
+    it('200 put right to 20: the 100 after it gets the record, from the tool and from the editor', () => {
+      const S = typo(), was = clone(S), app = editor(typo(), 'b', A => { A.entries[0].sets[0].w = 20 })
+      const { changes } = fix(S, 'b', sets('b', 'e~0', 20))
+      expect(prs(S)).toEqual([['a', [BENCH]], ['b', [V2]], ['c', [BENCH, V2, PLATED].sort()], ['d', []], ['e', [BENCH]]])
+      expect(app.workouts).toEqual(S.workouts)
+      expect(app.exWeights).toEqual(S.exWeights)
+      expect(S.exWeights[BENCH]).toEqual({ w: 105, d: '2026-12-18' })
+      // Stamped where the records changed, untouched elsewhere.
+      expect(S.workouts.map(w => w._ts)).toEqual([undefined, NOW, NOW, undefined, NOW])
+      expect(S.workouts[3]).toEqual(was.workouts[3])
+      expect(changes.filter(c => /^records of/.test(c.what)).map(c => c.what)).toEqual(['records of 2026-12-14', 'records of 2026-12-18'])
+    })
+    it('an exercise replaced: its record goes to who leads now, and the other one is read again', () => {
+      const S = typo()
+      S.workouts[3].entries.push(entry(PLATED, [70, 5]))
+      S.workouts[3].prs = [PLATED]
+      fix(S, 'b', { operations: [{ op: 'exercise_replace', eid: 'e~0', exercise: PLATED }] })
+      expect(holders(S, BENCH)).toEqual(['a', 'c', 'e'])
+      // 200 there now stands in front of the 40 and the 70.
+      expect(holders(S, PLATED)).toEqual(['b'])
+      expect(holders(S, V2)).toEqual(['b', 'c'])
+      fix(S, 'b', { operations: [{ op: 'exercise_replace', eid: 'e~0', exercise: BENCH }] })
+      expect(prs(S)).toEqual([['a', [BENCH]], ['b', [BENCH, V2].sort()], ['c', [V2, PLATED].sort()], ['d', [PLATED]], ['e', []]])
+    })
+    it('up: the edited session takes the record, the later ones it beats lose theirs, nobody else gains', () => {
+      const S = typo()
+      fix(S, 'b', sets('b', 'e~0', 20))
+      fix(S, 'd', sets('d', 'e~0', 110))
+      expect(holders(S, BENCH)).toEqual(['a', 'c', 'd'])
+    })
+    it('there and back gives the records they had', () => {
+      for (const [id, eid, over, back] of [['b', 'e~0', 20, 200], ['b', 'e~1', 70, 50], ['a', 'e~0', 300, 90], ['c', 'e~1', 250, 100], ['d', 'e~0', 220, 95], ['e', 'e~0', 80, 105]]) {
+        const S = typo(), was = prs(S)
+        fix(S, id, sets(id, eid, over))
+        fix(S, id, sets(id, eid, back))
+        expect([id, over, prs(S)]).toEqual([id, over, was])
+      }
+    })
+    it('on an assistance machine the record is the least help', () => {
+      const DIP = '0017'
+      const S = profile({ exWeights: { [DIP]: { w: 5, d: '2026-12-12' } }, workouts: [
+        workout('a', '2026-12-10', [entry(DIP, [40, 5])], { prs: [DIP] }), workout('b', '2026-12-12', [entry(DIP, [5, 5])], { prs: [DIP] }),
+        workout('c', '2026-12-14', [entry(DIP, [30, 5])]), workout('d', '2026-12-16', [entry(DIP, [35, 5])]),
+      ] })
+      fix(S, 'b', sets('b', 'e~0', 50))
+      expect(holders(S, DIP)).toEqual(['a', 'c'])
+      expect(S.exWeights[DIP].w).toBe(30)
+      fix(S, 'b', sets('b', 'e~0', 5))
+      expect(holders(S, DIP)).toEqual(['a', 'b'])
+    })
+    it('imported history, filed without records, gets none', () => {
+      const S = typo()
+      for (const w of S.workouts) w.prs = []
+      fix(S, 'b', sets('b', 'e~0', 20))
+      expect(S.workouts.flatMap(w => w.prs)).toEqual([])
+    })
+    it('holds on a device with an older copy and a newer change', () => {
+      const base = typo(), mcp = clone(base), app = editor(clone(base), 'b', A => { A.entries[0].sets[0].w = 20 })
+      app._ts = stampChange(base, app, NOW)
+      fix(mcp, 'b', sets('b', 'e~0', 20))
+      const phone = clone(base)
+      phone.bodyweight.push({ d: '2026-12-20', w: 80 })
+      phone._ts = stampChange(base, phone, NOW + 5000)
+      for (const server of [app, stored(base, mcp)]) for (const m of [mergeStates(phone, server), mergeStates(server, phone)]) {
+        expect(holders(m, BENCH)).toEqual(['a', 'c', 'e'])
+        expect(m.workouts[1].entries[0].sets[0].w).toBe(20)
+        expect(m.exWeights[BENCH].w).toBe(105)
+        expect(m.bodyweight).toHaveLength(1)
+      }
+    })
+  })
+
   it('hands the records it stood in front of to the sessions that lead now', () => {
     const S = typo()
     removeWorkout(S, 'b', { now: NOW })

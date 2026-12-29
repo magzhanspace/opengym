@@ -58,12 +58,14 @@ export function retimeWorkout(w, iso, time) {
 // earned the first time one date was nudged. Revoking a claim the order has falsified is a
 // correction; handing out new ones is an invention.
 //
-// A session deleted, or put back, is judged against the history `before` it (the list without that
-// change). Nothing but the change is corrected then: a badge goes only from a session that led and
-// no longer does, so what a delete did, putting the session back undoes exactly. And there is one
-// badge to hand on: a `gone` session that held it stood in front of somebody. Deleting a typed 200
-// makes the 100 after it the record it always was. Imported history holds no badge, so it still
-// gets none.
+// A session deleted, put back, or with its sets corrected is judged against the history `before`
+// that (the list as it was). Nothing but the change is corrected then: a badge goes only from a
+// session that led and no longer does, so what a delete did, putting the session back undoes
+// exactly. And there is one badge to hand on: a `gone` session (deleted, or as it was before its
+// correction) that held it stood in front of somebody. Taking a typed 200 away makes the 100 after
+// it the record it always was. Imported history holds no badge, so it still gets none. The corrected
+// session itself (`moved`) earns one only by the correction: at an exercise it did not lead at
+// before, or with a better best set than it had.
 //
 // With `now`, a session whose badges changed is stamped as edited then (stampWorkout), or a device
 // with an older copy and a newer change of its own would bring its old badges back in a merge.
@@ -74,6 +76,8 @@ export function rebuildPrHistory(workouts, exerciseIds, moved = null, { before =
   if (!ids.size) return workouts
   const led = before ? leadersOf(before, ids) : null
   const freed = new Set(gone?.prs || [])
+  const earns = (id, top) => !led || !gone || !led.get(gone)?.has(id) ||
+    !(gone.entries || []).some(e => e.id === id && !beatsWeight(id, top, bestWeightForEntry(e)))
   const best = new Map()
   return workouts.map(w => {
     const had = w.prs || []
@@ -90,7 +94,7 @@ export function rebuildPrHistory(workouts, exerciseIds, moved = null, { before =
       const leads = beatsWeight(e.id, top, best.get(e.id) || 0)
       if (leads) best.set(e.id, top)
       const was = led?.get(w)
-      if (leads && (w === moved || had.includes(e.id) || (was && freed.has(e.id) && !was.has(e.id)))) kept.push(e.id)
+      if (leads && ((w === moved && earns(e.id, top)) || had.includes(e.id) || (was && freed.has(e.id) && !was.has(e.id)))) kept.push(e.id)
       else if (!leads && was && !was.has(e.id) && had.includes(e.id)) kept.push(e.id)
     }
     if (!trains) return w
