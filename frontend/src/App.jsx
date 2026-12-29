@@ -26,7 +26,7 @@ import { applyOrientation } from './lib/orientation.js'
 import { initBackButton } from './lib/back.js'
 import { installEdgeSwipeBack, BACK_PREVIEW_EVENT } from './lib/edge-swipe-back.js'
 import { pageMotion } from './lib/page-motion.js'
-import { watchStatus, watchClaimed, onWatchClaim, markDiscarded, notePhoneOpen } from './lib/watch-sync.js'
+import { watchStatus, watchClaimed, onWatchClaim, notePhoneOpen } from './lib/watch-sync.js'
 import { readWatchPrefs, readWatchStatus } from './lib/watch-settings.js'
 import { startPhoneWorkout } from './lib/phone-workout.js'
 import { stampWorkout } from './lib/sync-merge.js'
@@ -43,7 +43,8 @@ import { installChipDrag } from './lib/hchips.js'
 import { syncPushSubscription } from './lib/push.js'
 import { MOBILE, nativePlatform } from './lib/mobile.js'
 import { isOn } from './lib/modules.js'
-import { exitWorkoutEdit, startFlow, bwSheet, finishWorkoutNow, confirmSheet } from './sheets.jsx'
+import { exitWorkoutEdit, startFlow, bwSheet, finishWorkoutNow, discardWorkoutNow, liveSessionActions, confirmSheet } from './sheets.jsx'
+import { startLiveSession } from './lib/live-session.js'
 import { BrandMark } from './components/BrandLogo.jsx'
 import TabBar from './components/TabBar.jsx'
 import { startOrPreview, startPickerSheet } from './components/StartSheets.jsx'
@@ -459,12 +460,7 @@ export default function App() {
       // Discard from the card asks once more, as the workout screen's Discard does.
       discard: () => confirmSheet({
         title: t('Discard workout?'), message: t('The sets you logged in this session will be lost.'), confirmText: t('Discard'), danger: true,
-        onConfirm: () => {
-          markDiscarded(useStore.getState().S.active?.id)
-          useStore.getState().update(s => { s.active = null })
-          useUI.getState().stopRest(); useUI.getState().stopWork()
-          nav('/home')
-        },
+        onConfirm: () => discardWorkoutNow({ home: true }),
       }),
       openPrompt: openForgottenPrompt(useUI),
       gymOn: () => readGymConfig().on,
@@ -473,6 +469,12 @@ export default function App() {
       readLeft: readGymLeft,
       onLeft: onGymLeft,
     })
+  }, [ready])
+  // The workout in progress and an assistant connected to the server (lib/live-session.js). Signed in
+  // only: a guest, or a phone without a server, asks nothing.
+  useEffect(() => {
+    if (!ready) return
+    return startLiveSession({ useStore, useUI, useCircuit, actions: liveSessionActions })
   }, [ready])
   // iPhone app on iOS 26+: the phone's own workout session when no Apple Watch app takes the
   // workout, so AirPods that measure the heart rate fill each set's, as the watch does (#818,
