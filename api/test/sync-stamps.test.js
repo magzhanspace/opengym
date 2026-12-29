@@ -49,6 +49,44 @@ test('what an assistant\'s archiving takes off the plan is marked as following f
   assert.equal(plain.undone, undefined);
 });
 
+test('a choice made in the same write as the archiving is stamped as one, key by key', () => {
+  const day = '2026-12-31';
+  const cur = {
+    ...stored(), week: { 1: ['r1', 'r2'] }, dayPlan: { [day]: ['r1', 'r2'] },
+    rotation: { id: 'L', sequence: ['r1', 'rest', 'r2', 'r3'], label: 'x', at: 2 }, queue: { ids: ['r2', 'r3'], since: 5, startsOn: day, label: 'x', rotationId: 'L' },
+    programme: { id: 'p', saved: { week: { 1: ['r1'], 2: ['r2'] }, rotation: { id: 'S', sequence: ['r1', 'r2'], label: '' } } }, edited: {},
+  };
+  const archived = {
+    week: { 1: ['r2'] }, dayPlan: { [day]: ['r2'] }, rotation: { id: 'L', sequence: ['rest', 'r2', 'r3'], label: 'x', at: 1 },
+    programme: { id: 'p', saved: { week: { 2: ['r2'] }, rotation: { id: 'S', sequence: ['r2'], label: '' } } },
+  };
+  const put = change => {
+    const next = Object.assign(clone(cur), clone(archived), clone(change));
+    next.routines[0].archivedAt = NOW;
+    stampPut(cur, next, { overRead: true, knows: true, now: NOW });
+    for (const k of Object.keys(next.undone || {})) assert.deepEqual(next.undone[k], [0, FOLLOWS, next.edited[k]]);
+    return Object.keys(next.undone || {}).sort();
+  };
+  const all = [`dayPlan.${day}`, 'programme', 'rotation', 'week.1'];
+  assert.deepEqual(put({}), all);
+  const but = (k, change) => assert.deepEqual(put(change), all.filter(x => x !== k), k);
+  but('week.1', { week: { 1: ['r2', 'r3'] } });
+  but(`dayPlan.${day}`, { dayPlan: { [day]: ['r3'] } });
+  but('rotation', { rotation: { ...archived.rotation, at: 2 } });
+  but('programme', { programme: { ...archived.programme, saved: { ...archived.programme.saved, week: { 2: ['r3'] } } } });
+  // The pass goes with its loop; a session skipped beside it does not.
+  const pass = { rotation: { ...cur.rotation, sequence: ['r2', 'rest', 'r1', 'r3'] }, queue: { ...cur.queue, ids: ['r1', 'r3'] } };
+  const queued = queue => {
+    const next = { ...clone(cur), ...clone(pass), rotation: { ...pass.rotation, sequence: ['r2', 'rest', 'r3'] }, queue };
+    next.routines[0].archivedAt = NOW;
+    stampPut({ ...clone(cur), ...clone(pass) }, next, { overRead: true, knows: true, now: NOW });
+    assert.ok(next.edited.queue >= NOW);
+    return next.undone.queue?.[1];
+  };
+  assert.equal(queued({ ...pass.queue, ids: ['r3'] }), FOLLOWS);
+  assert.equal(queued({ ...pass.queue, ids: ['r3'], skipped: [{ id: 'r3', at: NOW }] }), undefined);
+});
+
 test('an older app\'s push over the current revision keeps the records and gets its changes stamped', () => {
   const cur = stored();
   const next = clone(cur);

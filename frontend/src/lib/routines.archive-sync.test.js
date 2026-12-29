@@ -7,7 +7,9 @@ import { effectiveRoutineIds } from './history.js'
 import { loopAt, isSimpleSequence, refillAfter, refillIfComplete, saveRotation, segmentAt, sequenceOf } from './rotation.js'
 import { queueOf, queueRemaining } from './queue.js'
 import { mergeStates, stampChange } from './sync-merge.js'
+import { skipSession } from './day-plan.js'
 import { effectiveRoutineIds as apiRoutineIds } from '../../../api/queue.js'
+import { stampPut } from '../../../api/sync-stamps.js'
 
 const TODAY = '2026-10-29'   // a Thursday
 const T0 = new Date(2026, 9, 29, 12).getTime()
@@ -23,6 +25,12 @@ const state = (extra = {}) => ({
 })
 // One change on one device, as the store saves it, `n` ms after noon.
 const does = (S, n, act) => { const prev = clone(S); act(S, { today: TODAY, now: T0 + n }); S._ts = stampChange(prev, S, T0 + n); return S }
+// The same change made by an assistant: over the copy it read, stamped by the server.
+const asked = (S, n, act) => { const next = clone(S); delete next.edited; delete next.undone; act(next, { today: TODAY, now: T0 + n }); delete next.undone; if (S.edited) next.edited = clone(S.edited); if (S.undone) next.undone = clone(S.undone); next._ts = Math.max(T0 + n, S._ts + 1); stampPut(clone(S), next, { overRead: true, knows: true, now: T0 + n }); delete next._unstamped; delete next._prior; return next }
+const marksOf = S => Object.fromEntries(Object.entries(S.undone || {}).filter(([k, m]) => m[2] === S.edited[k]).map(([k, m]) => [k, m.slice(0, 2)]))
+const skips = id => (S, at) => skipSession(S, id, true, at)
+// Every order in which three copies can meet, each meeting from either side.
+const orders = ([a, b, c]) => [[a, b, c], [a, c, b], [b, c, a]].flatMap(([x, y, z]) => [mergeStates(x, y), mergeStates(y, x)].flatMap(m => [mergeStates(m, z), mergeStates(z, m)]))
 const archives = id => (S, at) => archiveRoutine(S, id, at)
 const loops = seq => (S, at) => saveRotation(S, seq, '', at.today, at.now)
 // Two devices from one copy, each with its own change; both ways of merging them, which must agree.
@@ -145,6 +153,37 @@ describe('the days given on the other device', () => {
   })
 })
 
+describe('a choice made with the archiving, and a choice met by two archivings', () => {
+  const week = () => state({ queue: { ids: ['A', 'B', 'C', 'D'], since: T0 - 5000, startsOn: '2026-10-28', label: 'W1' }, week: { 1: ['A', 'B'] }, dayPlan: { '2026-12-31': ['A', 'B'] } })
+  const both = (first, second) => (S, at) => { first(S, at); second(S, at) }
+  const days = v => S => { S.week = { 1: v }; S.dayPlan = { '2026-12-31': v } }
+  it.each([['an assistant, one batch', asked], ['the app, one save', does]])('%s: what was chosen beside the archiving is the later word', (_, by) => {
+    const phone = does(clone(week()), 100, both(skips('C'), days(['A', 'C'])))
+    for (const act of [both(archives('A'), skips('B')), both(skips('B'), archives('A'))]) {
+      const chosen = both(act, days(['D']))
+      const there = by(clone(week()), 200, chosen)
+      for (const m of [mergeStates(phone, there), mergeStates(there, phone)]) {
+        expect(m.queue.ids).toEqual(['B', 'C', 'D'])
+        expect(m.queue.skipped.map(x => x.id)).toEqual(['B'])
+        expect([m.week, m.dayPlan]).toEqual([{ 1: ['D'] }, { '2026-12-31': ['D'] }])
+      }
+      // Two archivings alone are still no choice.
+      const only = by(clone(week()), 200, both(archives('A'), archives('B')))
+      for (const m of [mergeStates(phone, only), mergeStates(only, phone)]) {
+        expect(m.queue.skipped.map(x => x.id)).toEqual(['C'])
+        expect([m.week, m.dayPlan]).toEqual([{ 1: ['C'] }, { '2026-12-31': ['C'] }])
+      }
+    }
+  })
+  it.each([['an assistant', asked], ['the app', does]])('%s: a day planned on one copy stays, whichever two of the three meet first', (_, by) => {
+    const three = [does(clone(week()), 100, days(['A', 'C'])), by(clone(week()), 200, archives('A')), by(clone(week()), 300, archives('B'))]
+    for (const m of orders(three)) {
+      expect([m.week, m.dayPlan]).toEqual([{ 1: ['C'] }, { '2026-12-31': ['C'] }])
+      expect(m.queue.ids).toEqual(['C', 'D'])
+    }
+  })
+})
+
 /* ------------------------------- at random ------------------------------- */
 
 const rng = seed => () => { seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296 }
@@ -158,6 +197,7 @@ const act = {
   date: (iso, v) => S => { const left = planned(S, [].concat(v)); S.dayPlan = { ...S.dayPlan }; if (left.length) S.dayPlan[iso] = Array.isArray(v) ? left : left[0]; else delete S.dayPlan[iso] },
   coach: ids => (S, at) => { const v = planned(S, ids); S.queue = v.length ? { ids: v, since: T0 - 1, startsOn: at.today, label: 'W1' } : null },
   loop: seq => (S, at) => { const v = planned(S, seq); if (v.some(x => x !== 'rest')) saveRotation(S, v, '', at.today, at.now) },
+  batch: (id, skip) => (S, at) => { if (planned(S, [skip]).length && queueOf(S)?.ids.includes(skip)) skipSession(S, skip, true, at); archiveRoutine(S, id, at) },
   train: k => (S, at) => { const ids = queueRemaining(S, at.today); if (ids.length) train(S, ids[k % ids.length], at.today, at.now) },
 }
 const ROUNDS = Number(globalThis.process?.env?.ARCHIVE_ROUNDS) || 300
@@ -165,7 +205,7 @@ const pick = (r, xs) => xs[Math.floor(r() * xs.length)]
 const some = r => ['A', 'B', 'C', 'D'].filter(() => r() < 0.5)
 const planOf = S => ({
   archived: S.routines.filter(isArchived).map(r => r.id), week: S.week, dayPlan: S.dayPlan, sequence: S.rotation?.sequence.length ? S.rotation.sequence : null, at: S.rotation?.sequence.length ? S.rotation.at ?? null : null,
-  queue: !S.queue ? null : { ids: S.queue.ids, startsOn: S.queue.startsOn, label: S.queue.label, since: S.queue.since },
+  queue: !S.queue ? null : { ids: S.queue.ids, startsOn: S.queue.startsOn, label: S.queue.label, since: S.queue.since, skipped: (S.queue.skipped || []).map(x => x.id).filter(id => S.queue.ids.includes(id)) },
 })
 const synced = (one, two) => {
   const m = mergeStates(one, two)
@@ -174,40 +214,49 @@ const synced = (one, two) => {
   return m
 }
 
-describe('at random, two devices against one', () => {
+describe('at random, two or three devices against one', () => {
   const base = () => state({ week: { 1: ['A', 'B'], 3: ['C'], 5: ['A'] }, dayPlan: { '2026-10-20': 'A', '2026-11-05': ['A', 'D'], '2026-11-06': 'B' } })
 
   // One device plans the loop, both plan days and archive: every such action has one meaning, so
   // the merge has to say word for word what one device says after the same actions in their order.
-  it('the merge is what the same actions make on one device', () => {
+  it.each([[2], [3]])('%i devices: the merge is what the same actions make on one, in whatever order they meet', devices => {
     for (let seed = 1; seed <= ROUNDS; seed++) {
       const r = rng(seed), log = []
-      let two = [base(), base()], one = base(), looped = false
+      const two = Array.from({ length: devices }, base)
+      let one = base(), looped = false
       // A second time in and out of the archive is not told from the first by a copy that saw only
       // the first: what that copy planned in between stays, so it is left out here.
       const back = new Set()
       for (let n = 1; n <= 9; n++) {
-        const who = r() < 0.5 ? 0 : 1, S = two[who], roll = r()
+        const who = Math.floor(r() * devices), S = two[who], roll = r()
         const away = S.routines.filter(isArchived).map(x => x.id)
         const id = pick(r, ['A', 'B', 'C', 'D'])
         // Asked for on the device that made it, with what that one offers: one back from the archive
         // elsewhere, not heard of here yet, is not on its list.
-        const [name, ...args] = roll < 0.3 ? ['archive', id] : roll < 0.45 && away.length ? ['unarchive', pick(r, away)]
+        const [name, ...args] = roll < 0.12 && who === 0 && queueOf(S) && !queueOf(S).rotationId && !queueOf(S).ids.some(x => back.has(x)) ? ['batch', id, pick(r, queueOf(S).ids)] : roll < 0.3 ? ['archive', id] : roll < 0.45 && away.length ? ['unarchive', pick(r, away)]
           : roll < 0.65 && who === 0 && !looped ? (looped = true, r() < 0.7 ? ['loop', planned(S, pick(r, SEQS))] : ['coach', planned(S, some(r))])
           : roll < 0.85 ? ['week', pick(r, [1, 3, 5]), planned(S, some(r))] : ['date', pick(r, ['2026-11-05', '2026-11-06', '2026-12-31']), r() < 0.5 && planned(S, [id]).length ? id : planned(S, some(r))]
-        if (name === 'archive' && back.has(id)) continue
+        if (['archive', 'batch'].includes(name) && back.has(id)) continue
         if (name === 'unarchive') back.add(args[0])
         const was = JSON.stringify(planOf(S))
-        does(S, n * 10, act[name](...args))
+        // Some of it asked of an assistant, which the server stamps.
+        const by = r() < 0.4 ? asked : does
+        // The server marks what the app marks (api/sync-stamps.js passWithout mirrors leaveLoop).
+        if (/archive/.test(name)) expect(marksOf(asked(clone(S), n * 10, act[name](...args))), `seed ${seed}: ${JSON.stringify([log, name, args, S.rotation, S.queue])}`).toEqual(marksOf(does(clone(S), n * 10, act[name](...args))))
+        two[who] = by(S, n * 10, act[name](...args))
         // Saved as it was already: no edit, on either.
-        if (JSON.stringify(planOf(S)) === was) continue
+        if (JSON.stringify(planOf(two[who])) === was) continue
         log.push([n, who, name, ...args])
         does(one, n * 10, act[name](...args))
-        if (r() < 0.2) { const m = synced(...two); two = [clone(m), clone(m)]; log.push('sync') }
+        const meet = (i, j) => { const m = synced(two[i], two[j]); two[i] = clone(m); two[j] = clone(m); log.push(['sync', i, j]) }
+        // A copy that has the archive but not yet the way back from it takes the routine off a day a
+        // third one planned since, and that day is not told again: with three, all hear of it at once.
+        if (name === 'unarchive' && devices === 3) { meet(0, 1); meet(1, 2); meet(0, 1) }
+        if (r() < 0.2) { const i = Math.floor(r() * devices); meet(i, (i + 1) % devices) }
       }
-      const m = synced(...two)
-      expect(planOf(m), `seed ${seed}: ${JSON.stringify([log, planOf(m), planOf(one)])}`).toEqual(planOf(one))
-      consistent(m)
+      const all = devices === 2 ? [synced(...two)] : orders(two)
+      for (const m of all) expect(planOf(m), `seed ${seed}: ${JSON.stringify([log, planOf(m), planOf(one)])}`).toEqual(planOf(one))
+      for (const m of all) consistent(m)
     }
   }, 60000 + ROUNDS * 20)
 

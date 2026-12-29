@@ -637,8 +637,61 @@ function keepLaterChoice(cur, next, f) {
 // What an assistant's archiving took out of the plan follows from the archive and is no choice made
 // now: marked as the app marks its own (frontend lib/routines.js markFollowing, sync-merge.js
 // FOLLOWS), so a day a phone planned meanwhile, not synced yet, stays and only the routine comes off
-// it. Only where the write did just that: another change of the same day in it is a choice.
+// it. Only where the write did just that, key by key: what is left is what the archive alone leaves
+// of the stored value. Anything else is a choice (a session skipped in the same batch), and so is
+// what cannot be told from one here (the next round, begun because the archive closed the last).
 export const FOLLOWS = Number.MAX_SAFE_INTEGER;
+const canon = v => JSON.stringify(v ?? null, (k, x) => (isMap(x) ? Object.fromEntries(Object.keys(x).sort().map(y => [y, x[y]])) : x));
+const dayWithout = (v, gone) => {
+  const ids = list([].concat(v ?? [])), left = ids.filter(id => !gone.has(id));
+  return left.length === ids.length ? v : left.length ? left : null;
+};
+const weekWithout = (week, gone) => (isMap(week) ? Object.fromEntries(Object.entries(week).map(([d, v]) => [d, dayWithout(v, gone)]).filter(([, v]) => v != null)) : week);
+const isSimple = xs => !xs.includes('rest') && new Set(xs).size === xs.length;
+// lib/routines.js loopWithout: `at` moves with what went before it, on past a rest day.
+const loopWithout = (rotation, gone) => {
+  if (!isMap(rotation) || !Array.isArray(rotation.sequence) || !rotation.sequence.some(id => gone.has(id))) return rotation;
+  const seq = rotation.sequence, left = seq.filter(id => !gone.has(id));
+  if (!left.some(id => id !== 'rest')) return { ...rotation, sequence: [] };
+  if (!Number.isInteger(rotation.at) || isSimple(seq)) return { ...rotation, sequence: left };
+  let at = seq.slice(0, rotation.at).filter(id => !gone.has(id)).length % left.length;
+  while (left[at] === 'rest') at = (at + 1) % left.length;
+  if (!isSimple(left)) return { ...rotation, sequence: left, at };
+  const { at: _at, ...rest } = rotation;
+  return { ...rest, sequence: [...left.slice(at), ...left.slice(0, at)] };
+};
+// lib/routines.js leaveLoop: the loop and its pass, or a planner's week, without `gone`.
+const passWithout = (S, gone) => {
+  const { rotation, queue: q } = S;
+  if (!isMap(q) || !Array.isArray(q.ids)) return { rotation: loopWithout(rotation, gone), queue: q };
+  const ids = q.ids.filter(id => !gone.has(id));
+  if (!isMap(rotation) || !rotation.id || q.rotationId !== rotation.id || !Array.isArray(rotation.sequence)) {
+    return { rotation: loopWithout(rotation, gone), queue: ids.length === q.ids.length ? q : ids.length ? { ...q, ids } : null };
+  }
+  if (![...rotation.sequence, ...q.ids].some(id => gone.has(id))) return { rotation, queue: q };
+  const looped = !isSimple(rotation.sequence);
+  const { id, sequence, at } = loopWithout(looped ? { ...rotation, at: rotation.at ?? 0 } : { ...rotation, sequence: q.ids }, gone);
+  if (!sequence.length) return { rotation: { ...rotation, sequence }, queue: null, scheduleMode: 'rotation' };
+  const label = q.label || rotation.label || '', simple = isSimple(sequence);
+  let pass = sequence;
+  if (!simple) {
+    let end = at;
+    while (end < sequence.length && sequence[end] !== 'rest' && !sequence.slice(at, end).includes(sequence[end])) end++;
+    pass = sequence.slice(at, end);
+  }
+  const skipped = list(q.skipped).filter(x => pass.includes(x?.id));
+  return {
+    rotation: { id, sequence, label, ...(simple ? {} : { at }) },
+    queue: { ids: pass, since: q.since, startsOn: q.startsOn, label, rotationId: id, ...(q.strict === true ? { strict: true } : {}), ...(skipped.length ? { skipped } : {}) },
+  };
+};
+const without = (S, f, a, gone) => {
+  if (f === 'week' || f === 'dayPlan') return dayWithout(a, gone);
+  if (f === 'queue' || f === 'rotation') return passWithout(S, gone)[f];
+  if (f === 'scheduleMode') return passWithout(S, gone)[f] ?? a;
+  if (f === 'programme' && isMap(a?.saved)) return { ...a, saved: { ...a.saved, week: weekWithout(a.saved.week, gone), rotation: loopWithout(a.saved.rotation, gone) } };
+  return a;
+};
 function markFollowing(cur, next) {
   // One whose day or setting moved on since says nothing any more.
   if (isMap(next.undone)) {
@@ -650,16 +703,14 @@ function markFollowing(cur, next) {
   const moved = [...is].filter(id => !was.has(id)).concat([...was].filter(id => !is.has(id) && list(next.routines).some(r => r?.id === id)));
   if (!moved.length) return;
   const at = (S, f, k) => (k == null ? S[f] : isMap(S[f]) ? S[f][k] : undefined);
-  const marks = {};
+  const gone = new Set(moved), marks = {};
   for (const [key, stamp] of Object.entries(isMap(next.edited) ? next.edited : {})) {
     const base = Number(cur.edited?.[key]) || 0;
     if (Number(stamp) === base) continue;
     const dot = key.indexOf('.'), f = dot < 0 ? key : key.slice(0, dot), k = dot < 0 ? null : key.slice(dot + 1);
     const a = at(cur, f, k), b = at(next, f, k);
-    if (f === 'week' || f === 'dayPlan') {
-      const ids = v => [].concat(v ?? []);
-      if (!ids(a).some(id => moved.includes(id)) || JSON.stringify(ids(a).filter(id => !moved.includes(id))) !== JSON.stringify(ids(b))) continue;
-    } else if (!['queue', 'rotation', 'programme'].includes(f) || !moved.some(id => JSON.stringify(a ?? null).includes(JSON.stringify(id)))) continue;
+    const left = without(cur, f, a, gone);
+    if (canon(left) === canon(a) || canon(left) !== canon(b)) continue;
     const m = cur.undone?.[key];
     marks[key] = [Array.isArray(m) && m[1] === FOLLOWS && Number(m[2]) === base ? m[0] : base, FOLLOWS, Number(stamp)];
   }
