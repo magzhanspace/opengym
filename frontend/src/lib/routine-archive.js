@@ -7,3 +7,13 @@ export const isArchived = r => Number(r?.archivedAt) > 0
 
 /** The routines a list or picker offers, in Plan's order. */
 export const activeRoutines = S => (Array.isArray(S?.routines) ? S.routines : []).filter(r => r && !isArchived(r))
+
+/** Everything that says when a routine is trained, by the keys the sync stamps (sync-merge.js `edited`): { key: json }. */
+export function planByKey(S) {
+  const out = {}
+  for (const f of ['week', 'dayPlan']) for (const [k, v] of Object.entries(S?.[f] || {})) out[`${f}.${k}`] = JSON.stringify(v)
+  for (const f of ['queue', 'rotation', 'scheduleMode', 'programme']) if (S?.[f] != null) out[f] = JSON.stringify(S[f])
+  return out
+}
+/** The keys that differ between two of those. */
+export const movedKeys = (was, is) => [...new Set([...Object.keys(was), ...Object.keys(is)])].filter(k => was[k] !== is[k])

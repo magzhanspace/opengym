@@ -1,6 +1,7 @@
 // The list of routines end to end: a copy, the archive and the order, on the real api.
 import { describe, test, expect, beforeAll, afterAll } from 'vitest'
 import { startServer, HAVE_API, ALL } from './real-server.mjs'
+import { mergeStates, stampChange } from '../../frontend/src/lib/sync-merge.js'
 
 const UID = 'u_templates'
 const at = new Date('2026-10-20T18:00:00').getTime()
@@ -50,7 +51,13 @@ describe.skipIf(!HAVE_API)('copy, archive and order of routines', () => {
     expect(await ai('archive_routine', { routine_id: 'r2', archived: true, expected_revision: dry.revision - 1 })).toMatchObject({ conflict: true, current: { routines: expect.any(Array) } })
     const r = await ai('archive_routine', { routine_id: 'r2', archived: true, expected_revision: dry.revision })
     expect(r).toMatchObject({ saved: true, routine: { archived: true, weekdays: [] } })
-    expect(doc()).toMatchObject({ week: { 1: ['r1'] }, dayPlan: { '2020-01-01': 'r2', '2099-01-02': 'r1' } })
+    expect(doc()).toMatchObject({ week: { 1: ['r1'] }, dayPlan: { '2020-01-01': 'r2', '2099-01-02': ['r1'] } })
+    // A phone that planned a day before this and syncs after it: its day stays, less the routine,
+    // word for word as the same plan archived here, whichever copy the merge starts from.
+    const phone = structuredClone(before), wall = Date.now() - 60000
+    phone.week = { ...phone.week, 1: ['r3', 'r2'] }; phone.dayPlan = { ...phone.dayPlan, '2099-01-02': ['r3', 'r2'] }
+    phone._ts = stampChange(before, phone, wall)
+    for (const m of [mergeStates(phone, doc()), mergeStates(doc(), phone)]) expect(m).toMatchObject({ week: { 1: ['r3'] }, dayPlan: { '2099-01-02': ['r3'] } })
     expect(doc().workouts[0]).toMatchObject({ id: 'w1', routineIds: ['r2'] })
 
     const list = await ai('list_routines')
@@ -125,6 +132,26 @@ describe.skipIf(!HAVE_API)('copy, archive and order of routines', () => {
     expect(plan.weekdays[wd.getDay()].routine_ids).toEqual(['r2'])
     await srv.appSave(UID, s => { s.week = own.week; s.dayPlan = own.dayPlan })
     await ai('archive_routine', { routine_id: 'r1', archived: false })
+  })
+
+  test('archive_routine: a day whose plan stays as it was is not listed, and one back from the archive is on no hidden day', async () => {
+    const own = doc()
+    // r1 of the round is done; without r2 the round is complete, which takes r1's used-up pin along.
+    await srv.appSave(UID, s => {
+      Object.assign(s, { week: {}, dayPlan: { '2099-12-30': ['r1', 'r3'] }, scheduleMode: 'rotation', rotation: { id: 'L', sequence: ['r1', 'r2'], label: '' },
+        queue: { ids: ['r1', 'r2'], since: 1000, startsOn: '2026-10-19', label: '', rotationId: 'L' }, programme: null })
+      s.workouts = [...s.workouts, { ...s.workouts[0], id: 'w-r1', name: 'Push', routineIds: ['r1'], d: '2026-10-21', start: at + 864e5, end: at + 9e7 }]
+      s.workouts[0].start = 10; s.workouts[0].d = '2026-10-01'
+    })
+    const dry = await ai('archive_routine', { routine_id: 'r2', archived: true, dry_run: true })
+    expect(dry.changed.map(c => c.what)).toContain('archived')
+    for (const c of dry.changed) expect(c.after, JSON.stringify(c)).not.toEqual(c.before)
+    await srv.appSave(UID, s => { for (const k of ['scheduleMode', 'rotation', 'queue', 'programme']) s[k] = own[k] ?? null; s.week = { 1: ['r1', 'r3'], 5: ['r1'] }; s.dayPlan = { '2020-01-01': 'r1', '2099-12-31': 'r1' }; s.routines.find(r => r.id === 'r1').archivedAt = 5 })
+    const back = await ai('archive_routine', { routine_id: 'r1', archived: false })
+    expect(back.changed).toEqual([{ what: 'archived', before: true, after: false }, { what: 'weekdays', before: ['monday', 'friday'], after: [] }])
+    expect(doc()).toMatchObject({ week: { 1: ['r3'] }, dayPlan: { '2020-01-01': 'r1' } })
+    expect(doc().dayPlan['2099-12-31']).toBeUndefined()
+    await srv.appSave(UID, s => { s.week = own.week; s.dayPlan = own.dayPlan; s.workouts = own.workouts })
   })
 
   test('a routine of the running programme stays', async () => {

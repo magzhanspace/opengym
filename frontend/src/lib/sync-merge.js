@@ -84,6 +84,10 @@ import { mergeAdvent } from './advent-merge.js'
 import { mergeChallenges } from './challenges.js'
 import { goneKeys, noteGone, mergeDay, dailyModeOf, settleAll } from './weigh-ins.js'
 import { applyExerciseMerges } from './exercise-merge.js'
+import { isArchived, movedKeys, planByKey } from './routine-archive.js'
+import { settleArchive, stampSettled } from './routines.js'
+import { settlePass } from './rotation.js'
+import { todayISO } from './format.js'
 
 const clone = o => JSON.parse(JSON.stringify(o))
 const list = v => (Array.isArray(v) ? v : [])
@@ -360,7 +364,18 @@ const undoOf = (marks, k, at) => {
 // An Undo and a change made on the removal can carry the same stamp when both clocks were lifted
 // from the removal's (stampChange: one past the highest stamp). The Undo wins that tie, whichever
 // copy is first: a first-wins tie kept a different value on each device, for good.
+//
+// What archiving took out of the plan is marked the same way, open at the end (routines.js
+// markFollowing): it follows from the archive and is no choice made then, so it counts as old as the
+// value it started from, and any choice made since then on the other side is the later one.
+export const FOLLOWS = Number.MAX_SAFE_INTEGER
 function undoPick(tx, ux, ty, uy) {
+  const fx = Number(ux?.[1]) === FOLLOWS, fy = Number(uy?.[1]) === FOLLOWS
+  if (fx || fy) {
+    const ex = fx ? Number(ux[0]) : tx, ey = fy ? Number(uy[0]) : ty
+    const side = (ex - ey) || (tx - ty)
+    return side > 0 ? ['x', tx > ty ? tx : ty + 1] : side < 0 ? ['y', ty > tx ? ty : tx + 1] : ['', tx]
+  }
   if (tx > ty) return ux && ty > Number(ux[0]) && ty < Number(ux[1]) ? ['y', tx + 1] : ['x', tx]
   if (ty > tx) return uy && tx > Number(uy[0]) && tx < Number(uy[1]) ? ['x', ty + 1] : ['y', ty]
   return ux && !uy ? ['x', tx] : uy && !ux ? ['y', ty] : ['', tx]
@@ -814,15 +829,15 @@ export function mergeEdits(a, b) {
  */
 function applyEdits(out, n, o) {
   const en = isMap(n.edited) ? n.edited : {}, eo = isMap(o.edited) ? o.edited : {}
-  const bumps = {}
+  const bumps = {}, given = {}
   for (const k of new Set([...Object.keys(en), ...Object.keys(eo)])) {
     const tn = Number(en[k]) || 0, to = Number(eo[k]) || 0
     const un = undoOf(n.undone, k, tn), uo = undoOf(o.undone, k, to)
     if (tn === to && !un === !uo) continue
     // An Undo's marker can hand the field to the side whose stamp is older (see "Undo" above).
     const [side, at] = undoPick(tn, un, to, uo)
-    if (at > Math.max(tn, to)) bumps[k] = at
     const src = side === 'y' ? o : n
+    if (at > Math.max(tn, to)) { bumps[k] = at; given[k] = chosenAt(src, k) }
     const dot = k.indexOf('.')
     if (dot < 0) {
       if (OWN_MERGE.has(k) || PER_KEY.has(k)) continue
@@ -835,7 +850,35 @@ function applyEdits(out, n, o) {
     const into = isMap(out[f]) ? out[f] : (out[f] = {})
     if (s in from) into[s] = clone(from[s]); else delete into[s]
   }
-  return bumps
+  return { bumps, given }
+}
+/**
+ * Routines that came back from the archive on one copy while the other knew nothing of it. Coming back
+ * puts a routine on no day (routines.js unarchiveRoutine), so what the other copy had it planned on
+ * before that moment goes too: `[{ id, since, may }]`, `may(...keys)` true where the merge took such
+ * a plan. What was planned after a coming back the other copy did see stays, and an Undo of the
+ * archiving is no coming back. `chosen` is applyEdits' `given`.
+ */
+function cameBack(out, n, o, chosen) {
+  return list(out.routines).flatMap(r => {
+    const since = fieldTime(r, 'archivedAt')
+    if (!since || isArchived(r) || r._u?.archivedAt) return []
+    const rn = list(n.routines).find(x => x?.id === r.id), ro = list(o.routines).find(x => x?.id === r.id)
+    const tn = fieldTime(rn, 'archivedAt'), to = fieldTime(ro, 'archivedAt')
+    if (!rn || !ro || tn === to) return []
+    const [there, other, seen] = tn > to ? [n, ro, to] : [o, rn, tn]
+    const old = k => {
+      const at = chosen[k] ?? chosenAt(out, k)
+      return !same(editedValue(out, k), editedValue(there, k)) && at !== null && at < since && !(seen && !isArchived(other) && at >= seen)
+    }
+    const kept = new Set(Object.entries(planByKey(out)).filter(([k, v]) => v.includes(JSON.stringify(r.id)) && !old(k)).map(([k]) => k))
+    return [{ id: r.id, since, may: (...keys) => !keys.some(k => kept.has(k)) }]
+  })
+}
+/** When the value of a setting or plan day was chosen: its stamp, or that of the value it follows from (FOLLOWS). Null when nothing says. */
+function chosenAt(S, k) {
+  const at = Number(S?.edited?.[k]) || 0, u = undoOf(S?.undone, k, at)
+  return Number(u?.[1]) === FOLLOWS ? Number(u[0]) || 0 : at || null
 }
 
 // `prefer` names the side whose settings, plan and per-exercise config win regardless of `_ts`:
@@ -982,8 +1025,10 @@ export function mergeStates(a0, b0, { prefer } = {}) {
   }
   // Each stamped setting and plan day from the copy that changed it last (the `edited` section
   // above). `prefer` (sign-in) keeps the preferred side's, stamps and all.
+  let chosen = {}
   if (!prefer) {
-    const bumps = applyEdits(out, n, o)
+    const { bumps, given } = applyEdits(out, n, o)
+    chosen = given
     const edited = mergeEdits(n.edited, o.edited)
     if (edited) { Object.assign(edited, bumps); out.edited = edited } else delete out.edited
     // An Undo's markers that still describe the merged stamp of their setting.
@@ -1025,7 +1070,27 @@ export function mergeStates(a0, b0, { prefer } = {}) {
   // An exercise merged into another on either copy (#656, lib/exercise-merge.js exMerged): what
   // the other copy still logged against it moves over too.
   applyExerciseMerges(out)
+  // A loop and its pass that came from two copies fit each other again, and a routine archived on
+  // either copy is off the plan the other one made meanwhile (lib/routines.js settleArchive).
+  if (!prefer) settling(out, () => ownPass(out, n, o))
+  settleArchive(out, { back: prefer ? [] : cameBack(out, n, o, chosen) })
+  settling(out, now => settlePass(out, todayISO(), now))
   return out
+}
+// What the merge puts right in the loop by itself is stamped as settled, and dated by the plan's own
+// stamps, so every device that meets the same two copies ends with the same loop.
+function settling(S, run) {
+  const was = planByKey(S), ed = S.edited || {}
+  run(Math.max(Number(ed.queue) || 0, Number(ed.rotation) || 0) || Number(S._ts) || Date.now())
+  stampSettled(S, movedKeys(was, planByKey(S)))
+}
+// A loop from one copy whose pass lost to the other copy's, which had another loop or none left: it
+// goes on with the pass it had. A planner's week and a loop switched off (Fixed week) stay as merged.
+function ownPass(out, n, o) {
+  const id = out.rotation?.id, q = out.queue
+  if (!id || (q ? !q.rotationId || q.rotationId === id : out.scheduleMode === 'week')) return
+  const own = [n, o].find(c => c.queue?.rotationId === id && same(c.rotation, out.rotation))
+  if (own) out.queue = clone(own.queue)
 }
 
 /**

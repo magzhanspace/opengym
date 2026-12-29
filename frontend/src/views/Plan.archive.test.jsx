@@ -61,6 +61,42 @@ describe('Plan: archived routines', () => {
     expect(S().week).toEqual({ 3: ['a'] })
   })
 
+  it('brought back, it is on no day a device without the archive had given it', () => {
+    act(() => useStore.setState(s => ({ S: { ...s.S, routines: s.S.routines.map(r => (r.id === 'b' ? { ...r, archivedAt: 5 } : r)), dayPlan: { '2020-01-01': 'b', '2999-01-01': 'b', '2999-01-02': ['a', 'b'] } } })))
+    click(host.querySelector('.plan-archive .plan-folder'))
+    click(button('Bring back Pull'))
+    expect(S().week).toEqual({ 3: ['a'] })
+    expect(S().dayPlan).toEqual({ '2020-01-01': 'b', '2999-01-02': ['a'] })
+  })
+
+  it('a copy with a hidden day is put right as it enters the store', () => {
+    act(() => useStore.setState(s => ({ S: { ...s.S, routines: s.S.routines.map(r => (r.id === 'b' ? { ...r, archivedAt: 5 } : r)) } })))
+    act(() => useStore.getState().update(s => { s.restSec = 100 }))
+    expect(S().week).toEqual({ 3: ['a'] })
+  })
+
+  it('an Undo of the archiving keeps the days another device gave it meanwhile', () => {
+    toArchive('Pull')
+    act(() => useUI.getState().runToastAction())
+    const r = S().routines[1]
+    expect(r.archivedAt).toBeUndefined()
+    expect(r._u.archivedAt).toEqual([0, expect.any(Number), r._f.archivedAt])
+  })
+
+  it('the way to the weekly volume is there only while Stats has that card', () => {
+    localStorage.setItem('gym_plan_view', 'schedule')
+    const shown = extra => {
+      act(() => root.unmount()); root = createRoot(host)
+      useStore.setState(s => ({ S: { ...s.S, workouts: [], ...extra } }))
+      act(() => root.render(<Plan />))
+      return !!host.querySelector('.plan-link')
+    }
+    expect(shown({})).toBe(true)
+    const away = S().routines.map(r => ({ ...r, archivedAt: 5 }))
+    expect(shown({ routines: away })).toBe(false)
+    expect(shown({ routines: away, workouts: [{ id: 'w', d: '2026-01-01', start: 1, routineIds: ['a'], entries: [] }] })).toBe(true)
+  })
+
   it('says why a routine of the running programme cannot go', () => {
     act(() => useStore.getState().update(s => {
       s.programmes = { P: { id: 'P', name: 'Block', at: 1, days: { 1: ['a'] }, weeks: [{}] } }

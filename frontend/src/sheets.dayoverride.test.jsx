@@ -197,7 +197,7 @@ describe('Day sheet list in a coach week', () => {
       click(btn(renderTop(), 'Skip US W1 D2'))
       const S = () => useStore.getState().S
       expect(S().queue.since).toBeGreaterThan(SINCE)
-      expect(S().dayPlan).toEqual({ [daysFromToday(3)]: 'own' })
+      expect(S().dayPlan).toEqual({ [daysFromToday(3)]: ['own'] })
       act(() => useUI.getState().runToastAction())
       expect([S().queue, S().rotation, S().dayPlan]).toEqual([own.queue, own.rotation, own.dayPlan])
     } finally { useStore.setState(s => ({ S: { ...s.S, rotation: null } })) }

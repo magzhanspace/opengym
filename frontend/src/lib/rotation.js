@@ -101,9 +101,13 @@ export function segmentAt(seq, at = 0) {
   return { start, ids, rest, next: k }
 }
 
-/** Workouts that could have credited `q`'s pass: dated on/after its startsOn, matching one of its ids. */
+/**
+ * Workouts that could have credited `q`'s pass: matching one of its ids, dated on/after its startsOn
+ * or started at/after its `since` (the done rule's clock has no date bound: a session trained on a
+ * rest day before the pass begins, on another device, counts for it).
+ */
 const creditWindow = (s, q) => (s.workouts || [])
-  .filter(w => String(w.d || '') >= q.startsOn && routineIdsOf(w).some(id => q.ids.includes(id)))
+  .filter(w => (String(w.d || '') >= q.startsOn || (q.since > 0 && (w.start ?? 0) >= q.since)) && routineIdsOf(w).some(id => q.ids.includes(id)))
 
 /**
  * `now`, or later still when a workout already in the credit window would otherwise re-credit
@@ -133,6 +137,34 @@ const sweepPins = (s, ids, today) => {
 const keptOf = (prev, ids) => {
   const skipped = (Array.isArray(prev?.skipped) ? prev.skipped : []).filter(x => ids.includes(x?.id))
   return { ...(prev?.strict === true ? { strict: true } : {}), ...(skipped.length ? { skipped } : {}) }
+}
+
+/**
+ * The loop and its running pass sync as two settings, so after a merge they can come from two
+ * devices: a pass of a loop edited meanwhile, or of one another device's loop replaced. Such a pass
+ * would never refill (refillAfter) and the loop would stop there, so it is brought in line the way
+ * the editor's next save does it. Left alone: a pass that fits, no pass, a planner's queue (no
+ * `rotationId`). Returns true when it changed the pass.
+ */
+export function settlePass(s, today = todayISO(), now = Date.now()) {
+  if (!s?.rotation?.id || !Array.isArray(s.rotation.sequence) || !s.queue?.rotationId || !Array.isArray(s.queue.ids)) return false
+  const seq = sequenceOf(s), q = queueOf(s), simple = isSimpleSequence(seq)
+  if (!seq.length) {
+    // Emptied on one device: no loop, no pass (Plan's editor, stopPass).
+    if (!q || q.rotationId !== s.rotation.id) return false
+    s.queue = null
+    return true
+  }
+  if (q && q.rotationId === s.rotation.id) {
+    const ids = simple ? null : segmentAt(seq, loopAt(s)).ids
+    if (simple ? isCircular(q.ids, seq) : ids.length === q.ids.length && ids.every((id, i) => id === q.ids[i])) return false
+  }
+  // The days its sessions were given stay: nobody took them off, the two copies only met.
+  const days = s.dayPlan
+  s.dayPlan = { ...days }
+  saveRotation(s, seq, s.rotation.label || '', today, now)
+  s.dayPlan = days
+  return true
 }
 
 /** Settings → Rotation with a saved rotation and no queue. False when nothing valid is left to start. */

@@ -36,7 +36,7 @@ describe.skipIf(!HAVE_API)('a batch over the list of routines', () => {
     expect(stored().routines.map(x => x.name)).toEqual(['Legs', 'Push', 'Push light', 'Pull'])
     expect(r.operations[0].routine).toEqual({ id: stored().routines[2].id, name: 'Push light' })
     expect(r.changed.filter(c => c.operation === 2).map(c => c.what)).toEqual(['archived', 'weekdays', 'day', 'day'])
-    expect(stored()).toMatchObject({ week: { 1: ['r1'], 3: ['r3'] }, dayPlan: { '2099-01-02': 'r1' } })
+    expect(stored()).toMatchObject({ week: { 1: ['r1'], 3: ['r3'] }, dayPlan: { '2099-01-02': ['r1'] } })
     for (const { tool, params } of OPS) expect(await one(tool, params), tool).toMatchObject({ saved: true })
     expect(says(stored())).toEqual(says(stored('u_one')))
 

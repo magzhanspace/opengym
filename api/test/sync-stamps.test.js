@@ -12,7 +12,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { boundPort } from './helpers.mjs';
-import { stampPut } from '../sync-stamps.js';
+import { FOLLOWS, stampPut } from '../sync-stamps.js';
 
 const clone = v => JSON.parse(JSON.stringify(v));
 const NOW = 1_800_000_000_000;
@@ -22,6 +22,31 @@ const stored = () => ({
   routines: [{ id: 'r1', name: 'Push', ex: [], _ts: NOW - 9000 }, { id: 'r2', name: 'Pull', ex: [], _ts: NOW - 9000 }],
   favEx: ['bench'],
   deleted: { workouts: { w9: NOW - 4000 } }, edited: { restSec: NOW - 4000 },
+});
+
+test('what an assistant\'s archiving takes off the plan is marked as following from it, its own choices are not', () => {
+  const cur = { ...stored(), week: { 1: ['r1', 'r2'], 3: ['r1'], 5: ['r2'] }, dayPlan: { '2026-12-31': ['r1', 'r2'] }, queue: { ids: ['r1', 'r2'] }, edited: { 'week.1': NOW - 4000 } };
+  const next = clone(cur);
+  next.routines[1].archivedAt = NOW;
+  next.week = { 1: ['r1'], 3: ['r1', 'r1x'] };
+  next.dayPlan = { '2026-12-31': ['r1'] };
+  next.queue = { ids: ['r1'] };
+  next.restSec = 60;
+  stampPut(cur, next, { overRead: true, knows: true, now: NOW });
+  assert.deepEqual(next.undone, {
+    'week.1': [NOW - 4000, FOLLOWS, next.edited['week.1']], 'week.5': [0, FOLLOWS, next.edited['week.5']],
+    'dayPlan.2026-12-31': [0, FOLLOWS, next.edited['dayPlan.2026-12-31']], queue: [0, FOLLOWS, next.edited.queue],
+  });
+  // The next one archived still counts from the value the first started from.
+  const more = clone(next);
+  more.routines[0].archivedAt = NOW + 10;
+  more.week = { 3: ['r1', 'r1x'] };
+  stampPut(next, more, { overRead: true, knows: true, now: NOW + 10 });
+  assert.deepEqual(more.undone['week.1'], [NOW - 4000, FOLLOWS, more.edited['week.1']]);
+  // An older app, or a write with nothing archived, marks nothing.
+  const plain = clone(cur); plain.week = { 1: ['r1'] };
+  stampPut(cur, plain, { overRead: true, knows: true, now: NOW });
+  assert.equal(plain.undone, undefined);
 });
 
 test('an older app\'s push over the current revision keeps the records and gets its changes stamped', () => {

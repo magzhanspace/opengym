@@ -1,5 +1,5 @@
 // A copy, the archive and the order of routines (lib/routines.js), as Plan and the MCP server use them.
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { archiveRoutine, duplicateRoutine, reorderRoutines, unarchiveRoutine } from './routines.js'
 import { activeRoutines, isArchived } from './routine-archive.js'
 import { effectiveRoutineIds } from './history.js'
@@ -54,7 +54,7 @@ describe('archiveRoutine', () => {
     const r = archiveRoutine(S, 'B', at)
     expect(r).toMatchObject({ changed: true, weekdays: [4, 5], dates: ['2026-10-30', '2026-11-02'], loop: false })
     expect(S.week).toEqual({ 1: ['A'], 4: ['A'] })
-    expect(S.dayPlan).toEqual({ '2026-10-20': 'B', '2026-11-02': 'C', '2026-11-03': 'C' })
+    expect(S.dayPlan).toEqual({ '2026-10-20': 'B', '2026-11-02': ['C'], '2026-11-03': 'C' })
     expect(S.routines.find(x => x.id === 'B')).toEqual({ ...state().routines[1], archivedAt: now })
     expect(ids(S)).toEqual(['A', 'C', 'D'])
     expect(S.workouts).toEqual(state().workouts)
@@ -130,7 +130,7 @@ describe('archiveRoutine', () => {
       archiveRoutine(S, 'B', at)
       expect(S.rotation).toMatchObject({ sequence: ['A', 'rest', 'C', 'rest', 'D'], at: 2 })
       expect(S.queue).toMatchObject({ ids: ['C'], since: now - 1000 })
-      expect(S.dayPlan).toEqual({ '2026-11-01': 'D', '2026-11-02': 'C' })
+      expect(S.dayPlan).toEqual({ '2026-11-01': ['D'], '2026-11-02': 'C' })
     })
     it('the whole running segment gone: the next one, not the first', () => {
       const S = loop(['A', 'rest', 'B', 'rest', 'C'], 2, ['B'])
@@ -171,6 +171,9 @@ describe('archiveRoutine', () => {
   })
 
   describe('planned on another device meanwhile', () => {
+    // The merge asks the device's clock for the day.
+    beforeEach(() => { vi.useFakeTimers({ now }) })
+    afterEach(() => { vi.useRealTimers() })
     // One device archives, the other plans the same routine; the merge keeps both.
     const merged = (base, plan) => {
       const mine = structuredClone({ ...base, _ts: 1000 }), theirs = structuredClone({ ...base, _ts: 1000 }), from = structuredClone(mine)
@@ -180,22 +183,24 @@ describe('archiveRoutine', () => {
       expect(isArchived(out.routines[0])).toBe(true)
       return out
     }
-    it('it is on no day from today on, and a past date keeps it', () => {
+    it('it is on no day from today on, and a past date keeps it, back from the archive too', () => {
       const S = merged(state({ week: {}, dayPlan: {} }), s => { s.dayPlan = { '2026-10-20': 'A', '2026-10-29': 'A', '2026-11-05': 'A', '2026-11-06': ['A', 'C'] }; s.week = { 1: ['A', 'B'], 5: ['A'] } })
-      expect(S.dayPlan['2026-11-05']).toBe('A')
+      expect(S.dayPlan).toEqual({ '2026-10-20': 'A', '2026-11-06': ['C'] })
+      expect(S.week).toEqual({ 1: ['B'] })
       expect(['2026-10-20', '2026-10-29', '2026-11-05', '2026-11-06', '2026-11-02', '2026-11-13'].map(d => effectiveRoutineIds(S, d, TODAY))).toEqual([['A'], [], [], ['C'], ['B'], []])
       expect(overrideOn(S, '2026-11-05', TODAY)).toBeNull()
       expect(weekTally(S, TODAY).planned).toBe(1)
       expect(loadOfWeeklyPlan(S)).toEqual(loadOfWeeklyPlan({ ...S, week: { 1: ['B'] } }))
       expect(buildPlanBundle(S, '').week).toEqual({ 1: ['B'] })
-      // Back from the archive the day it was given counts again.
-      unarchiveRoutine(S, 'A')
-      expect(effectiveRoutineIds(S, '2026-11-05', TODAY)).toEqual(['A'])
+      unarchiveRoutine(S, 'A', at)
+      expect(['2026-10-20', '2026-10-29', '2026-11-05', '2026-11-06', '2026-11-02', '2026-11-13'].map(d => effectiveRoutineIds(S, d, TODAY))).toEqual([['A'], [], [], ['C'], ['B'], []])
     })
     it('it is no session of the coach week or the loop, which runs on without it', () => {
       const S = merged(state({ week: {}, dayPlan: {}, workouts: [] }), s => { s.queue = { ids: ['A', 'B'], since: now, startsOn: TODAY, label: 'W1' } })
       expect(queueOf(S).ids).toEqual(['B'])
       expect(effectiveRoutineIds(S, TODAY, TODAY)).toEqual(['B'])
+      unarchiveRoutine(S, 'A', at)
+      expect(queueOf(S).ids).toEqual(['B'])
       const L = merged(state({ week: {}, dayPlan: {}, workouts: [] }), s => { saveRotation(s, ['A', 'rest', 'B', 'C', 'rest', 'D'], '', TODAY, now); s.rotation.at = 2; s.queue = { ...s.queue, ids: ['B', 'C'] } })
       expect(sequenceOf(L)).toEqual(['rest', 'B', 'C', 'rest', 'D'])
       expect(segmentAt(sequenceOf(L), loopAt(L)).ids).toEqual(['B', 'C'])

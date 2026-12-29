@@ -615,6 +615,38 @@ function keepLaterChoice(cur, next, f) {
   }
 }
 
+// What an assistant's archiving took out of the plan follows from the archive and is no choice made
+// now: marked as the app marks its own (frontend lib/routines.js markFollowing, sync-merge.js
+// FOLLOWS), so a day a phone planned meanwhile, not synced yet, stays and only the routine comes off
+// it. Only where the write did just that: another change of the same day in it is a choice.
+export const FOLLOWS = Number.MAX_SAFE_INTEGER;
+function markFollowing(cur, next) {
+  // One whose day or setting moved on since says nothing any more.
+  if (isMap(next.undone)) {
+    for (const [k, m] of Object.entries(next.undone)) if (m?.[1] === FOLLOWS && Number(m[2]) !== Number(next.edited?.[k])) delete next.undone[k];
+    if (!Object.keys(next.undone).length) delete next.undone;
+  }
+  const away = S => new Set(list(S.routines).filter(r => Number(r?.archivedAt) > 0).map(r => r.id));
+  const was = away(cur), is = away(next);
+  const moved = [...is].filter(id => !was.has(id)).concat([...was].filter(id => !is.has(id) && list(next.routines).some(r => r?.id === id)));
+  if (!moved.length) return;
+  const at = (S, f, k) => (k == null ? S[f] : isMap(S[f]) ? S[f][k] : undefined);
+  const marks = {};
+  for (const [key, stamp] of Object.entries(isMap(next.edited) ? next.edited : {})) {
+    const base = Number(cur.edited?.[key]) || 0;
+    if (Number(stamp) === base) continue;
+    const dot = key.indexOf('.'), f = dot < 0 ? key : key.slice(0, dot), k = dot < 0 ? null : key.slice(dot + 1);
+    const a = at(cur, f, k), b = at(next, f, k);
+    if (f === 'week' || f === 'dayPlan') {
+      const ids = v => [].concat(v ?? []);
+      if (!ids(a).some(id => moved.includes(id)) || JSON.stringify(ids(a).filter(id => !moved.includes(id))) !== JSON.stringify(ids(b))) continue;
+    } else if (!['queue', 'rotation', 'programme'].includes(f) || !moved.some(id => JSON.stringify(a ?? null).includes(JSON.stringify(id)))) continue;
+    const m = cur.undone?.[key];
+    marks[key] = [Array.isArray(m) && m[1] === FOLLOWS && Number(m[2]) === base ? m[0] : base, FOLLOWS, Number(stamp)];
+  }
+  if (Object.keys(marks).length) next.undone = { ...(isMap(next.undone) ? next.undone : {}), ...marks };
+}
+
 /**
  * PUT /api/data's stamping (see the top of this file). With `report`, `report.changed` says whether
  * the document stored differs from what a writer that does not stamp sent, beyond stamps: a field
@@ -663,6 +695,7 @@ export function stampPut(cur, next, { overRead = false, stamped = false, knows =
       const rec = ownRecord(next, NaN, prevOwn, prevOwn.fp);
       if (rec) next._unstamped = rec;
     }
+    if (!stamped && knows && overRead) markFollowing(cur, next);
     keepLaterChoice(cur, next, 'bodyNotes');
     if (!stamped && isMap(next.coach) && isMap(cur.coach)) next.coach = mergeCoach(next.coach, cur.coach);
     if (isMap(next.challenges) && isMap(cur.challenges)) next.challenges = mergeChallenges(next.challenges, cur.challenges);
