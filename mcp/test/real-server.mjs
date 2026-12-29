@@ -92,13 +92,13 @@ export async function startServer(docs, env = {}, { api = API, dir: kept = null 
 }
 
 /** A phone with openGym open: it shows `S.active`, waits on the live channel, applies and answers. */
-export function phone(server, uid, S, { device = 'phone-0001', apply }) {
+export function phone(server, uid, S, { device = 'phone-0001', apply, snapshot = sessionSnapshot }) {
   const hang = new AbortController()
   const p = {
     S, focus: [], srev: 0, stopped: false, seen: new Set(), notices: [],
     async report(acks) {
       const A = p.S.active
-      const r = await server.app(uid, 'PUT', '/api/live-session', { device, sessionId: A?.id || null, session: A ? { ...sessionSnapshot(p.S), ...(A.timer !== undefined ? { timer: A.timer } : {}) } : null, ...(acks ? { acks } : {}) })
+      const r = await server.app(uid, 'PUT', '/api/live-session', { device, sessionId: A?.id || null, session: A ? { ...snapshot(p.S), ...(A.timer !== undefined ? { timer: A.timer } : {}) } : null, ...(acks ? { acks } : {}) })
       if (r.status !== 200) throw new Error('live-session: ' + JSON.stringify(r))
       p.srev = r.body.srev
       await take(r.body.batches)

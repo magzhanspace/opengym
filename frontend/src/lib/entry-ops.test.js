@@ -147,6 +147,35 @@ describe('every shape of set', () => {
   })
 })
 
+describe('sets done by the metre', () => {
+  const SLED = 'cx-sled', target = { id: SLED, mode: 'distance', sets: 2, m: 40, weight: 80 }
+  const Own = { unit: 'kg', workouts: [], routines: [], exWeights: {}, customEx: [{ id: SLED, n: 'Own sled', bp: 'upper legs', custom: true, ds: 1 }] }
+  const go = (w, ops, ctx) => applyEntryOps(Own, w, ops, ctx)
+  const day = () => ({ id: 'w1', d: '2026-03-01', start: 1, end: 2, entries: [{ id: SLED, eid: 'a', target, sets: [{ sid: 'x', m: 40, w: 80, done: true }] }] })
+  const first = (w, op) => go(w, [op]).problems[0]
+  it('are changed and added in metres, whole and at least one, with the weight', () => {
+    const w = day(), r = go(w, [{ op: 'set_update', eid: 'a', sid: 'x', metres: 62.4, weight: 90 }, { op: 'set_add', eid: 'a' }, { op: 'set_add', eid: 'a', metres: 15 }])
+    expect(r.problems).toEqual([])
+    expect(w.entries[0].sets.map(s => [s.m, s.w, s.done])).toEqual([[62, 90, true], [62, 90, true], [15, 90, true]])
+    expect(r.changes[0]).toMatchObject({ what: expect.stringMatching(/, metres$/), before: 40, after: 62 })
+    for (const metres of [0, -5, 100001, '40', null]) expect(first(day(), { op: 'set_update', eid: 'a', sid: 'x', metres })).toMatchObject({ code: 'invalid', field: 'operations[0].metres' })
+  })
+  it('take no reps, seconds or effort, and other sets take no metres', () => {
+    for (const k of ['reps', 'seconds', 'rir', 'minutes']) expect(first(day(), { op: 'set_update', eid: 'a', sid: 'x', [k]: 5 })).toMatchObject({ code: 'wrong-mode', hint: 'its sets take metres and weight' })
+    const reps = { ...day(), entries: [{ id: SLED, eid: 'a', target: { id: SLED }, sets: [{ sid: 'x', w: 80, r: 10, done: true }] }] }
+    expect(first(reps, { op: 'set_update', eid: 'a', sid: 'x', metres: 40 })).toMatchObject({ code: 'wrong-mode', hint: expect.stringMatching(/add it again with metres/) })
+  })
+  it('an exercise is added with its metres, never with made up ones', () => {
+    const w = day(), add = (ref, sets) => ({ op: 'exercise_add', exercise: ref, sets })
+    expect(go(w, [add(SLED, [{ metres: 20, weight: 60 }, { metres: 10, type: 'warmup' }]), add('0025', [{ metres: 30 }])]).problems).toEqual([])
+    expect(w.entries.slice(1).map(e => [e.target.mode, e.sets.map(s => s.m)])).toEqual([['distance', [10, 20]], ['distance', [30]]])
+    expect(first(day(), add(SLED, [{ weight: 60 }]))).toMatchObject({ field: 'operations[0].sets[0].metres', problem: 'metres missing' })
+    expect(first(day(), add(SLED, [{ weight: 60, reps: 8 }]))).toMatchObject({ code: 'wrong-mode' })
+    expect(first(day(), add('0025', [{ metres: 30 }, { reps: 8 }]))).toMatchObject({ code: 'wrong-mode' })
+    expect(first(day(), add('3666', [{ metres: 30 }]))).toMatchObject({ code: 'wrong-mode' })
+  })
+})
+
 describe('exercises of a saved workout', () => {
   it('a replacement keeps the sets as they were done', () => {
     const w = saved([{ id: '2265', note: 'seat 4', rid: 'r1', brand: 'X', media: [{ hash: 'h' }], sets: rows([55, 5], [55, 8], [55, 4]), target: { id: '2265', mode: 'reps', sets: 3, reps: 8, subs: ['0025'] } }])

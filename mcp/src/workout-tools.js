@@ -157,12 +157,12 @@ export const deleteWorkout = {
    gets later is never dropped in silence. */
 const SAYS = {
   sides: 'reps per side', drops: 'drop sets and rest-pause', type: 'drop sets and rest-pause', clusters: 'drop sets and rest-pause', cluster: 'drop sets and rest-pause',
-  m: 'metres', tempo: 'tempo', restSec: 'rest per set', note: 'notes on a set', tag: 'tags on a set', media: 'photos and videos', bands: 'bands', level: 'machine level',
+  tempo: 'tempo', restSec: 'rest per set', note: 'notes on a set', tag: 'tags on a set', media: 'photos and videos', bands: 'bands', level: 'machine level',
   sg: 'supersets', noProg: 'not counted for progression', excludeFromProgression: 'not counted for progression', notePin: 'a pinned note', hr: 'heart rate', circuits: 'circuits',
 }
 // What log_workout takes, what it works out itself, and what only the running session or the sync needed.
 const CARRIED = {
-  set: new Set(['w', 'r', 'sec', 'min', 'speed', 'incline', 'km', 'rir', 'rpe', 'failure', 'done', 'sid', 'at', 'eat', 'weightOrigin']),
+  set: new Set(['w', 'r', 'sec', 'm', 'min', 'speed', 'incline', 'km', 'rir', 'rpe', 'failure', 'done', 'sid', 'at', 'eat', 'weightOrigin']),
   entry: new Set(['id', 'sets', 'note', 'brand', 'topW', 'target', 'eid', 'rid', 'planned', 'muscleSnapshot']),
   workout: new Set(['id', 'd', 'start', 'end', 'name', 'note', 'bw', 'gym', 'entries', 'vol', 'prs', 'routineId', 'routineIds', 'edited', 'autoEnded', '_ts', '_f', '_u']),
 }
@@ -190,7 +190,7 @@ function logAgain(w, S, now) {
     ...(w.bw > 0 ? { bodyweight: w.bw } : {}), ...(w.gym ? { gym: String(w.gym.id) } : {}),
     exercises: (w.entries || []).map(e => ({ exercise: e.id, ...(e.note ? { note: e.note } : {}), sets: (e.sets || []).map(s => ({
       ...(s.min > 0 ? { minutes: s.min, ...(s.km > 0 ? { distance: s.km } : s.speed > 0 ? { speed: s.speed } : {}), ...(s.incline > 0 ? { incline: s.incline } : {}) }
-        : { ...(s.sec > 0 ? { seconds: s.sec } : { reps: s.r }), ...(s.w > 0 ? { weight: s.w } : {}), ...(s.failure ? { failure: true } : {}) }),
+        : { ...(s.sec > 0 ? { seconds: s.sec } : s.m > 0 && !(s.r > 0) ? { metres: s.m } : { reps: s.r }), ...(s.w > 0 ? { weight: s.w } : {}), ...(s.failure ? { failure: true } : {}) }),
       ...(s.rir != null ? { rir: s.rir } : {}), ...(s.rpe != null ? { rpe: s.rpe } : {}),
     })) })),
   }
@@ -215,7 +215,7 @@ function differences(w, x) {
     [pairs.every(([e, y]) => e.id === y.id), 'an exercise'],
     [pairs.every(([e, y]) => (e.note || '') === (y.note || '')), 'the note of an exercise'],
     [pairs.every(([e, y]) => counts(e) === counts(y)), 'what a weight counts'],
-    [rows.every(([s, y]) => same(s, y, ['w', 'r', 'sec', 'min', 'speed', 'incline', 'failure']) && (s.rir ?? null) === (y.rir ?? null) && (s.rpe ?? null) === (y.rpe ?? null) && (!s.km || s.km === y.km)), 'the numbers of a set'],
+    [rows.every(([s, y]) => same(s, y, ['w', 'r', 'sec', 'm', 'min', 'speed', 'incline', 'failure']) && (s.rir ?? null) === (y.rir ?? null) && (s.rpe ?? null) === (y.rpe ?? null) && (!s.km || s.km === y.km)), 'the numbers of a set'],
   ].filter(([ok]) => !ok).map(([, what]) => what)
 }
 

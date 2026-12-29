@@ -185,6 +185,8 @@ describe('one path for every write', () => {
         const r = await lose(run)
         expect(r.cannot_log_again).toBeUndefined()
         expect(r.log_again.exercises[0].sets).toEqual([{ minutes: 30, distance: 5, incline: 1 }])
+        const sled = await lose(whole([{ m: 40, w: 80, done: true }, { m: 25, w: 100, failure: true, done: true }], { target: { id: '0025', mode: 'distance' } }))
+        expect(sled.log_again.exercises[0].sets).toEqual([{ metres: 40, weight: 80 }, { metres: 25, weight: 100, failure: true }])
         const v = await lose(whole([set({ media: [{ kind: 'video', hash: 'a'.repeat(64) }] })]))
         expect(v.cannot_log_again).toEqual(['photos and videos'])
         expect(JSON.stringify(v)).not.toMatch(/a{64}/)

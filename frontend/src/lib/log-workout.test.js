@@ -395,6 +395,23 @@ describe('cardio (#942): minutes at a speed, as a cardio set finished on the pho
     expect(added.workout.prs).toEqual([])
     expect(S.exWeights).toEqual({})
   })
+  it('a carry or a sled is metres and a weight, and reps or seconds for one of your own are refused', () => {
+    const S = profile({ customEx: [{ id: 'cx', n: 'Own sled', bp: 'upper legs', custom: true, ds: 1 }] })
+    const log = (exercise, sets, more) => build(S, { date: TODAY, exercises: [{ exercise, sets, ...more }] })
+    const r = log('Own sled', [{ metres: 40, weight: 80 }, { metres: 24.6, weight: 80 }])
+    expect(r.workout.entries[0]).toMatchObject({ target: { id: 'cx', mode: 'distance' }, sets: [{ m: 40, w: 80, done: true }, { m: 25, w: 80, done: true }] })
+    expect(r.resolved[0].mode).toBe('distance')
+    expect(log('Own sled', [{ metres: 45, weight: 80 }]).workout.id).not.toBe(log('Own sled', [{ metres: 40, weight: 80 }]).workout.id)
+    const say = (...a) => log(...a).problems[0].problem
+    for (const bad of [{ reps: 10 }, { seconds: 30 }]) expect(say('Own sled', [bad])).toMatch(/measured in metres: give metres/)
+    for (const bad of [{ weight: 80 }, { metres: 0 }, { metres: 100001 }]) expect(say('Own sled', [bad])).toMatch(/^metres must be/)
+    expect(say('0025', [{ metres: 20 }, { reps: 5 }])).toMatch(/not a mix/)
+    expect(say('Own sled', [{ metres: 20, rir: 2 }])).toMatch(/effort/)
+    expect(say('treadmill', [{ metres: 20 }])).toMatch(/not metres/)
+    // Any exercise may be done by the metre, and one made here in metres is one that is.
+    expect(log('0025', [{ metres: 20 }]).workout.entries[0].target.mode).toBe('distance')
+    expect(log('Zorbl drag', [{ metres: 20 }], { createCustom: true, bodyPart: 'upper legs' }).customEx[0]).toMatchObject({ n: 'Zorbl drag', ds: 1 })
+  })
   it('a distance stands in for the speed; km/h is the default for a kg profile; no speed reads as 0', () => {
     const r = build(profile(), { date: TODAY, exercises: [{ exercise: 'treadmill', sets: [{ minutes: 30, distance: 5 }, { minutes: 10 }] }] })
     expect(r.workout.entries[0].sets).toEqual([{ min: 30, speed: 10, km: 5, done: true }, { min: 10, speed: 0, done: true }])

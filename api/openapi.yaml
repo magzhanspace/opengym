@@ -3720,7 +3720,7 @@ components:
       properties:
         state: { type: string, enum: [active, none, stale, unknown] }
         srev: { type: integer }
-        session: { type: object, nullable: true }
+        session: { type: object, nullable: true, description: 'The workout as the phone sent it. `knows` lists fields of an operation the app there takes that an older one drops without a word (`metres`): send such a field only when it is listed.' }
         sessionId: { type: string, nullable: true }
         at: { type: integer, nullable: true, description: When this snapshot was last confirmed (ms). }
         device: { type: object, properties: { seen_at: { type: integer, nullable: true }, online: { type: boolean } } }
