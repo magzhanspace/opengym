@@ -40,7 +40,8 @@
 // all use this file without a cycle.
 
 import { exerciseOf as exOf, isBodyweightEq, isAssisted } from './exercises.js'
-import { usesBar, barWeightFor } from './bar.js'
+import { usesBar, barWeightFor, hasBarOverride } from './bar.js'
+import { convertExact, exUnitPin, EXACT_STORE } from './units.js'
 
 const unitOf = S => (S?.unit === 'lb' ? 'lb' : 'kg')
 const isMap = v => !!v && typeof v === 'object' && !Array.isArray(v)
@@ -84,9 +85,14 @@ export function withStampOf(target, from) {
   return { ...rest, ...stampOf(from) }
 }
 /** The empty bar, sled or frame of an exercise in the profile's unit, or null when nobody has said:
- *  S.barWeights, the base the plate line counts from (lib/plates.js), else the bar's own default. */
+ *  S.barWeights, the base the plate line counts from (lib/plates.js), else the bar's own default. An exercise in a
+ *  unit of its own is on that unit's bar, stored as its weights are (ex-unit.js): 45 lb is 20.4117 kg. */
 export function loadBaseOf(S, exId) {
-  if (usesBar(exId)) return barWeightFor(S, exId)
+  if (usesBar(exId)) {
+    const unit = exUnitPin(S, exId)
+    if (!unit || unit === unitOf(S) || hasBarOverride(S, exId)) return barWeightFor(S, exId)
+    return convertExact(barWeightFor({ ...S, unit }, exId), unit, unitOf(S), EXACT_STORE)
+  }
   const own = S?.barWeights?.[exId]
   return typeof own === 'number' && Number.isFinite(own) && own >= 0 ? own : null
 }

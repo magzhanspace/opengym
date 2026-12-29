@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { closestSubstitutes, doneBefore, findSubstitutes, missingFor, placeOf } from './substitutes.js'
 import { suggestedSubstitutes, relatedSubstitutes } from './exercise-substitutes.js'
 import { CATALOGUE, EXIDX, isAssisted, registerCustom } from './exercises.js'
+import { storedEntry } from './ex-unit.js'
+import { withMeaning } from './dumbbells.js'
 
 // Barbell bench press, dumbbell bench press, push-up family neighbours.
 const BENCH = '0025', DB_BENCH = '0289', DB_FLOOR = '0662'
@@ -154,12 +156,85 @@ describe('substitutes at a place', () => {
     const [, back] = ask({ bar: 15, own: { [BAR]: 20 } })
     expect(back.working_weight).toBe(25)
     expect(back).not.toHaveProperty('recounted')
-    // A machine nobody has weighed takes the plates of the one it stands in for, as they are told now.
+    // A machine nobody has weighed takes the plates of the one it stands in for, as they are told now,
+    // and never its weight: that is the other machine's.
     const [PRESS, NEXT] = CATALOGUE.filter(e => e.eq === 'leverage machine' && e.tg === 'pectorals' && !isAssisted(e.id) && !/one arm|single/i.test(e.n)).map(e => e.id)
     const st = S({ barWeights: { [PRESS]: 30 }, loadType: { [PRESS]: { mode: 'per_side', _ts: 1 }, [NEXT]: { mode: 'per_side', _ts: 1 } }, activeEquipId: null, workouts: [{ id: 'w1', d: '2026-12-01', entries: [{ ...entry(PRESS, 25), target: { id: PRESS, loadType: 'per_side', loadBase: 40 } }] }] })
-    expect(findSubstitutes(st, PRESS, { limit: 5000 }).substitutes.find(x => x.id === NEXT)).toMatchObject({ working_weight: 30, recounted: { from_weight: 25, from_base_weight: 40, to_base_weight: 30 } })
+    expect(findSubstitutes(st, PRESS, { limit: 5000 }).substitutes.find(x => x.id === NEXT)).toMatchObject({ working_weight: 30, recounted: { from_weight: 25, from_base_weight: 40 } })
+    const unweighed = findSubstitutes(st, PRESS, { limit: 5000 }).substitutes.find(x => x.id === NEXT)
+    expect(unweighed.recounted).not.toHaveProperty('to_base_weight')
+    expect(unweighed).not.toHaveProperty('base_weight')
     // The same bar, a bar nobody said, the whole load: the number is what was logged, or no bar decided it.
     for (const how of [{}, { bar: 15, loadBase: null }, { bar: 15, was: 'total', now: 'total' }]) for (const x of ask(how)) expect(x, JSON.stringify(how)).not.toHaveProperty('recounted')
+  })
+  it('an exercise in pounds of its own is on the 45 lb bar, not on the 20 kg one', () => {
+    const pin = { [BENCH]: { unit: 'lb', _ts: 1 } }, perSide = { [BENCH]: { mode: 'per_side', _ts: 1 } }
+    const ask = ({ unit = 'kg', to = 'lb', w = 45, bar = 45, bars = {}, place = {} } = {}) => {
+      const st = S({ unit, barDefaults: bars, exUnit: { [BENCH]: { ...pin[BENCH], unit: to } }, loadType: perSide })
+      st.workouts = [{ id: 'w1', d: '2026-12-01', entries: [storedEntry(st, { ...entry(BENCH, w), target: { id: BENCH, loadType: 'per_side', loadBase: bar, loadUnit: to } })] }]
+      return findSubstitutes(st, BENCH, { place }).exercise
+    }
+    for (const place of [{}, { gymId: 'big' }, { equipment: ['barbell', 'bench'] }]) {
+      const same = ask({ place })
+      expect(same).toMatchObject({ working_weight: 20.4117, base_weight: 20.4117 })
+      expect(same).not.toHaveProperty('recounted')
+    }
+    const lb = ask({ unit: 'lb', to: 'kg', w: 20, bar: 20 })
+    expect(lb).toMatchObject({ working_weight: 44.0925, base_weight: 44.0925 })
+    expect(lb).not.toHaveProperty('recounted')
+    // What the assistant logs is stamped with the same bar as the phone's.
+    expect(withMeaning({ unit: 'kg', exUnit: pin, loadType: perSide }, { id: BENCH })).toMatchObject({ loadBase: 20.4117, loadUnit: 'kg' })
+    // A lighter bar there is still another bar.
+    const light = ask({ bars: { lb: { barbell: 35 } } })
+    expect(light).toMatchObject({ base_weight: 15.8757, recounted: { from_weight: 20.4117, from_base_weight: 20.4117, to_base_weight: 15.8757 } })
+    expect(light.working_weight).toBeCloseTo(22.68, 2)
+  })
+  it('an exercise in a unit of its own is held against what is there in that unit, as on the set screen', () => {
+    const ask = (id, w, { unit = 'kg', to = 'lb', load, gym = {}, place = { gymId: 'g' } } = {}) => {
+      const st = S({ unit, exUnit: { [id]: { unit: to, _ts: 1 } }, ...(load ? { loadType: { [id]: { mode: load, _ts: 1 } } } : {}) })
+      const target = { id, ...(load ? { loadType: load } : {}), ...(load === 'per_side' ? { loadBase: to === 'lb' ? 45 : 20, loadUnit: to } : {}) }
+      st.workouts = [{ id: 'w1', d: '2026-12-01', entries: [storedEntry(st, { ...entry(id, w), target })] }]
+      st.equipProfiles = [{ id: 'g', name: 'G', equipment: ['barbell', 'dumbbell', 'cable', 'bench'], accV: 3, dumbbells: {}, plates: {}, barDefaults: {}, stackWeights: {}, ...gym }]
+      const { fits, nearest = null, max_load } = findSubstitutes(st, id, { place }).exercise
+      return [fits, nearest, max_load]
+    }
+    const both = { plates: { kg: { 20: 1, 5: 1, _ts: 1 }, lb: { 45: 1, 5: 1, _ts: 1 } } }
+    // Numbers stay in the profile's unit: 45 lb is 20.4117 kg, 50 lb 22.6796.
+    expect(ask(BENCH, 45, { load: 'per_side', gym: both })).toEqual([true, null, 22.6796])
+    expect(ask(BENCH, 49, { load: 'per_side', gym: both })).toEqual([false, 20.4117, 22.6796])
+    expect(ask(BENCH, 135, { load: 'total', gym: both })).toEqual([true, null, 65.7709])
+    expect(ask(BENCH, 20, { load: 'per_side', gym: both, unit: 'lb', to: 'kg' })).toEqual([true, null, 55.1156])
+    // Plates counted in the other unit only: for this exercise nobody listed any.
+    expect(ask(BENCH, 45, { load: 'per_side', gym: { plates: { kg: { 20: 1, _ts: 1 } } } })).toEqual([null, null, null])
+    const rack = { dumbbells: { kg: { weights: [20, 24], _ts: 1 }, lb: { weights: [45, 50], _ts: 1 } } }
+    expect(ask(DB_BENCH, 50, { gym: rack })).toEqual([true, null, 22.6796])
+    expect(ask(DB_BENCH, 48, { gym: rack })).toEqual([false, 20.4117, 22.6796])
+    expect(ask('0198', 75, { gym: { stackWeights: { '0198': { unit: 'lb', weights: [60, 75, 90], _ts: 1 } } } })).toEqual([true, null, 40.8233])
+    // A heaviest dumbbell said for a place without a list is in the profile's unit.
+    expect(ask(DB_BENCH, 50, { place: { equipment: ['dumbbell', 'bench'], dumbbellMax: 24 } })).toEqual([null, null, 24])
+    expect(ask(DB_BENCH, 55, { place: { equipment: ['dumbbell', 'bench'], dumbbellMax: 24 } })).toEqual([false, 24, 24])
+  })
+  it('a weight recounted to the gram still finds the plates that make it', () => {
+    // 65 lb a side on the 45 lb bar is 70 on the 35 lb one, and what is stored is rounded in kg.
+    for (let w = 40; w <= 90; w += 5) {
+      const st = S({ exUnit: { [BENCH]: { unit: 'lb', _ts: 1 } }, loadType: { [BENCH]: { mode: 'per_side', _ts: 1 } }, barDefaults: { lb: { barbell: 35 } }, plates: { lb: { 45: 2, 25: 1, 10: 2, 5: 1, _ts: 1 } } })
+      st.workouts = [{ id: 'w1', d: '2026-12-01', entries: [storedEntry(st, { ...entry(BENCH, w), target: { id: BENCH, loadType: 'per_side', loadBase: 45, loadUnit: 'lb' } })] }]
+      expect(findSubstitutes(st, BENCH).exercise, w).toMatchObject({ fits: true })
+    }
+  })
+  it('each weight says what it counts, and the bar or machine when it is known', () => {
+    const two = CATALOGUE.find(e => e.eq === 'leverage machine' && e.tg === 'pectorals' && !isAssisted(e.id)).id
+    const r = findSubstitutes(S({ loadType: { [BENCH]: { mode: 'per_side', _ts: 1 }, [two]: { mode: 'per_side', _ts: 1 } }, dbLoad: { [DB_BENCH]: { mode: 'total', _ts: 1 } }, activeEquipId: null }), BENCH, { limit: 5000 })
+    const of = id => { const x = r.substitutes.find(y => y.id === id); return [x.load_type, x.base_weight ?? null] }
+    expect(r.exercise).toMatchObject({ load_type: 'per_side', base_weight: 20 })
+    expect(of(DB_BENCH)).toEqual(['total', null])
+    expect(of(two)).toEqual(['per_side', null])
+    const bar = r.substitutes.find(x => x.equipment === 'barbell')
+    expect(bar).toMatchObject({ load_type: 'unknown', base_weight: 20 })
+    expect(r.substitutes.find(x => x.equipment === 'body weight').load_type).toBe('bodyweight_plus')
+    for (const x of findSubstitutes(S(), BENCH, { place: { equipment: ['dumbbell', 'bench'] } }).unavailable) expect(x).toHaveProperty('load_type')
+    const run = CATALOGUE.find(e => e.bp === 'cardio').id
+    expect(findSubstitutes(S(), run).exercise).not.toHaveProperty('load_type')
   })
   it('one bell worked a side at a time, logged as the total, is one bell of the rack', () => {
     const rack = { dumbbells: { kg: { weights: [5, 10, 15], _ts: 1 } } }

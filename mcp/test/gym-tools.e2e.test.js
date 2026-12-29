@@ -98,7 +98,7 @@ describe.skipIf(!HAVE_API)('gyms', () => {
       expect(made).toMatchObject({ saved: true, gym: { stacks: [] } })
       expect(made.warnings).toBeUndefined()
       const r = await it('find_substitutes', { exercise_id: '0289', gym_id: 'Home', limit: 15 })
-      expect(r.exercise).toMatchObject({ working_weight: 30, max_load: 30, fits: true })
+      expect(r.exercise).toMatchObject({ working_weight: 30, max_load: 30, fits: true, load_type: 'total' })
       const bells = r.substitutes.filter(x => x.weight_from === 'replaced_exercise')
       expect(bells.length).toBeGreaterThan(0)
       for (const x of bells) expect(x).toMatchObject({ working_weight: 15, max_load: 15, fits: true })
@@ -112,11 +112,24 @@ describe.skipIf(!HAVE_API)('gyms', () => {
     try {
       const it = await bars.assistant((await bars.token(UID, ALL)).token)
       const { exercise } = await it('find_substitutes', { exercise_id: '0025' })
-      expect(exercise).toMatchObject({ working_weight: 27.5, recounted: { from_weight: 25, from_base_weight: 20, to_base_weight: 15 } })
+      expect(exercise).toMatchObject({ load_type: 'per_side', base_weight: 15, working_weight: 27.5, recounted: { from_weight: 25, from_base_weight: 20, to_base_weight: 15 } })
       expect((await it('find_substitutes', { exercise_id: '0025', equipment: ['barbell', 'bench'] })).exercise).not.toHaveProperty('recounted')
       const plans = await bars.assistant((await bars.token(UID, { plans: 'view' })).token)
       expect(JSON.stringify(await plans('find_substitutes', { exercise_id: '0025' }))).not.toMatch(/recounted/)
     } finally { await bars.stop() }
+  }, 30000)
+
+  test('find_substitutes: 45 lb a side in a kg profile fits where there are 45 lb plates, told in the unit the answer names', async () => {
+    const doc = { ...DOC(), loadType: { '0025': { mode: 'per_side', _ts: T } }, exUnit: { '0025': { unit: 'lb', _ts: T } } }
+    doc.workouts[0].entries[0] = { id: '0025', target: { id: '0025', loadType: 'per_side', loadBase: 20.4117, loadUnit: 'kg' }, sets: [{ w: 20.4117, r: 8, done: true }] }
+    doc.plates = doc.equipProfiles[0].plates = { kg: { 20: 4, _ts: T }, lb: { 45: 2, _ts: T } }
+    const own = await startServer({ [UID]: doc })
+    try {
+      const it = await own.assistant((await own.token(UID, ALL)).token)
+      const r = await it('find_substitutes', { exercise_id: '0025' })
+      expect(r).toMatchObject({ unit: 'kg', exercise: { working_weight: 20.4117, base_weight: 20.4117, max_load: 40.8233, fits: true } })
+      expect(r.exercise).not.toHaveProperty('nearest')
+    } finally { await own.stop() }
   }, 30000)
 
   test('update_gym changes only what is named', async () => {
