@@ -278,8 +278,9 @@ function writeRow(env, row, f, side) {
     if (f.incline !== undefined) { if (f.incline) out.incline = f.incline; else delete out.incline }
     for (const k of ['rir', 'rpe']) {
       if (f[k] === undefined) continue
-      delete out.rir; delete out.rpe
-      if (f[k] != null) out[k] = f[k]
+      // One effort scale per set, here too; null clears its own scale only.
+      delete out[k]
+      if (f[k] != null) { delete out[k === 'rir' ? 'rpe' : 'rir']; out[k] = f[k] }
     }
     // A distance typed in belongs to the speed it gave: new minutes keep it, a new speed replaces it.
     if (f.speed !== undefined) delete out.km
@@ -294,17 +295,27 @@ function writeRow(env, row, f, side) {
   return out
 }
 
+// makeWarmupAt builds a weight and a rep count; a hold or a cardio block keeps its own shape.
+const asWarmup = ({ rir: _rir, rpe: _rpe, failure: _failure, ...kept }) => ({ ...kept, phase: 'warmup', warmup: true, edited: true })
+
 // A row turned into a warm-up or a work set, at the edge of the warm-ups where the screen puts it.
 function setPhase(entry, i, type) {
   const row = entry.sets[i]
   if (type === (isWarmupRow(row) ? 'warmup' : 'work')) return
+  const [start, count] = setSpanAt(entry.sets, i)
+  if (count > 1) {   // a hold per side: both its rows are the one set
+    const rows = entry.sets.slice()
+    const own = rows.splice(start, count).map(type === 'warmup' ? asWarmup : ({ phase: _phase, warmup: _warmup, edited: _edited, ...work }) => work)
+    const at = rows.findIndex(s => !isWarmupRow(s))
+    rows.splice(at < 0 ? rows.length : at, 0, ...own)
+    entry.sets = rows
+    return
+  }
   if (type === 'work') { entry.sets = makeWorkAt(entry.sets, i); return }
   if (rowMode(entry, row) === 'reps') { entry.sets = makeWarmupAt(entry.sets, i); return }
-  // makeWarmupAt builds a weight and a rep count; a hold or a cardio block keeps its own shape.
-  const { rir: _rir, rpe: _rpe, failure: _failure, ...kept } = row
   const rows = entry.sets.filter((_, j) => j !== i)
   const at = rows.findIndex(s => !isWarmupRow(s))
-  rows.splice(at < 0 ? rows.length : at, 0, { ...kept, phase: 'warmup', warmup: true, edited: true })
+  rows.splice(at < 0 ? rows.length : at, 0, asWarmup(row))
   entry.sets = rows
 }
 

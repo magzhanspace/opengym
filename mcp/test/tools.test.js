@@ -891,6 +891,18 @@ describe('estimate_1rm', () => {
 /* ---------- muscle_balance ---------- */
 
 describe('muscle_balance', () => {
+  test('the days are the user\'s, whatever the clock of this server says', () => {
+    // These two never share a date, so one of them is not the date of the machine the test runs on.
+    for (const tz of ['Pacific/Kiritimati', 'Pacific/Pago_Pago']) {
+      S.tz = tz
+      const today = new Date(Date.now()).toLocaleDateString('en-CA', { timeZone: tz })
+      const back = n => new Date(Date.parse(today + 'T12:00:00Z') - n * 86400000).toISOString().slice(0, 10)
+      S.workouts = [0, 6, 7, 29, 30].map(n => ({ id: 'd' + n, d: back(n), prs: [], entries: [] }))
+      _seedStateForTests(S)
+      expect(call('muscle_balance', { period: 'week' })).toMatchObject({ cutoff_iso: back(6), workouts_in_period: 2 })
+      expect(call('muscle_balance', { period: 'month' })).toMatchObject({ cutoff_iso: back(29), workouts_in_period: 4 })
+    }
+  })
   test('reports worked + neglected muscles in head-to-toe order over all time', () => {
     const r = call('muscle_balance', { period: 'all' })
     expect(r.period).toBe('all')

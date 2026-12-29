@@ -22,19 +22,19 @@ const fields = {
   type: z.enum(['warmup', 'work']).optional(),
   rir: z.number().min(0).max(10).nullable().optional(),
   rpe: z.number().min(1).max(10).nullable().optional(),
+  done: z.boolean().optional().describe('Whether the set is done.'),
   side: z.enum(['L', 'R']).optional().describe('A per-side set: the side this is for; both without it.'),
   note: z.string().max(280).nullable().optional().describe('exercise_update: the note on this exercise; null clears it.'),
 }
 const WORKOUT_OPS = ['set_update', 'set_add', 'set_remove', 'set_move', 'exercise_replace', 'exercise_add', 'exercise_remove', 'exercise_move', 'exercise_update']
 const setSchema = z.strictObject({
   weight: fields.weight, reps: fields.reps, seconds: fields.seconds, minutes: fields.minutes, speed: fields.speed,
-  incline: fields.incline, type: fields.type, rir: fields.rir, rpe: fields.rpe, done: z.boolean().optional(),
+  incline: fields.incline, type: fields.type, rir: fields.rir, rpe: fields.rpe, done: fields.done,
 })
 const sets = z.array(setSchema).min(1).max(50).optional().describe('exercise_add: its sets.')
 
 export const workoutOps = z.array(z.strictObject({
   op: z.enum(WORKOUT_OPS), ...fields, sets,
-  done: z.boolean().optional().describe('Whether the set was done.'),
 })).min(1).max(100)
 
 export const sessionOps = z.array(z.strictObject({
@@ -46,7 +46,7 @@ export const sessionOps = z.array(z.strictObject({
 })).min(1).max(50)
 
 export const OPS_TEXT = [
-  'Operations: set_update {eid, sid, weight?, reps?, seconds?, minutes?, speed?, incline?, type?, rir?, rpe?, side?}; set_add {eid, after?, ...the same}; set_remove {eid, sid}; set_move {eid, sid, to};',
+  'Operations: set_update {eid, sid, weight?, reps?, seconds?, minutes?, speed?, incline?, type?, rir?, rpe?, done?, side?}; set_add {eid, after?, ...the same}; set_remove {eid, sid}; set_move {eid, sid, to};',
   'exercise_replace {eid, exercise}; exercise_add {exercise, sets, at?}; exercise_remove {eid}; exercise_move {eid, to}; exercise_update {eid, note}.',
   'All of them are applied or none is: every problem comes back at once in `problems`, with candidates where a name was unclear.',
 ].join(' ')

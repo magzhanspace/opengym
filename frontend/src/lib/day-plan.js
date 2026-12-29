@@ -143,7 +143,8 @@ function unskip(S, ids) {
 
 /**
  * The plan of one date, and of that date only: `{ routine_ids: [...] }` the routines to train, in
- * order; `{ rest: true }` a day off; `{ clear: true }` back to what the week says.
+ * order; `{ rest: true }` a day off; `{ clear: true }` back to what the week says. A coach week's or
+ * loop's session has one day at a time, as in pinSession: named here, its pins on other dates go.
  */
 export function setDayPlan(S, iso, plan, { today = todayISO() } = {}) {
   const problems = []
@@ -157,10 +158,15 @@ export function setDayPlan(S, iso, plan, { today = todayISO() } = {}) {
     checkNotDone(S, ids, today, 'routine_ids', problems)
   }
   if (problems.length) return { problems }
-  return { changes: dayChanges(S, today, [iso], () => {
+  const sessions = ids.filter(id => queueOf(S)?.ids.includes(id))
+  return { changes: dayChanges(S, today, [iso, ...datesOf(S, sessions, today)], () => {
     if (plan.clear) delete planMap(S)[iso]
     else if (plan.rest) planMap(S)[iso] = 'rest'
-    else { unskip(S, ids); writeDay(S, iso, ids, today) }
+    else {
+      unskip(S, ids)
+      sessions.forEach(id => dropPins(S, id, today, iso))
+      writeDay(S, iso, ids, today)
+    }
   }) }
 }
 

@@ -146,6 +146,17 @@ describe('coach week: a day for a session', () => {
     expect(s.dayPlan).toEqual({ [TOMORROW]: 'push' })
     expect(codes(unpinSession(s, FRI, at))).toEqual(['not-pinned'])
   })
+  it('the same where a day is given a whole plan: its sessions leave the days they were pinned to', () => {
+    const s = coach({ dayPlan: { [FRI]: ['pull', 'core'], [TOMORROW]: 'legs' } })
+    const r = setDayPlan(s, TODAY, { routine_ids: ['pull', 'core'] }, at)
+    expect(s.dayPlan).toEqual({ [TODAY]: ['pull', 'core'], [FRI]: 'core', [TOMORROW]: 'legs' })
+    expect(r.changes.map(c => c.date)).toEqual(expect.arrayContaining([TODAY, FRI]))
+    // An ordinary routine may be on as many days as one likes; a day that has passed is history.
+    const t = coach({ dayPlan: { '2026-09-08': 'pull', [FRI]: 'core' } })
+    setDayPlan(t, TODAY, { routine_ids: ['core', 'pull'] }, at)
+    expect(t.dayPlan).toMatchObject({ '2026-09-08': 'pull', [FRI]: 'core' })
+  })
+
   it('joins what was picked for the day by hand, in front, and takes over a rest day', () => {
     const s = coach({ dayPlan: { [FRI]: 'core', [TOMORROW]: 'rest' } })
     pinSession(s, 'push', FRI, at)

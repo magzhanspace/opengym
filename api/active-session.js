@@ -61,6 +61,8 @@ const PRIVATE_RE = /^media$|^(ex|gym|day)Notes$|photo|video|avatar|voice|audio|c
 const isMap = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const refuse = (status, code, error, extra = {}) => ({ status, body: { error, code, ...extra } });
 const size = v => { try { return Buffer.byteLength(JSON.stringify(v) ?? ''); } catch { return Infinity; } };
+/** A snapshot as text, without its rest timer. */
+const untimed = s => JSON.stringify(isMap(s) ? { ...s, timer: undefined } : s ?? null);
 /** The hash a repeated request is told apart by, when the caller sends none of its own. */
 const hashOf = v => crypto.createHash('sha256').update(JSON.stringify(v)).digest('hex');
 
@@ -77,7 +79,9 @@ export function idemOf(v) {
  * "onResult(uid, result)" hears what a device made of a batch (server.js keeps it in the journal).
  */
 export function createActiveStore({ fileOf, write, onResult = () => {}, now = Date.now, waitMs = WAIT_MS }) {
-  const docs = new Map();      // uid -> document, all of it on disk but for seen in the last minute
+  // uid -> document, all of it on disk but for seen in the last minute. A change is made on a draft,
+  // which takes the document's place only once it is written: what failed never happened.
+  const docs = new Map();
   const waiters = new Map();   // uid -> Set of { device?, check, end }
   let closed = false;
 
@@ -96,7 +100,20 @@ export function createActiveStore({ fileOf, write, onResult = () => {}, now = Da
     }
     return d;
   }
-  const save = (uid, d) => { d.saved = now(); write(fileOf(uid), JSON.stringify(d)); };
+  // Sessions and operations are only ever replaced, so a copy down to each device and batch does.
+  const each = v => ({ ...v });
+  const draft = uid => { const d = load(uid); return { ...d, devices: Object.fromEntries(Object.entries(d.devices).map(([id, v]) => [id, each(v)])), batches: d.batches.map(each), told: [...(d.told || [])] }; };
+  const save = (uid, d) => { d.saved = now(); write(fileOf(uid), JSON.stringify(d)); docs.set(uid, d); };
+
+  /** Hands the journal what devices made of batches ("told", stored with the ack itself). What it
+   *  could not take stays for the next call, a restart in between or not. */
+  function settle(uid) {
+    if (!load(uid).told?.length) return;
+    const d = draft(uid), n = d.told.length;
+    d.told = d.told.filter(r => { try { onResult(uid, r); return false; } catch (e) { console.error('live session: result not kept yet', e.message); return true; } });
+    // Not written: told once more after a restart, and the journal knows the batch by then.
+    if (d.told.length < n) try { save(uid, d); } catch { docs.set(uid, d); }
+  }
 
   function prune(d) {
     const t = now();
@@ -209,7 +226,8 @@ export function createActiveStore({ fileOf, write, onResult = () => {}, now = Da
       delete b.kept;
       if (a.status === 'applied' || a.status === 'partial') {
         results.push({
-          id: b.id, status: a.status, ops: b.ops, summary: b.summary, by: b.by, parts: b.parts || [],
+          id: b.id, at: b.done, status: a.status, ops: b.ops, summary: b.summary, by: b.by, parts: b.parts || [],
+          ...(b.idem ? { idem: b.idem } : {}),
           sessionId: typeof a.sessionId === 'string' ? a.sessionId.slice(0, 80) : b.sessionId,
           inverse: a.inverse != null && size(a.inverse) <= MAX_SESSION ? a.inverse : null,
           ...(b.undoes ? { undoes: b.undoes } : {}),
@@ -235,10 +253,11 @@ export function createActiveStore({ fileOf, write, onResult = () => {}, now = Da
       catch { return refuse(400, 'session', 'invalid session'); }
       if (Buffer.byteLength(text) > MAX_SESSION) return refuse(413, 'too-large', 'session too large');
     }
-    const d = load(uid);
+    settle(uid);
+    const d = draft(uid);
     prune(d);
     const v = touch(uid, d, device);
-    const results = takeAcks(uid, d, device, (acks || []).slice(0, 100));
+    d.told.push(...takeAcks(uid, d, device, (acks || []).slice(0, 100)));
     if (says) {
       const sid = text ? body.sessionId : null;
       if (!v.srev || v.sessionId !== sid || JSON.stringify(v.session) !== (text || 'null')) {
@@ -250,7 +269,9 @@ export function createActiveStore({ fileOf, write, onResult = () => {}, now = Da
             if (!b.sent) Object.assign(b, { status: 'rejected', done: now(), parts: [{ status: 'rejected', reason: 'session_ended' }] });
           }
         }
-        v.srev = ++d.srev;
+        // The rest timer starts, stops and ends by itself between two sets. Whoever read the workout
+        // before that still knows it, so it is stored and told, and is no reason for a conflict.
+        if (!v.srev || v.sessionId !== sid || untimed(v.session) !== untimed(text && JSON.parse(text))) v.srev = ++d.srev;
         v.sessionId = sid;
         v.session = text ? JSON.parse(text) : null;
       }
@@ -258,7 +279,7 @@ export function createActiveStore({ fileOf, write, onResult = () => {}, now = Da
     }
     const batches = hand(d, device);
     save(uid, d);
-    for (const r of results) { try { onResult(uid, r); } catch (e) { console.error('live session: result not kept', e.message); } }
+    settle(uid);
     wake(uid);
     return { status: 200, body: { srev: v.srev, batches } };
   }
@@ -266,6 +287,7 @@ export function createActiveStore({ fileOf, write, onResult = () => {}, now = Da
   /** GET /api/live-session/wait → { srev, batches } or null (204). */
   async function wait(uid, { device, srev = null, signal } = {}) {
     if (typeof device !== 'string' || !DEVICE_RE.test(device)) return refuse(400, 'device', 'device required');
+    settle(uid);
     const d0 = load(uid);
     prune(d0);
     touch(uid, d0, device);
@@ -273,11 +295,13 @@ export function createActiveStore({ fileOf, write, onResult = () => {}, now = Da
     const got = await hold(uid, {
       device, ms: waitMs, signal,
       check: () => {
-        const d = load(uid);
+        const d = draft(uid);
         prune(d);
         const mine = d.devices[device]?.srev || 0;
         const batches = hand(d, device, b => !b.sent || b.device == null || now() - b.sent >= RESEND_MS);
-        if (batches.length) save(uid, d);
+        // Not stored, not handed over: the next look tries again. Whoever woke this wait has its own
+        // answer already.
+        if (batches.length) try { save(uid, d); } catch (e) { console.error('live session: could not be written', e.message); return null; }
         // The server holds another snapshot of this device than it thinks (a restored server):
         // told at once, so it sends the workout again.
         return batches.length || (srev != null && srev !== mine) ? { srev: mine, batches } : null;
@@ -298,6 +322,14 @@ export function createActiveStore({ fileOf, write, onResult = () => {}, now = Da
     };
   }
 
+  /** The answer to a request made before with the same key by "who", or null. */
+  function replay(uid, idem, who) {
+    const b = idem && load(uid).batches.find(x => x.idem?.key === idem.key && x.idem.by === who);
+    if (!b) return null;
+    if (b.idem.hash !== idem.hash) return refuse(422, 'idempotency-mismatch', 'this idempotency key was used for another request');
+    return { status: 202, body: { id: b.id, status: b.status, replayed: true, ...(b.undoes ? { undoes: b.undoes } : {}) } };
+  }
+
   /** POST .../ops. "by" says who asks. "inverse": an undo, whose operations the phone itself wrote;
    *  "restore" with it: they bring a discarded workout back, so none may be in progress. */
   function enqueue(uid, body, { by, onScreen = false, inverse = false, restore = false, undoes = null } = {}) {
@@ -308,21 +340,18 @@ export function createActiveStore({ fileOf, write, onResult = () => {}, now = Da
     const odd = inverse ? null : ops.find(o => !OPS.has(o.op));
     if (odd) return refuse(400, 'ops', 'unknown operation ' + JSON.stringify(odd.op).slice(0, 40));
     if (ops.length > 1 && ops.some(o => ALONE.has(o.op))) return refuse(400, 'op-alone', 'start, finish and discard go alone');
-    if (size(ops) > (inverse ? MAX_SESSION : MAX_OPS_BYTES)) return refuse(413, 'too-large', 'too many operations at once');
+    if (size(ops) > (inverse ? MAX_SESSION + 1024 : MAX_OPS_BYTES)) return refuse(413, 'too-large', 'too many operations at once');
     if (body.expectedRevision != null && !Number.isInteger(body.expectedRevision)) return refuse(400, 'expected-revision', 'expectedRevision has to be a whole number');
     if (body.sessionId != null && typeof body.sessionId !== 'string') return refuse(400, 'session', 'sessionId has to be text');
     const idem = idemOf(body.idem);
     if (idem === false) return refuse(400, 'idem', 'idem has to be { key, hash }');
     if (idem && !idem.hash) idem.hash = hashOf([ops, body.sessionId ?? null, body.expectedRevision ?? null]);
 
-    const d = load(uid);
+    const d = draft(uid);
     prune(d);
     // Before the revision: a repeat of a request that went through finds a workout that moved on.
-    const again = idem && d.batches.find(b => b.idem?.key === idem.key && b.idem.by === (by?.id || by?.kind));
-    if (again) {
-      if (again.idem.hash !== idem.hash) return refuse(422, 'idempotency-mismatch', 'this idempotency key was used for another request');
-      return { status: 202, body: { id: again.id, status: again.status, replayed: true } };
-    }
+    const again = replay(uid, idem, by?.id || by?.kind);
+    if (again) return again;
     const c = current(uid, d), state = stateOf(uid, d, onScreen);
     const here = { srev: c?.v.srev || 0, session: c?.v.session || null, sessionId: c?.v.sessionId || null, state };
     const start = ops[0].op === 'start' || restore;
@@ -376,5 +405,5 @@ export function createActiveStore({ fileOf, write, onResult = () => {}, now = Da
     closed = true;
     for (const set of [...waiters.values()]) for (const w of [...set]) w.end(null);
   }
-  return { putSnapshot, wait, view, enqueue, undoing, waitResult, drop, close, get waiting() { return [...waiters.values()].reduce((n, s) => n + s.size, 0); } };
+  return { putSnapshot, wait, view, enqueue, replay, settle, undoing, waitResult, drop, close, get waiting() { return [...waiters.values()].reduce((n, s) => n + s.size, 0); } };
 }

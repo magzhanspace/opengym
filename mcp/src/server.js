@@ -24,14 +24,16 @@ const annotationsOf = name => READ_ONLY.has(name)
   : { readOnlyHint: false, destructiveHint: DESTRUCTIVE.has(name), idempotentHint: IDEMPOTENT.has(name), openWorldHint: false }
 
 /** A McpServer with every tool. `scopes`: what the token holds, null for a full sign-in or the data
- *  folder. `around(fn)` runs each call (the HTTP server puts the request's profile around it). */
-export function buildServer({ scopes = null, around = fn => fn() } = {}) {
+ *  folder. `rights()` answers what it holds at this call, where one server outlives a change of them
+ *  (stdio); without it `scopes` hold. `around(fn)` runs each call (the HTTP server puts the request's profile around it). */
+export function buildServer({ scopes = null, rights = () => scopes, around = fn => fn() } = {}) {
   // `name` is the id clients key tools by (mcp__opengym__…); `title` is what a client shows.
   const server = new McpServer({ name: 'opengym', title: 'openGym', version: VERSION, websiteUrl: 'https://opengym.ch' }, { instructions: instructionsFor(scopes) })
   for (const t of ALL_TOOLS) {
     server.tool(t.name, t.description, t.schema, annotationsOf(t.name), async params => {
       try {
-        if (scopes && !toolAllowed(t.name, scopes)) throw scopeError(missingOf(TOOL_NEEDS[t.name], scopes))
+        const held = await rights()
+        if (held && !toolAllowed(t.name, held)) throw scopeError(missingOf(TOOL_NEEDS[t.name], held))
         const result = await around(() => t.handler(params || {}))
         return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] }
       } catch (err) {

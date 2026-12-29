@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { startServer, session, bearer, ALL } from './live-harness.mjs';
+import { applySessionBatch } from '../../frontend/src/lib/session-ops.js';
 
 const one = session('u_one'), two = session('u_two');
 const STATE = name => ({
@@ -261,11 +262,15 @@ test('the workout in progress: what the phone applied is in the journal and undo
   const [last, orig] = (await h.call('GET', '/api/token/changes', tok)).body.changes;
   assert.deepEqual([last.undoes, orig.undone], [orig.id, last.id]);
   // Discarded, and brought back.
+  const mine = { id: 's1', entries: [{ id: '0025', sets: [{ w: 50, r: 5, done: true }] }] };
+  await snap(mine);
   const d = (await op({ op: 'discard' })).body.id;
   await snap(null, [{ id: d, status: 'applied', sessionId: 's1' }]);
   const r = await h.call('POST', '/api/token/changes/undo', tok, {});
   assert.equal(r.status, 202, JSON.stringify(r.body));
-  assert.deepEqual((await snap(null)).body.batches[0].ops, [{ op: 'restore', session: { entries: [1] }, sessionId: 's1' }]);
+  // The phone's own code takes it: the ack had no way back, so the server built it from the snapshot.
+  const back = applySessionBatch({ unit: 'kg', active: null, workouts: [], routines: [] }, (await snap(null)).body.batches[0]);
+  assert.deepEqual([back.status, back.effects.restore, back.sessionId], ['applied', mine, 's1']);
   // Without the right to it, neither seen nor undone.
   const plain = bearer(await h.token('u_one', { workouts: 'apply' }));
   assert.deepEqual((await h.call('GET', '/api/token/changes', plain)).body.changes, []);
@@ -334,4 +339,91 @@ test('the time zone goes to a token that reads anything dated, and none writes i
   assert.equal((await put(h, tokens.workouts, heavier(await get(h, tokens.workouts), 51))).status, 200);
   assert.equal((await put(h, tokens.all, heavier(await get(h, tokens.all), 52))).status, 200);
   assert.equal(h.read('state-u_one.json').tz, 'Asia/Almaty');
+});
+
+/* ---------- review P0 ---------- */
+
+test('undo with a key: the repeat after the phone answered is the same undo, not the one before it', async t => {
+  const h = await start(t);
+  const tok = bearer(await h.token('u_one', ALL));
+  await put(h, tok, heavier(await get(h, tok), 55), { via: 'mcp', summary: 'past workout' });
+  const snap = (hh, s, acks) => hh.call('PUT', '/api/live-session', one, { device: 'phone-0001', sessionId: 's1', session: s, acks });
+  await snap(h, { entries: [1] });
+  const a = (await h.call('POST', '/api/token/live-session/ops', tok, { ops: [{ op: 'finish' }], summary: 'x' })).body.id;
+  await snap(h, { entries: [2] }, [{ id: a, status: 'applied', inverse: [{ op: 'set_update', eid: 'e', sid: 's', weight: 55 }], sessionId: 's1' }]);
+  const undo = (hh, key = 'K', hash = 'h') => hh.call('POST', '/api/token/changes/undo', tok, { change: { via: 'mcp', idem: { key, hash } } });
+  const first = await undo(h);
+  assert.equal(first.status, 202);
+  // Before the phone answered, after it did, and after a restart.
+  const wait = await undo(h);
+  assert.deepEqual([wait.status, wait.body.replayed, wait.body.id], [202, true, first.body.id]);
+  await snap(h, { entries: [1] }, [{ id: first.body.id, status: 'applied', sessionId: 's1' }]);
+  const again = await undo(h);
+  assert.deepEqual([again.body.replayed, again.body.undoes], [true, first.body.undoes]);
+  assert.equal((await undo(h, 'K', 'other')).status, 422);
+  h.child.kill('SIGKILL'); await h.exited;
+  // The channel's own memory of it is short; the journal's is not.
+  fs.rmSync(path.join(h.dir, 'active-u_one.json'));
+  const h2 = await startServer(t, { dataDir: h.dir });
+  const late = await undo(h2);
+  assert.deepEqual([late.status, late.body.replayed, late.body.undoes], [200, true, first.body.undoes]);
+  assert.equal(h2.read('state-u_one.json').workouts[0].entries[0].sets[0].w, 55, 'the change before it stands');
+  assert.equal((await undo(h2, 'K2')).status, 200);
+  assert.equal(h2.read('state-u_one.json').workouts[0].entries[0].sets[0].w, 50);
+});
+
+test('an undo over another unit is a conflict that says so, and writes nothing', async t => {
+  const h = await start(t);
+  const tok = bearer(await h.token('u_one', ALL));
+  const d = await get(h, tok); d.state.workouts = [];
+  await put(h, tok, d, { via: 'mcp', summary: 'x' });
+  await h.call('PUT', '/api/data', one, { state: { ...h.read('state-u_one.json'), unit: 'lb', unitSet: { at: Date.now(), convert: true } }, baseRev: 4, stamped: true });
+  const u = await h.call('POST', '/api/token/changes/undo', tok, {});
+  assert.deepEqual([u.status, u.body.code, u.body.unit, u.body.was], [409, 'EUNIT', 'lb', 'kg']);
+  assert.equal(h.read('state-u_one.json')._rev, 5);
+  assert.equal((await h.call('GET', '/api/token/changes?deleted=1', tok)).body.deleted[0].unit, 'kg');
+});
+
+test('require_journal: a deletion whose copy cannot be kept is refused before anything is written', async t => {
+  const h = await start(t);
+  const tok = bearer(await h.token('u_one', ALL));
+  const gone = async () => { const d = await get(h, tok); d.state.workouts = []; return d; };
+  fs.mkdirSync(path.join(h.dir, 'changes-u_one.json.tmp'));
+  const before = fs.readFileSync(path.join(h.dir, 'state-u_one.json'), 'utf8');
+  const no = await put(h, tok, await gone(), { via: 'mcp', summary: 'x', require_journal: true });
+  assert.deepEqual([no.status, no.body.code], [503, 'ENOJOURNAL']);
+  assert.equal(fs.readFileSync(path.join(h.dir, 'state-u_one.json'), 'utf8'), before);
+  assert.deepEqual((await h.call('GET', '/api/token/changes?deleted=1', tok)).body, { changes: [], deleted: [] });
+  assert.equal((await h.call('PUT', '/api/data', one, { state: { ...JSON.parse(before), workouts: [] }, baseRev: 3, stamped: true, change: { via: 'mcp', require_journal: true } })).status, 503);
+  fs.rmdirSync(path.join(h.dir, 'changes-u_one.json.tmp'));
+  assert.equal((await put(h, tok, await gone(), { via: 'mcp', summary: 'x', require_journal: true })).status, 200);
+  assert.equal(h.read('changes-u_one.json').trash[0].id, 'w1');
+  // A copy too large for the bin is no copy either.
+  const S = h.read('state-u_one.json');
+  S.workouts = [{ id: 'big', d: '2026-12-02', entries: [], note: 'x'.repeat(2.2e6) }];
+  await h.call('PUT', '/api/data', one, { state: S, baseRev: 4, stamped: true });
+  assert.equal((await put(h, tok, await gone(), { via: 'mcp', require_journal: true })).body.code, 'ENOJOURNAL');
+  assert.equal(h.read('state-u_one.json')._rev, 5);
+});
+
+test('restores: only while it still lies in the bin of that revision', async t => {
+  const h = await start(t);
+  const tok = bearer(await h.token('u_one', ALL));
+  const d = await get(h, tok), w = d.state.workouts[0];
+  d.state.workouts = [];
+  await put(h, tok, d, { via: 'mcp', summary: 'x' });
+  const back = async (id = 'w1', type = 'workout') => { const now = await get(h, tok); now.state.workouts.push(w); return put(h, tok, now, { via: 'mcp', summary: 'back', restores: { type, id } }); };
+  assert.deepEqual([(await back('w9')).status, (await back('w9')).body.code], [410, 'EGONE']);
+  assert.equal((await back('w1', 'routine')).status, 410);
+  assert.equal((await back('w1', 'photo')).status, 400);
+  assert.equal(h.read('state-u_one.json')._rev, 4);
+  assert.equal((await back()).status, 200);
+  assert.equal((await back()).status, 410, 'it is back already');
+  // Deleted again, then the whole profile reset.
+  const e = await get(h, tok); e.state.workouts = [];
+  await put(h, tok, e, { via: 'mcp', summary: 'x' });
+  await h.call('PUT', '/api/data', one, { state: { unit: 'kg', workouts: [], routines: [], resetAt: Date.now(), resetIds: {} }, stamped: true });
+  const late = await back();
+  assert.deepEqual([late.status, late.body.code], [410, 'EGONE']);
+  assert.deepEqual(h.read('state-u_one.json').workouts, []);
 });

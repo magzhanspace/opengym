@@ -23,6 +23,7 @@ import { normalizeRepRange } from './rep-range.js'
 import { nextRung } from './ladders.js'
 import { gymSplitView } from './gym-split.js'
 import { isPyramid } from './pyramid.js'
+import { staysPut } from './no-progress.js'
 import { backoffAt } from './backoff.js'
 import { ownedWeightsFor, ownedKindFor, ownedUp, ownedDeload, ownedAround } from './dumbbells.js'
 
@@ -110,9 +111,11 @@ export const profileRule = S => (POLICIES_FOR.reps.includes(S?.progDefault) ? S.
 
 // The policy in force for one exercise: its own override, else the routine's default, else
 // the mode's default: for reps the profile's (`fallback`, profileRule above), linear without one.
+// Yoga, stretching and mobility follow only a rule of their own (no-progress.js).
 export function policyFor(cfg, routine, mode, fallback = 'linear') {
   // Pyramid sets are never progressed: the lifter picks every set's weight (CONTEXT.md).
   if (isPyramid(cfg)) return 'off'
+  if (cfg && !cfg.prog && staysPut(cfg.id)) return 'off'
   const m = mode || modeOf(cfg || {})
   const allowed = POLICIES_FOR[m] || ['off']
   const pick = (cfg && cfg.prog) || (routine && routine.prog) || (m === 'reps' ? fallback || 'linear' : 'off')

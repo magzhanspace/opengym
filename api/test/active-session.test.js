@@ -77,6 +77,26 @@ test('srev moves with the snapshot only, and never goes back over a lost file', 
   assert.ok(put({ entries: [2] }, {}, make()).srev > b);
 });
 
+test('the rest timer alone is stored and told, and is no new revision', async t => {
+  const { store, put, ops, make } = setup(t);
+  const session = (timer, w = 60) => ({ entries: [{ eid: 'e1', sets: [{ sid: 'x1', w }] }], ...(timer !== undefined ? { timer } : {}) });
+  const running = { eid: 'e1', running: true, ends_at: 1_800_000_090_000, total_sec: 90 };
+  const { srev } = put(session());
+  const held = store.wait('u', { device: PHONE, srev });
+  for (const timer of [null, running, { eid: 'e1', running: false, remaining_sec: 40, total_sec: 90 }, null, running]) {
+    assert.equal(put(session(timer)).srev, srev);
+    assert.deepEqual([store.view('u').session.timer, store.view('u').srev], [timer, srev]);
+  }
+  assert.deepEqual(make().view('u').session.timer, running, 'and it is on disk');
+  assert.equal((await held).status, 204, 'the phone is not told of its own timer');
+  assert.equal(ops(SET, { expectedRevision: srev }).status, 202, 'whoever read before the rest began may still change a set');
+  // A set along with the timer is a new revision, and so is a set alone.
+  const both = put(session(null, 65)).srev;
+  assert.ok(both > srev);
+  assert.ok(put(session(null, 70)).srev > both);
+  assert.equal(ops(SET, { expectedRevision: both }).status, 409);
+});
+
 test('pictures, recordings and keys never reach the file', t => {
   const { put, store, dir } = setup(t);
   put({ entries: [{ id: '1', media: ['h'], note: 'ok', voiceClips: ['x'] }], photo: 'p', accessToken: 'k' });
@@ -197,4 +217,59 @@ test('a restart keeps the queue; a wait ends when its client leaves, on drop and
   store.close();
   assert.equal((await w3).status, 204);
   assert.equal((await store.wait('v', { device: TAB })).status, 204, 'and none is held after it');
+});
+
+/* Review P0: a write that fails once. */
+const flaky = t => {
+  const ctl = { fail: false, after: 0 }, h = setup(t, { write: (f, s) => { if (ctl.after > 0 && !--ctl.after) ctl.fail = true; if (ctl.fail) { ctl.fail = false; throw new Error('disk full'); } fs.writeFileSync(f, s); } });
+  return { ...h, ctl };
+};
+test('operations that could not be stored are never handed to the phone', t => {
+  const { store, put, ops, ctl } = flaky(t);
+  put({ entries: [1] });
+  ctl.fail = true;
+  assert.throws(() => ops([{ op: 'discard' }]), /disk full/);
+  assert.deepEqual(put({ entries: [1] }).batches, []);
+  assert.deepEqual(store.view('u').pending, []);
+});
+test('an ack that could not be stored counts when it comes again', t => {
+  const { put, ops, ctl, results } = flaky(t);
+  put({ entries: [1] });
+  const { id } = ops([{ op: 'discard' }]).body;
+  put({ entries: [1] });
+  const acks = [{ id, status: 'applied', sessionId: 's1' }];
+  ctl.fail = true;
+  assert.throws(() => put(null, { acks }), /disk full/);
+  assert.equal(results.length, 0);
+  put(null, { acks });
+  assert.deepEqual(results.map(r => [r.id, r.discarded]), [[id, { entries: [1] }]]);
+  put(null, { acks });
+  assert.equal(results.length, 1);
+});
+test('what the phone made of a batch reaches the journal later when it could not at once, a restart included', t => {
+  const heard = [], ctl = { down: true };
+  const { put, ops, make, store } = setup(t, { onResult: (uid, r) => { if (ctl.down) throw new Error('journal down'); heard.push(r); } });
+  put({ entries: [1] });
+  const { id } = ops([{ op: 'discard' }]).body;
+  put({ entries: [1] });
+  put(null, { acks: [{ id, status: 'applied', sessionId: 's1' }] });
+  assert.deepEqual(heard, []);
+  ctl.down = false;
+  const later = make();
+  later.settle('u');
+  assert.deepEqual(heard.map(r => [r.id, r.discarded]), [[id, { entries: [1] }]]);
+  later.settle('u'); make().settle('u');
+  assert.equal(heard.length, 1);
+  assert.ok(store);
+});
+test('a wait that cannot store does not break the request that woke it', async t => {
+  const { store, put, ops, ctl } = flaky(t);
+  const { srev } = put({ entries: [1] });
+  const held = store.wait('u', { device: PHONE, srev });
+  // The operations are stored; handing them over is not.
+  ctl.after = 2;
+  assert.equal(ops([{ op: 'finish' }]).status, 202);
+  assert.equal((await held).status, 204);
+  assert.equal(store.view('u').pending.length, 1);
+  assert.equal((await store.wait('u', { device: PHONE, srev })).body.batches.length, 1);
 });

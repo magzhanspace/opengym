@@ -32,7 +32,7 @@ export const startTimeOf = w => {
 // key the sync gives it (`workoutKey` in sync-merge.js). That is also what a move or an edit
 // freezes as its id — so a sheet still holding the copy from before that (the detail sheet, when
 // a sync brings the frozen record in while it is open) still finds its workout.
-const syncKeyOf = w => (w?.id != null ? w.id : legacySyncKey(w))
+export const syncKeyOf = w => (w?.id != null ? w.id : legacySyncKey(w))
 export const sameWorkout = (a, b) => syncKeyOf(a) === syncKeyOf(b)
 
 // The workout as it is after the move: same session, new position in time. The duration is

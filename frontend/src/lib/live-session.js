@@ -186,7 +186,7 @@ export function startLiveSession({
 
   /* ---------- telling the server ---------- */
   function owed() {
-    const snap = sessionSnapshot(S()), text = JSON.stringify(snap)
+    const snap = sessionSnapshot(S(), useUI.getState().timer || null), text = JSON.stringify(snap)
     return { snap, text, changed: text !== sent, acks: mem.acks }
   }
   function schedule(ms = PUSH_MS) {
@@ -339,7 +339,9 @@ export function startLiveSession({
       } else {
         next.active.applied = kept([...list(before.active.applied), { id: b.id, at: now(), status: res.status, parts: res.parts, inverse: res.inverse }])
         const place = remapPlaces(before.active.entries, next.active.entries)
-        useStore.getState().update(s => { s.active = next.active }, true)
+        // Saved on this device at once, the phone's file too, but no push: the running workout is not in
+        // the profile's document, and what tells the server is the channel's own message.
+        useStore.getState().update(s => { s.active = next.active }, false)
         ui.moveOwners?.(place)
         for (const a of effects.timer) runTimer(a)
         settle(b.id, ack)
@@ -417,6 +419,10 @@ export function startLiveSession({
     if (!leads()) { gen++; srev = null; sent = null; queue = [] } else if (!hidden() || running()) { lead(); load(); kick() }
   })
   stops.push(useStore.subscribe((st, prev) => { if (st.S !== prev.S || st.user !== prev.user || st.sync !== prev.sync || st.tourSandbox !== prev.tourSandbox) go() }))
+  // The rest started, was held or changed, or is over. Its countdown writes it each second, and that is
+  // no news: what is told of it is its end.
+  const restKey = tm => (!tm || tm.ready ? '' : [tm.forIdx, tm.total, tm.paused ? 'held ' + tm.left : tm.endsAt].join())
+  stops.push(useUI.subscribe((st, prev) => { if (st.timer !== prev.timer && restKey(st.timer) !== restKey(prev.timer)) go() }))
   const freed = () => { if (queue.length && !stopped) { drain(); go() } }
   stops.push(useUI.subscribe((st, prev) => { if (st.sheets !== prev.sheets || !!st.work !== !!prev.work || !!st.countIn !== !!prev.countIn) setTimeout(freed, 0) }))
   if (useCircuit) stops.push(useCircuit.subscribe((st, prev) => { if (st.run !== prev.run) setTimeout(freed, 0) }))

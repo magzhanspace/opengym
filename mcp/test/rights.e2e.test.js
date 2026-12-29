@@ -2,6 +2,9 @@
 // refused, says which right and changes nothing; with exactly what it needs it is let through.
 import fs from 'node:fs'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { describe, test, expect, beforeAll, afterAll } from 'vitest'
 import { startServer, HAVE_API } from './real-server.mjs'
 import { TOOL_NEEDS, CATEGORY_LABEL } from '../src/access.js'
@@ -39,6 +42,32 @@ describe.skipIf(!HAVE_API)('the right of every tool', () => {
   test('every tool of the server has its rights written down, and is listed whatever the token holds', async () => {
     expect((await ai.client.listTools()).tools.map(t => t.name).sort()).toEqual(Object.keys(TOOL_NEEDS).sort())
   })
+  // The document does not change with the rights, so its revision says nothing of them.
+  const settings = call => async () => {
+    await allow({ plans: 'view' })
+    expect((await call('list_routines')).routines).toHaveLength(2)
+    expect((await call('list_workouts')).error).toMatchObject({ code: 'ESCOPE' })
+    await allow({ plans: 'view', workouts: 'view' })
+    expect((await call('list_workouts')).workouts).toHaveLength(1)
+    await allow({ workouts: 'view' })
+    expect((await call('list_routines')).error).toMatchObject({ code: 'ESCOPE' })
+    expect((await call('list_workouts')).workouts).toHaveLength(1)
+  }
+  test('rights changed in Settings count from the next call, over HTTP', () => settings(ai)())
+  test('and over stdio, in the process that is already running', async () => {
+    const { OPENGYM_DATA, ...env } = process.env
+    const client = new Client({ name: 'test', version: '1' })
+    await client.connect(new StdioClientTransport({
+      command: process.execPath, args: [fileURLToPath(new URL('../src/index.js', import.meta.url))], stderr: 'ignore',
+      env: { ...env, OPENGYM_URL: srv.base, OPENGYM_TOKEN: made.token },
+    }))
+    try {
+      await settings(async (name, args = {}) => {
+        const r = await client.callTool({ name, arguments: args }), text = r.content[0].text
+        return r.isError ? { error: text.startsWith('{') ? JSON.parse(text) : text } : JSON.parse(text)
+      })()
+    } finally { await client.close() }
+  }, 30000)
   for (const [tool, needs] of Object.entries(TOOL_NEEDS)) {
     test(tool, async () => {
       const args = ARGS(srv.stored(UID)._rev)[tool] || {}, before = disk()

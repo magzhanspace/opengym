@@ -4,10 +4,11 @@
  *   createJournal(...)        the stored list: record, replay (idempotency), list, undo
  *
  * Kept beside the document in DATA_DIR/changes-<uid>.json, by the server alone. commitState notes
- * every write here before it writes the document, so an entry is on disk whenever its write is;
- * one whose write never came (a crash in between) names a revision the document does not have and
- * is dropped when the file is read. A journal that cannot be written costs its entry, never the
- * write itself.
+ * every write here before it writes the document, so an entry is on disk whenever its write is.
+ * The file also holds what that last step replaced (`prev`): when its write never came (a crash in
+ * between) the document is at an earlier revision, and the journal is read back as it stood then.
+ * A journal that cannot be written costs its entry, never the write itself, unless the writer asked
+ * for the entry (`require_journal`): then nothing is written at all.
  *
  * A record is one entry of a list (a workout, a routine, a day's weigh-in), one key of a map (one
  * day of the plan) or a whole setting. An undo puts the records of one entry back, and only while
@@ -35,6 +36,9 @@ const MAPS = new Set([...PER_KEY, ...STAMPED_MAPS, 'exWeights']);
 const SKIP = new Set(['_rev', '_wid', '_wids', '_ts', '_unstamped', '_prior', 'active', 'deleted', 'edited', 'undone', 'unitSet', 'resetAt', 'resetIds']);
 const ORDER = 'routineOrder';
 
+const TYPES = { workout: 'workouts', routine: 'routines' };   // what "restores" may name
+
+const unitOf = S => (S?.unit === 'lb' ? 'lb' : 'kg');
 const isMap = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const list = v => (Array.isArray(v) ? v : []);
 const clone = v => (v === undefined ? v : JSON.parse(JSON.stringify(v)));
@@ -156,7 +160,18 @@ function weightsWith(items, workout, several) {
 export function createJournal({ fileOf, write, now = Date.now }) {
   const books = new Map();                     // uid -> { changes, trash }, each row with its own text
   const row = v => ({ v, s: JSON.stringify(v) });
-  const again = r => { r.s = JSON.stringify(r.v); };
+
+  /* What a step from "a" to "b" replaced, small enough to go with every save: where the rows are
+     that "a" did not have, and the rows (with their places) that "b" no longer has. */
+  const lostBy = (a, b) => {
+    const had = new Set(a), has = new Set(b);
+    return { fresh: b.flatMap((r, i) => (had.has(r) ? [] : [i])), lost: a.flatMap((r, i) => (has.has(r) ? [] : [[i, r]])) };
+  };
+  const stepBack = (rows, d) => {
+    const fresh = new Set(list(d?.fresh)), out = rows.filter((_, i) => !fresh.has(i));
+    for (const [i, x] of list(d?.lost)) out.splice(i, 0, x);
+    return out;
+  };
 
   /* "rev" is the document's: what the file says about later ones never happened (see the top). */
   function load(uid, rev) {
@@ -165,7 +180,9 @@ export function createJournal({ fileOf, write, now = Date.now }) {
     let d = null;
     try { d = JSON.parse(fs.readFileSync(fileOf(uid), 'utf8')); } catch { /* none yet, or unreadable: starts over */ }
     const ok = x => isMap(x) && (x.rev == null || x.rev <= rev);
-    b = { changes: list(d?.changes).filter(x => ok(x) && Array.isArray(x.items)).map(row), trash: list(d?.trash).filter(ok).map(row) };
+    let changes = list(d?.changes), trash = list(d?.trash);
+    if (d?.prev?.rev > rev) { changes = stepBack(changes, d.prev.changes); trash = stepBack(trash, d.prev.trash); }
+    b = { changes: changes.filter(x => ok(x) && Array.isArray(x.items)).map(row), trash: trash.filter(ok).map(row) };
     books.set(uid, b);
     while (books.size > 50) books.delete(books.keys().next().value);
     return b;
@@ -178,14 +195,12 @@ export function createJournal({ fileOf, write, now = Date.now }) {
     // What the older ones held goes first, the app's before the rest; the lines themselves stay.
     let size = b.changes.reduce((n, r) => n + r.s.length, 0);
     for (const kind of ['app', null]) {
-      for (const r of b.changes) {
-        if (size <= MAX_BEFORE) break;
-        if (r.v.lost || (kind && r.v.by.kind !== kind)) continue;
-        size -= r.s.length;
-        lose(r.v);
-        again(r);
-        size += r.s.length;
-      }
+      b.changes = b.changes.map(r => {
+        if (size <= MAX_BEFORE || r.v.lost || (kind && r.v.by.kind !== kind)) return r;
+        const less = row(lose(r.v));
+        size += less.s.length - r.s.length;
+        return less;
+      });
     }
     while (size > 2 * MAX_BEFORE && b.changes.length > 1) size -= b.changes.shift().s.length;
     const t = now();
@@ -193,63 +208,74 @@ export function createJournal({ fileOf, write, now = Date.now }) {
     let held = b.trash.reduce((n, r) => n + r.s.length, 0);
     while (held > TRASH_BYTES) held -= b.trash.shift().s.length;
   }
-  function lose(v) {
-    v.lost = true;
-    delete v.inverse; delete v.discarded; delete v.result;
-    v.items = v.items.map(({ before, after, at, h, ...i }) => i);
-  }
-  const text = b => '{"v":1,"changes":[' + b.changes.map(r => r.s).join(',') + '],"trash":[' + b.trash.map(r => r.s).join(',') + ']}';
+  // Rows are never changed in place, only replaced: what a step back needs is the rows as they were.
+  const lose = ({ inverse, discarded, result, ...v }) => ({ ...v, lost: true, items: v.items.map(({ before, after, at, h, ...i }) => i) });
+  const joined = rows => '[' + rows.map(r => r.s).join(',') + ']';
+  const delta = ({ fresh, lost }) => '{"fresh":' + JSON.stringify(fresh) + ',"lost":[' + lost.map(([i, r]) => '[' + i + ',' + r.s + ']').join(',') + ']}';
+  const text = (b, prev = '') => '{"v":1,"changes":' + joined(b.changes) + ',"trash":' + joined(b.trash) + prev + '}';
 
-  /* Puts "v" in and saves. The answer takes it out again, for a document that could not be written. */
-  function add(uid, b, v, trash = []) {
-    const kept = { changes: b.changes, trash: b.trash };
-    const undone = v.undoes ? b.changes.find(r => r.v.id === v.undoes) : null;
-    const was = undone && { undone: undone.v.undone };
-    b.changes = [...b.changes, row(v)];
-    b.trash = [...b.trash, ...trash.map(row)];
-    if (undone) {
-      undone.v.undone = v.id;
-      again(undone);
-      // The undo of an undo: what that one took back stands again.
-      const first = undone.v.undoes && b.changes.find(r => r.v.id === undone.v.undoes);
-      if (first) { delete first.v.undone; again(first); }
-    }
+  /* Makes "next" of the book and saves it, with the way back from revision "rev" beside it (null: a
+     line that goes with no write of the document). → { kept: on disk or not, rollback, commit }. */
+  function save(uid, b, next, rev = null) {
+    const was = { changes: b.changes, trash: b.trash };
+    Object.assign(b, next);
     trim(b);
-    try { write(fileOf(uid), text(b)); }
-    catch (e) { console.error('journal: could not be written', e.message); }
-    return () => {
-      Object.assign(b, kept);
-      if (undone) { undone.v.undone = was.undone; again(undone); }
-      try { write(fileOf(uid), text(b)); } catch { /* read back by revision, see the top */ }
+    const prev = rev == null ? '' : ',"prev":{"rev":' + rev + ',"changes":' + delta(lostBy(was.changes, b.changes)) + ',"trash":' + delta(lostBy(was.trash, b.trash)) + '}';
+    let kept = true;
+    try { write(fileOf(uid), text(b, prev)); }
+    catch (e) { kept = false; console.error('journal: could not be written', e.message); }
+    return {
+      kept,
+      rollback() {
+        Object.assign(b, was);
+        if (kept) try { write(fileOf(uid), text(b)); } catch { /* read back by revision, see the top */ }
+      },
+      // The document is written: the way back goes with the next save, or now where it holds what
+      // was meant to be gone.
+      commit(now = false) { if (now && kept) try { write(fileOf(uid), text(b)); } catch { /* with the next */ } },
     };
+  }
+  /* The lines with "v" in at its time, and what it undid marked. */
+  function withLine(changes, v) {
+    const undone = v.undoes ? changes.find(r => r.v.id === v.undoes) : null;
+    // The undo of an undo: what that one took back stands again.
+    const first = undone?.v.undoes;
+    const out = changes.map(r => {
+      if (r === undone) return row({ ...r.v, undone: v.id });
+      if (first && r.v.id === first) { const { undone: _u, ...x } = r.v; return row(x); }
+      return r;
+    });
+    const later = out.findIndex(r => r.v.at > v.at);
+    out.splice(later < 0 ? out.length : later, 0, row(v));
+    return out;
   }
   const newId = () => 'c_' + crypto.randomBytes(9).toString('base64url');
 
   /**
-   * Notes the write of "next" over "cur" (both as stored). → { id, rollback }, or null when it
-   * changed nothing worth a line. "by" { kind, name, id }, "change" what the writer says of it.
+   * Notes the write of "next" over "cur" (both as stored). → { id, written, kept, rollback, commit },
+   * or null when it changed nothing worth a line. "written": the line is on disk. "kept": so is a
+   * copy of everything taken out. "by" { kind, name, id }, "change" what the writer says of it.
    */
   function record(uid, cur, next, { by, change = null, undoes = null } = {}) {
     const b = load(uid, cur?._rev || 0);
     const reset = (Number(next.resetAt) || 0) > (Number(cur?.resetAt) || 0);
     let items = reset ? [] : diffState(cur, next);
     if (!items.length && !reset && !change?.idem) return null;
+    const removedElse = items.some(i => i.what === 'removed' && !TRASHED.has(i.key));
     const id = newId(), t = now();
-    const v = { id, at: t, rev: next._rev, by: { kind: by.kind, name: by.name || '', id: by.id || null } };
-    let trash = [];
-    if (reset) {
-      // "Reset everything" is meant: nothing from before it may come back out of here.
-      b.changes = []; b.trash = [];
-    } else {
+    let v = { id, at: t, rev: next._rev, by: { kind: by.kind, name: by.name || '', id: by.id || null }, unit: unitOf(cur) };
+    // "Reset everything" is meant: nothing from before it may come back out of here.
+    let held = reset ? [] : b.trash, trash = [];
+    if (!reset) {
       const out = items.filter(i => i.what === 'removed' && TRASHED.has(i.key));
       const several = out.filter(i => i.key === 'workouts').length > 1;
       trash = out.map(i => {
         const weights = i.key === 'workouts' ? weightsWith(items, i.before, several) : null;
-        return { key: i.key, id: i.id, at: t, rev: next._rev, by: v.by, change: id, label: i.label, value: i.before, ...(weights ? { exWeights: weights } : {}) };
+        return { key: i.key, id: i.id, at: t, rev: next._rev, by: v.by, change: id, label: i.label, unit: v.unit, value: i.before, ...(weights ? { exWeights: weights } : {}) };
       });
       if (items.some(i => i.what === 'added' && TRASHED.has(i.key))) {
         const back = new Set(items.filter(i => i.what === 'added').map(i => i.key + '|' + i.id));
-        b.trash = b.trash.filter(r => !back.has(r.v.key + '|' + r.v.id));
+        held = held.filter(r => !back.has(r.v.key + '|' + r.v.id));
       }
     }
     if (items.length > MAX_ITEMS || !cur) {
@@ -260,19 +286,31 @@ export function createJournal({ fileOf, write, now = Date.now }) {
     }
     v.items = items.map(({ value, ...i }) => ({ ...i, h: hashOf(i.key, value) }));
     v.summary = change?.summary || (reset ? 'profile reset' : !cur ? 'first sync' : summaryOf(v.items, v.counts));
-    if (reset) v.lost = true;
+    // A switch of the unit is the app's to take back: every load in the profile goes with it.
+    if (reset || (cur && unitOf(cur) !== unitOf(next))) v = lose(v);
     if (change?.tool) v.tool = change.tool;
     if (undoes) v.undoes = undoes;
-    if (JSON.stringify(v).length > MAX_ENTRY) lose(v);
+    if (JSON.stringify(v).length > MAX_ENTRY) v = lose(v);
     if (change?.idem) { v.idem = change.idem; if (change.result !== undefined) v.result = change.result; }
-    return { id, rollback: add(uid, b, v, trash) };
+    const taken = trash.map(row);
+    const saved = save(uid, b, { changes: withLine(reset ? [] : b.changes, v), trash: [...held, ...taken] }, next._rev);
+    // Removed workouts and routines have their copy in the bin, anything else only in the line.
+    const line = b.changes.find(r => r.v.id === id);
+    const copied = taken.every(r => b.trash.includes(r)) && !!line && (!line.v.lost || !removedElse);
+    return { id, ...saved, written: saved.kept, kept: saved.kept && copied, commit: () => saved.commit(reset) };
   }
 
-  /** What a phone made of a batch (active-session.js), as a line of its own; undone through it too. */
+  /** What a phone made of a batch (active-session.js), as a line of its own; undone through it too.
+   *  Told twice it is one line. Throws when it cannot be kept, to be told again later. */
   function recordSession(uid, rev, r) {
     const b = load(uid, rev);
-    const v = {
-      id: newId(), at: now(), rev: null, by: { kind: r.by?.kind || 'mcp', name: r.by?.name || '', id: null },
+    const known = b.changes.find(x => x.v.batch === r.id);
+    if (known) return known.v.id;
+    // The key an undo was asked with stays with it: a repeat finds it here, whatever came since.
+    const idem = r.undoes && r.idem ? { key: r.idem.key, hash: r.idem.hash } : null;
+    let v = {
+      id: newId(), at: r.at || now(), rev: null, by: { kind: r.by?.kind || 'mcp', name: r.by?.name || '', id: idem ? r.idem.by : null },
+      ...(r.unit ? { unit: r.unit } : {}), ...(idem ? { idem } : {}),
       summary: r.summary || r.ops.map(o => o.op).slice(0, 5).join(', '),
       items: [{ key: 'session', id: r.sessionId || null, what: r.discarded ? 'removed' : 'changed', label: '' }],
       batch: r.id, ...(r.status === 'partial' ? { partial: true } : {}),
@@ -280,8 +318,9 @@ export function createJournal({ fileOf, write, now = Date.now }) {
       ...(r.undoes ? { undoes: r.undoes } : {}),
     };
     if (!v.inverse && !v.discarded) v.lost = true;
-    if (JSON.stringify(v).length > 4 * MAX_ENTRY) lose(v);
-    add(uid, b, v);
+    if (JSON.stringify(v).length > 4 * MAX_ENTRY) v = lose(v);
+    const saved = save(uid, b, { changes: withLine(b.changes, v) });
+    if (!saved.kept) { saved.rollback(); throw new Error('not written'); }
     return v.id;
   }
 
@@ -315,7 +354,7 @@ export function createJournal({ fileOf, write, now = Date.now }) {
     return {
       changes: out,
       deleted: b.trash.map(r => r.v).reverse().filter(v => seen(v.key, scopes)).slice(0, n)
-        .map(v => ({ key: v.key, id: v.id, at: v.at, until: v.at + TRASH_MS, by: { kind: v.by.kind, name: v.by.name }, change_id: v.change, label: v.label, value: v.value, ...(v.exWeights ? { exWeights: v.exWeights } : {}) })),
+        .map(v => ({ key: v.key, id: v.id, at: v.at, until: v.at + TRASH_MS, by: { kind: v.by.kind, name: v.by.name }, change_id: v.change, label: v.label, unit: v.unit || null, value: v.value, ...(v.exWeights ? { exWeights: v.exWeights } : {}) })),
     };
   }
 
@@ -342,13 +381,19 @@ export function createJournal({ fileOf, write, now = Date.now }) {
     return { entry: v };
   }
 
+  /** Whether { type, id } still lies in the bin at revision "rev", as far as "scopes" see it. */
+  function holds(uid, rev, { type, id }, scopes = null) {
+    const t = now(), key = TYPES[type];
+    return seen(key, scopes) && load(uid, rev).trash.some(r => r.v.key === key && r.v.id === id && t - r.v.at < TRASH_MS);
+  }
+
   function drop(uid) {
     books.delete(uid);
     try { fs.unlinkSync(fileOf(uid)); } catch { /* never had one */ }
   }
   /** Whether "scopes" see all of an entry, so its stored answer may go to them. */
   const sees = (v, scopes) => !scopes || visible(v, scopes).all;
-  return { record, recordSession, read, replay, target, drop, sees };
+  return { record, recordSession, read, replay, target, holds, drop, sees };
 }
 
 /** The records of a document as undo looks them up: value by key and id. */
@@ -359,11 +404,25 @@ function valueOf(S, key, id) {
   return S[key];
 }
 
+/** Whether an entry was made in another unit than the profile has now. */
+export const otherUnit = (cur, entry) => !!entry.unit && entry.unit !== unitOf(cur);
+
+// The history is read by its order, by day and start: a workout that moves goes to its own place.
+const later = (a, b) => (a.d !== b.d ? String(a.d) > String(b.d) : Number(a.start) > Number(b.start));
+function placeWorkout(xs, w, at = xs.length) {
+  const n = Math.min(at, xs.length);
+  const fits = !(n > 0 && later(xs[n - 1], w)) && !(n < xs.length && later(w, xs[n]));
+  const i = fits ? n : xs.findIndex(x => later(x, w));
+  xs.splice(i < 0 ? xs.length : i, 0, w);
+}
+
 /**
  * "cur" with the records of "entry" as they were before it, stamped at "at" so that every device's
- * merge takes them over what the entry wrote. → { next } or { conflicts: [items] }.
+ * merge takes them over what the entry wrote. → { next }, { conflicts: [items] }, or { unit } when
+ * the entry holds loads in another unit than the profile has now: its numbers would lie.
  */
 export function undoState(cur, entry, at) {
+  if (otherUnit(cur, entry)) return { unit: entry.unit };
   // An order still stands while the routines both know follow each other the way it left them.
   const ids = xs => list(xs).map(id => ({ id }));
   const conflicts = entry.items.filter(i => (i.key === ORDER ? orderMoved(ids(i.after), ids(valueOf(cur, ORDER))) : hashOf(i.key, valueOf(cur, i.key, i.id)) !== i.h));
@@ -384,10 +443,13 @@ export function undoState(cur, entry, at) {
         // (sync-stamps.js), and stampPut stamps what differs.
         for (const m of META) if (m in x) v[m] = x[m]; else delete v[m];
         if (DAILY.has(key)) v.t = at;
-        xs[xs.indexOf(x)] = v;
+        const n = xs.indexOf(x);
+        if (key === 'workouts' && (x.d !== v.d || x.start !== v.start)) { xs.splice(n, 1); placeWorkout(xs, v, n); }
+        else xs[n] = v;
       } else {
         if (DAILY.has(key)) v.t = at;
-        xs.splice(Math.min(i.at ?? xs.length, xs.length), 0, v);
+        if (key === 'workouts') placeWorkout(xs, v, i.at);
+        else xs.splice(Math.min(i.at ?? xs.length, xs.length), 0, v);
       }
     } else if (MAPS.has(key)) {
       const m = isMap(next[key]) ? next[key] : (next[key] = {});
@@ -410,13 +472,18 @@ export function undoState(cur, entry, at) {
   return { next };
 }
 
-/** What a writer says of its change, cleaned: { via, tool, summary, idem, result }; false when malformed. */
+/** What a writer says of its change, cleaned: { via, tool, summary, idem, result, require_journal,
+ *  restores }; false when malformed. */
 export function cleanChange(v, idemOf) {
   if (v == null) return null;
   if (!isMap(v)) return false;
   const idem = idemOf(v.idem);
   if (idem === false) return false;
+  const r = v.restores ?? null;
+  if (r !== null && !(isMap(r) && Object.hasOwn(TYPES, r.type) && typeof r.id === 'string' && r.id)) return false;
+  if (v.require_journal != null && typeof v.require_journal !== 'boolean') return false;
   const str = (x, n) => (typeof x === 'string' ? x.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, n) : '');
   const small = v.result !== undefined && JSON.stringify(v.result).length <= MAX_RESULT;
-  return { via: v.via === 'mcp' ? 'mcp' : null, tool: str(v.tool, 60), summary: str(v.summary, 300), idem, ...(small ? { result: v.result } : {}) };
+  return { via: v.via === 'mcp' ? 'mcp' : null, tool: str(v.tool, 60), summary: str(v.summary, 300), idem, ...(small ? { result: v.result } : {}),
+    ...(v.require_journal ? { require_journal: true } : {}), ...(r ? { restores: { type: r.type, id: r.id } } : {}) };
 }

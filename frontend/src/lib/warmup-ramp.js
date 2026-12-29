@@ -24,6 +24,8 @@ import { isWarmupRow, makeSideSet } from './workout-model.js'
 import { exerciseOf, isAssisted } from './exercises.js'
 import { rungWeight } from './warmup-snap.js'
 import { isoRun } from './bidi.js'
+import { convertExact } from './units.js'
+import { fmtNum } from './format.js'
 
 export const WARMUP_AUTO = ['off', 'compounds', 'all']
 export const WARMUP_MODES = ['auto', 'own', 'none']
@@ -62,7 +64,13 @@ const clampInt = (v, lo, hi) => {
   return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : null
 }
 
-/** One saved row, cleaned: `{ wb: true, r }` for the bare bar, else `{ wp, r }`. Null for junk. */
+/**
+ * One saved row, cleaned: `{ wb: true, r }` for the bare bar, else `{ wp, r }`. Null for junk.
+ * A row with an exact weight carries it beside the percent: `{ wp, r, w, u }`, `w` in the unit `u`
+ * it was given in (so a profile that switches kg and lb still means the same plates). It opens at
+ * `w` as it is, on no grid and at no share of the work weight; `wp` is what an app from before
+ * exact rows shows instead, close to it.
+ */
 export function cleanOwnRow(row) {
   if (!row || typeof row !== 'object') return null
   const r = clampInt(row.r, 1, OWN_REPS_MAX)
@@ -71,9 +79,23 @@ export function cleanOwnRow(row) {
   const wp = Number(row.wp)
   if (!Number.isFinite(wp)) return null
   // 0 is the body alone on a weighted bodyweight lift; anything else sits in the usual range.
-  if (wp === 0) return { wp: 0, r }
+  if (wp === 0) return { wp: 0, r, ...exactOf(row) }
   const pct = Math.min(OWN_PCT_MAX, Math.max(OWN_PCT_MIN, Math.round(wp)))
-  return { wp: pct, r }
+  return { wp: pct, r, ...exactOf(row) }
+}
+const exactOf = row => {
+  const w = row.w == null || row.w === '' ? NaN : Number(row.w)
+  return Number.isFinite(w) && w >= 0 ? { w, ...(row.u === 'kg' || row.u === 'lb' ? { u: row.u } : {}) } : {}
+}
+/** The exact weight of a saved row in `unit`, or null for a row that follows the work weight. */
+export function exactWarmupWeight(row, unit = 'kg') {
+  if (row?.w == null) return null
+  return !row.u || row.u === unit ? row.w : convertExact(row.w, row.u, unit, 2)
+}
+/** The percent an exact weight stands for, for an app that reads only percents. */
+export function warmupPct(w, work) {
+  if (!(w > 0)) return 0
+  return work > 0 ? Math.min(OWN_PCT_MAX, Math.max(OWN_PCT_MIN, Math.round((w / work) * 100))) : 50
 }
 
 /** A slot's saved block, cleaned and in order. */
@@ -151,6 +173,24 @@ export function rungRows(rungs, { work, grid, floor = 0, perSide = false }) {
   return out
 }
 
+// A block of your own: its percent rows as rungs, a row with an exact weight just as it was written,
+// whatever the work set weighs. `wx` keeps it there when the work weight moves (history.js
+// rerampWarmups).
+function ownRowSets(rows, { work, unit, perSide, ...opts }) {
+  const out = []
+  for (const r of rows) {
+    const w = exactWarmupWeight(r, unit)
+    if (w == null) {
+      const [row] = work > 0 ? rungRows([r], { work, perSide, ...opts }) : []
+      if (row && !(out.length && row.w <= out[out.length - 1].w)) out.push(row)
+      continue
+    }
+    const row = { w, r: r.r, done: false, phase: 'warmup', warmup: true, wp: r.wp, wx: true }
+    out.push(perSide ? makeSideSet({ ...row, r: r.r * 2 }) : row)
+  }
+  return out
+}
+
 /** The first work row's load: the heavier side on a per-side row. */
 export const workLoadOf = rows => {
   const row = (rows || []).find(r => !isWarmupRow(r))
@@ -166,8 +206,9 @@ export function warmupBlock(S, cfg, rows, { grid, floor = 0, unit = 'kg' } = {})
   const source = warmupSource(S, cfg)
   if (source.kind !== 'auto' && source.kind !== 'own') return null
   const work = workLoadOf(rows)
-  if (!(work > 0)) return []
   const perSide = isPerSide(cfg)
+  if (source.kind === 'own' && source.rows.some(r => r.w != null)) return ownRowSets(source.rows, { work, unit, grid, floor, perSide })
+  if (!(work > 0)) return []
   if (source.kind === 'own') return rungRows(source.rows, { work, grid, floor, perSide })
   const kg = unit === 'lb' ? work * LB_KG : work
   // A dip belt or a vest ("weighted" equipment) adds load to the body, so it warms up like a
@@ -199,6 +240,8 @@ export function ownRowsFromSession(rows, floor = 0) {
   const out = warm.slice(0, MAX_OWN_WARMUPS).map(row => {
     const r = isSideSetRow(row) ? Math.max(Number(row.sides.L?.r) || 0, Number(row.sides.R?.r) || 0) : Number(row.r) || 0
     const w = Number(row.w) || 0
+    // A row that opened at an exact weight stays one, at the weight it has now.
+    if (row.wx === true) return cleanOwnRow({ wp: warmupPct(w, work), r, w })
     if (floor > 0 && Math.abs(w - floor) < 1e-6) return cleanOwnRow({ wb: true, r })
     return cleanOwnRow({ wp: Math.round((w / work) * 100), r })
   }).filter(Boolean)
@@ -209,5 +252,5 @@ const isSideSetRow = row => !!row?.sides && typeof row.sides === 'object'
 /** Two saved blocks hold the same rows. */
 export const sameOwnRows = (a, b) => JSON.stringify((a || []).map(cleanOwnRow)) === JSON.stringify((b || []).map(cleanOwnRow))
 
-/** A block as one short line: "Bar × 10 · 40% × 5 · 60% × 3". `bar` is the translated word. */
-export const ownRowsLine = (rows, bar = 'Bar') => (rows || []).map(r => isoRun((r.wb ? bar : r.wp === 0 ? '0' : r.wp + '%') + ' × ' + r.r)).join(' · ')
+/** A block as one short line: "Bar × 10 · 40% × 5 · 60% × 3"; an exact row reads as its weight. `bar` is the translated word. */
+export const ownRowsLine = (rows, bar = 'Bar') => (rows || []).map(r => isoRun((r.w != null ? fmtNum(r.w) : r.wb ? bar : r.wp === 0 ? '0' : r.wp + '%') + ' × ' + r.r)).join(' · ')

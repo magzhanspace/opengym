@@ -11,7 +11,7 @@ import {
   fmt, setLabel, exLine, muscleName, policyName, friendlyDuration, ratio, muscleOrder
 } from './labels.js'
 import {
-  modeOf, workoutVolume, setsDone, setUnitsTotal, effectiveRoutines, effectiveRoutineIds, lastEntryFor, workoutAt
+  modeOf, workoutVolume, setsDone, setUnitsTotal, effectiveRoutines, effectiveRoutineIds, lastEntryFor
 } from '../../frontend/src/lib/history.js'
 import { queueView } from '../../frontend/src/lib/queue.js'
 import { deriveSessionName } from '../../frontend/src/lib/session-merge.js'
@@ -28,6 +28,7 @@ import { programmesOf, programmeStatus, programmeRoutineIds } from '../../fronte
 import { readingsOf, dailyModeOf } from '../../frontend/src/lib/weigh-ins.js'
 import { setVideosOf, setVideoCount } from '../../frontend/src/lib/set-videos.js'
 import { withIds } from '../../frontend/src/lib/session-ids.js'
+import { syncKeyOf } from '../../frontend/src/lib/workout-date.js'
 
 /* ---------- helpers ---------- */
 
@@ -317,8 +318,9 @@ export const listWorkouts = {
       workouts: filtered.map(w => ({
         // The only thing that identifies a session uniquely. Two workouts on one day is
         // ordinary — a lifting session and an evening run — and without an id here the second
-        // one cannot be asked about at all.
-        id: w.id || null,
+        // one cannot be asked about at all. One from before workouts had ids goes by its day and
+        // start, as the sync names it.
+        id: syncKeyOf(w),
         date: w.d,
         routine_id: w.routineId || null,
         routine_name: w.name || null,
@@ -347,7 +349,7 @@ const gymOf = w => (w && w.gym && typeof w.gym === 'object' && String(w.gym.name
 export function workoutView(stored, S) {
   const w = withIds(stored)
   return {
-    id: w.id || null,
+    id: syncKeyOf(w),
     date: w.d,
     start: w.start ? hhmm(w.start, userToday(S).tz) : null,
     routine_id: w.routineId || null,
@@ -386,7 +388,7 @@ export const getWorkout = {
     const workouts = S.workouts || []
     let w
     if (workout_id) {
-      w = workouts.find(x => x.id === workout_id)
+      w = workouts.find(x => syncKeyOf(x) === workout_id)
       if (!w) { const e = new Error(`no workout with id ${workout_id}`); e.code = 'ENOENT'; throw e }
     } else if (date) {
       const sameDay = workouts.filter(x => x.d === date)
@@ -399,7 +401,7 @@ export const getWorkout = {
           date,
           message: `${sameDay.length} workouts were logged on ${date} — call get_workout again with one of these workout_id values.`,
           workouts: sameDay.map(x => ({
-            id: x.id || null,
+            id: syncKeyOf(x),
             routine_name: x.name || null,
             sets_done: setsDone(x),
             volume: workoutVolume(x),
@@ -512,16 +514,13 @@ export const muscleBalance = {
   handler: ({ period }) => {
     const S = getState()
     if (!S) return noState()
-    // Whole local days, counting today: a week is the 7 dates ending today, a month the 30. The
-    // cutoff used to be an instant 7 x 24h back, which for the workouts that carry no clock — an
-    // import, a hand-added session; they fall back to their date at local noon — pulled in an
-    // EIGHTH calendar date, the one 7 days ago. "Last 7 days" listing 8 of them.
-    const now = new Date()
-    const midnightDaysBack = n => new Date(now.getFullYear(), now.getMonth(), now.getDate() - n).getTime()
-    const cutoff = period === 'week' ? midnightDaysBack(6)
-      : period === 'month' ? midnightDaysBack(29)
-        : Number.NEGATIVE_INFINITY
-    const workouts = (S.workouts || []).filter(w => workoutAt(w) >= cutoff)
+    // Whole days of the user, counting today: a week is the 7 dates ending today, a month the 30.
+    // Dates are compared, as in list_workouts, and not moments: this server's clock and zone say
+    // nothing about which day a workout was on, and one without a clock has only its date.
+    const { today, note } = userToday(S)
+    const daysBack = n => { const d = new Date(today + 'T12:00:00'); d.setDate(d.getDate() - n); return localIso(d) }
+    const cutoff = period === 'week' ? daysBack(6) : period === 'month' ? daysBack(29) : null
+    const workouts = (S.workouts || []).filter(w => cutoff === null || w.d >= cutoff)
     // loadOf() resolves each entry through EXIDX, which holds the catalogue only, so a
     // custom exercise's sets score zero here. Attaching the custom itself lets loadOf's own
     // `historical` branch resolve it. Only a *found* custom: exOr's miss placeholder carries
@@ -539,10 +538,8 @@ export const muscleBalance = {
     const levels = levelsOf(load)
     return {
       period,
-      // Local, like every other date this API reports (get_week_plan.today, every workout date).
-      // toISOString() reads UTC, so late in the evening west of Greenwich the reported cutoff was
-      // the day AFTER the one the filter used, and east of Greenwich the day before.
-      cutoff_iso: period === 'all' ? null : localIso(new Date(cutoff)),
+      cutoff_iso: cutoff,
+      ...(cutoff ? note : {}),
       workouts_in_period: workouts.length,
       worked: worked.map(slug => ({ slug, name: muscleName(slug), level: levels[slug], effective_sets: Math.round((load[slug] || 0) * 10) / 10 })),
       neglected: missed.map(slug => ({ slug, name: muscleName(slug) })),

@@ -912,7 +912,9 @@ paths:
         '401': { $ref: '#/components/responses/TokenRefused' }
         '403': { description: 'A key outside what the token may change, or an entry taken out without `delete` (`scope`, with `category` and `level`).' }
         '409': { description: 'The revision moved (body has `state` and `rev`), or the profile never synced (`not-synced`).' }
+        '410': { description: 'What `change.restores` names is not among the deleted entries any more (`EGONE`); nothing was saved.' }
         '422': { description: 'The idempotency key was used for another request (`idempotency-mismatch`). Judged before the revision.' }
+        '503': { description: 'With `change.require_journal`: the way back could not be stored, so nothing was saved (`ENOJOURNAL`). Also when the stored profile cannot be read.' }
         '429': { description: Too many writes with this token this hour. }
   /api/token/changes:
     get:
@@ -948,6 +950,7 @@ paths:
                         by: { type: object }
                         change_id: { type: string }
                         label: { type: string }
+                        unit: { type: string, nullable: true, enum: [kg, lb, null], description: The unit the loads in `value` and `exWeights` are in. }
                         value: { type: object }
                         exWeights:
                           type: object
@@ -993,7 +996,7 @@ paths:
         '401': { $ref: '#/components/responses/TokenRefused' }
         '403': { $ref: '#/components/responses/ScopeRefused' }
         '404': { description: 'No such change (`unknown-change`) or none by an assistant (`nothing-to-undo`).' }
-        '409': { description: 'Nothing changed: `undo-conflict` (with `conflicts`), `conflict` (another revision), `already-undone`, `undo-pending`, or `not-undoable` (an import, a reset, or too long ago).' }
+        '409': { description: 'Nothing changed: `undo-conflict` (with `conflicts`), `conflict` (another revision), `already-undone`, `undo-pending`, `EUNIT` (made in another unit than the profile has now: `was` and `unit`), or `not-undoable` (an import, a reset, a unit switch, or too long ago).' }
         '422': { description: 'The key was used for another request (`idempotency-mismatch`).' }
   /api/token/live-session:
     get:
@@ -2059,6 +2062,8 @@ paths:
                   change_id: { type: string, description: The line this write got in the journal (`GET /api/changes`). }
                   replayed: { type: boolean, description: The same `change.idem` was answered before; nothing was written. }
                   result: { description: 'With `replayed`: the `change.result` of the first request.' }
+        '503': { description: 'With `change.require_journal`: the way back could not be stored, so nothing was saved (`ENOJOURNAL`). Also when the stored profile cannot be read.' }
+        '410': { description: 'What `change.restores` names is not among the deleted entries any more (`EGONE`); nothing was saved.' }
         '422': { description: 'The idempotency key was used for another request (`idempotency-mismatch`).' }
         '409':
           description: >-
@@ -2483,6 +2488,7 @@ paths:
                         by: { type: object }
                         change_id: { type: string }
                         label: { type: string }
+                        unit: { type: string, nullable: true, enum: [kg, lb, null], description: The unit the loads in `value` and `exWeights` are in. }
                         value: { type: object }
                         exWeights:
                           type: object
@@ -2526,7 +2532,7 @@ paths:
         '400': { description: 'Malformed (`change`, `id`).' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { description: 'No such change (`unknown-change`) or none by an assistant (`nothing-to-undo`).' }
-        '409': { description: 'Nothing changed: `undo-conflict` (with `conflicts`), `conflict` (another revision), `already-undone`, `undo-pending`, or `not-undoable` (an import, a reset, or too long ago).' }
+        '409': { description: 'Nothing changed: `undo-conflict` (with `conflicts`), `conflict` (another revision), `already-undone`, `undo-pending`, `EUNIT` (made in another unit than the profile has now: `was` and `unit`), or `not-undoable` (an import, a reset, a unit switch, or too long ago).' }
         '422': { description: 'The key was used for another request (`idempotency-mismatch`).' }
   /api/live-session:
     put:
@@ -3658,6 +3664,14 @@ components:
           description: The same key and hash again answers `replayed` with `result` and writes nothing.
           properties: { key: { type: string, maxLength: 200 }, hash: { type: string, maxLength: 200 } }
         result: { description: 'Any JSON up to 32 KB, given back when the request is repeated.' }
+        require_journal:
+          type: boolean
+          description: Save only together with the way back. When the line, or the copy of what is taken out, cannot be stored, nothing is saved (503 `ENOJOURNAL`).
+        restores:
+          type: object
+          required: [type, id]
+          description: The deleted entry this write puts back. When it is not among the deleted ones of this revision any more (a reset, or it is back already), nothing is saved (410 `EGONE`).
+          properties: { type: { type: string, enum: [workout, routine] }, id: { type: string } }
     ChangeItem:
       type: object
       properties:
