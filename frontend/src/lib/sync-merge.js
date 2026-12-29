@@ -809,6 +809,13 @@ export function stampEdits(prev, next, now = Date.now()) {
     }
     next.edited = ed
   }
+  // What the archive took out is marked with the value it took it from and the one it left
+  // (routines.js markFollowing). Anything else changed in the same save makes it a choice.
+  const open = Object.entries(isMap(next.undone) ? next.undone : {}).filter(([, m]) => Array.isArray(m) && m.length === 4)
+  if (open.length) {
+    const was = planByKey(prev), is = planByKey(next)
+    for (const [k, m] of open) if (m[2] === was[k] && m[3] === is[k]) next.undone[k] = [m[0], FOLLOWS]; else delete next.undone[k]
+  }
   // An Undo's markers (see "Undo" above): completed with this change's stamp, or dropped once
   // their setting moved on.
   if ('undone' in next) {
@@ -833,15 +840,21 @@ export function mergeEdits(a, b) {
  */
 function applyEdits(out, n, o) {
   const en = isMap(n.edited) ? n.edited : {}, eo = isMap(o.edited) ? o.edited : {}
-  const bumps = {}, given = {}
+  const bumps = {}, given = {}, marks = {}
   for (const k of new Set([...Object.keys(en), ...Object.keys(eo)])) {
     const tn = Number(en[k]) || 0, to = Number(eo[k]) || 0
     const un = undoOf(n.undone, k, tn), uo = undoOf(o.undone, k, to)
-    if (tn === to && !un === !uo) continue
+    if (tn === to && !un === !uo && Number(un?.[1]) !== FOLLOWS && Number(uo?.[1]) !== FOLLOWS) continue
     // An Undo's marker can hand the field to the side whose stamp is older (see "Undo" above).
     const [side, at] = undoPick(tn, un, to, uo)
     const src = side === 'y' ? o : n
-    if (at > Math.max(tn, to)) { bumps[k] = at; given[k] = chosenAt(src, k) }
+    if (at > Math.max(tn, to)) {
+      bumps[k] = at
+      given[k] = chosenAt(src, k)
+      // Picked over what only follows from the archive: it stays as old as it was, so a third copy
+      // meets the same choice whichever two met first.
+      if (Number(un?.[1]) === FOLLOWS || Number(uo?.[1]) === FOLLOWS) marks[k] = [given[k] || 0, FOLLOWS, at]
+    }
     const dot = k.indexOf('.')
     if (dot < 0) {
       if (OWN_MERGE.has(k) || PER_KEY.has(k)) continue
@@ -854,7 +867,7 @@ function applyEdits(out, n, o) {
     const into = isMap(out[f]) ? out[f] : (out[f] = {})
     if (s in from) into[s] = clone(from[s]); else delete into[s]
   }
-  return { bumps, given }
+  return { bumps, given, marks }
 }
 /**
  * Routines that came back from the archive on one copy while the other knew nothing of it. Coming back
@@ -880,7 +893,7 @@ function cameBack(out, n, o, chosen) {
   })
 }
 /** When the value of a setting or plan day was chosen: its stamp, or that of the value it follows from (FOLLOWS). Null when nothing says. */
-function chosenAt(S, k) {
+export function chosenAt(S, k) {
   const at = Number(S?.edited?.[k]) || 0, u = undoOf(S?.undone, k, at)
   return Number(u?.[1]) === FOLLOWS ? Number(u[0]) || 0 : at || null
 }
@@ -1033,12 +1046,12 @@ export function mergeStates(a0, b0, { prefer } = {}) {
   // above). `prefer` (sign-in) keeps the preferred side's, stamps and all.
   let chosen = {}
   if (!prefer) {
-    const { bumps, given } = applyEdits(out, n, o)
+    const { bumps, given, marks } = applyEdits(out, n, o)
     chosen = given
     const edited = mergeEdits(n.edited, o.edited)
     if (edited) { Object.assign(edited, bumps); out.edited = edited } else delete out.edited
     // An Undo's markers that still describe the merged stamp of their setting.
-    const undone = {}
+    const undone = marks
     for (const k of new Set([...Object.keys(isMap(n.undone) ? n.undone : {}), ...Object.keys(isMap(o.undone) ? o.undone : {})])) {
       const at = Number(edited?.[k]) || 0
       const m = undoOf(n.undone, k, at) || undoOf(o.undone, k, at)

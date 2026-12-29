@@ -3,7 +3,7 @@ import { overrideIds, overrideWithout, pinState, queueOf } from './queue.js'
 import { REST, isSimpleSequence, loopAt, saveRotation, sequenceOf, settlePass, stopPass } from './rotation.js'
 import { programmeRoutineIds, programmeStatus } from './programmes.js'
 import { activeRoutines, isArchived, movedKeys, planByKey } from './routine-archive.js'
-import { FOLLOWS } from './sync-merge.js'
+import { FOLLOWS, chosenAt } from './sync-merge.js'
 import { defaultConfig, isBw, modeOf, MAX_PLANNED_WARMUPS, NOTE_MAX } from './history.js'
 import { isAssisted, isBodyweightEq, isCardio } from './exercises.js'
 import { sessionsFor } from './progression.js'
@@ -170,27 +170,27 @@ export function settleArchive(s, { today = todayISO(), back = [] } = {}) {
   return stampSettled(s, movedKeys(was, planByKey(s)))
 }
 
-/** Stamps what a merge settled by itself: one past the change it follows from. Returns `keys`. */
+/**
+ * Stamps what a merge settled by itself: one past the change it follows from, and marked as following
+ * from it (FOLLOWS), so a choice only a third copy holds is not taken for an older one. Returns `keys`.
+ */
 export function stampSettled(s, keys) {
   if (!keys.length) return keys
-  s.edited = { ...s.edited }
-  for (const k of keys) {
-    s.edited[k] = (Number(s.edited[k]) || 0) + 1
-    if (s.undone && k in s.undone) { s.undone = { ...s.undone }; delete s.undone[k] }
-  }
-  if (s.undone && !Object.keys(s.undone).length) delete s.undone
+  const marks = keys.map(k => [k, [chosenAt(s, k) || 0, FOLLOWS, (Number(s.edited?.[k]) || 0) + 1]])
+  s.edited = { ...s.edited, ...Object.fromEntries(marks.map(([k, m]) => [k, m[2]])) }
+  s.undone = { ...s.undone, ...Object.fromEntries(marks) }
   return keys
 }
 
 // What the archive took out of the plan follows from the archive, not from a choice of its own: a
 // day another device planned before it, unseen here, is the later word on that day, and only the
 // routine comes off it (settleArchive). The marker is an Undo's (sync-merge.js "Undo", FOLLOWS), open
-// at the end; the save stamps it.
+// at the end; the save stamps it (stampEdits), unless something else changed the same key in it.
 function markFollowing(s, was) {
-  const undone = { ...s.undone }
-  for (const k of movedKeys(was, planByKey(s))) {
-    const at = Number(s.edited?.[k]) || 0, m = undone[k]
-    undone[k] = [Array.isArray(m) && m[1] === FOLLOWS && (m.length < 3 || Number(m[2]) === at) ? m[0] : at, FOLLOWS]
+  const undone = { ...s.undone }, is = planByKey(s)
+  for (const k of movedKeys(was, is)) {
+    const m = undone[k], more = Array.isArray(m) && m.length === 4 && m[3] === was[k]
+    undone[k] = more ? [m[0], FOLLOWS, m[2], is[k]] : [chosenAt(s, k) || 0, FOLLOWS, was[k], is[k]]
   }
   if (Object.keys(undone).length) s.undone = undone
 }
