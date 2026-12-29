@@ -231,15 +231,21 @@ export function createJournal({ fileOf, write, now = Date.now }) {
   const text = (b, prev = '') => '{"v":1,"changes":' + joined(b.changes) + ',"trash":' + joined(b.trash) + prev + '}';
 
   /* Makes "next" of the book and saves it, with the way back from the document "doc" beside it (null: a
-     line that goes with no write of one). → { kept: on disk or not, rollback, commit }. */
-  function save(uid, b, next, doc = null) {
+     line that goes with no write of one). → { kept: on disk or not, rollback, commit }. What is not on
+     disk is not in the book either, as after a restart; but with "wiped" (a reset) what was there
+     before goes all the same, and from the disk before the next write. */
+  function save(uid, b, next, doc = null, wiped = false) {
     const was = { changes: b.changes, trash: b.trash };
     Object.assign(b, next);
     trim(b);
     const prev = !doc ? '' : ',"prev":{"rev":' + doc._rev + ',"wid":' + JSON.stringify(doc._wid ?? null) + ',"changes":' + delta(lostBy(was.changes, b.changes)) + ',"trash":' + delta(lostBy(was.trash, b.trash)) + '}';
     let kept = true;
     try { write(fileOf(uid), text(b, prev)); b.stale = false; }
-    catch (e) { kept = false; console.error('journal: could not be written', e.message); }
+    catch (e) {
+      kept = false;
+      if (wiped) b.stale = true; else Object.assign(b, was);
+      console.error('journal: could not be written', e.message);
+    }
     return {
       kept,
       rollback() {
@@ -314,7 +320,7 @@ export function createJournal({ fileOf, write, now = Date.now }) {
     if (JSON.stringify(v).length > MAX_ENTRY) v = lose(v);
     if (change?.idem) { v.idem = change.idem; if (change.result !== undefined) v.result = change.result; }
     const taken = trash.map(row);
-    const saved = save(uid, b, { changes: withLine(reset ? [] : b.changes, v), trash: [...held, ...taken] }, next);
+    const saved = save(uid, b, { changes: withLine(reset ? [] : b.changes, v), trash: [...held, ...taken] }, next, reset);
     // Removed workouts and routines have their copy in the bin, anything else only in the line.
     const line = b.changes.find(r => r.v.id === id);
     const copied = taken.every(r => b.trash.includes(r)) && !!line && (!line.v.lost || !removedElse);

@@ -49,7 +49,7 @@ export const OPS = new Set([
 // Each changes what a workout is, so nothing else may ride in the same batch.
 const ALONE = new Set(['start', 'finish', 'discard']);
 const ACKS = new Set(['delivered', 'applied', 'partial', 'rejected', 'expired']);
-const DONE = new Set(['applied', 'partial', 'rejected', 'expired']);
+export const DONE = new Set(['applied', 'partial', 'rejected', 'expired']);
 export const DEVICE_RE = /^[A-Za-z0-9_-]{8,64}$/;
 const ID_RE = /^[A-Za-z0-9._:|~-]{1,80}$/;
 // Never stored, whatever a client sends: pictures, recordings and keys have no use here, and the
@@ -334,7 +334,10 @@ export function createActiveStore({ fileOf, write, onResult = () => {}, eraOf = 
 
   /** The answer to a request made before with the same key by "who", or null. */
   function replay(uid, idem, who) {
-    const b = idem && load(uid).batches.find(x => x.idem?.key === idem.key && x.idem.by === who);
+    if (!idem) return null;
+    const d = load(uid);
+    prune(uid, d);
+    const b = d.batches.find(x => x.idem?.key === idem.key && x.idem.by === who);
     if (!b) return null;
     if (b.idem.hash !== idem.hash) return refuse(422, 'idempotency-mismatch', 'this idempotency key was used for another request');
     return { status: 202, body: { id: b.id, status: b.status, replayed: true, ...(b.undoes ? { undoes: b.undoes } : {}) } };

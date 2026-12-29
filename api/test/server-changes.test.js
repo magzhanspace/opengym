@@ -519,3 +519,18 @@ test('what was asked of the phone before a profile reset says nothing after it',
   assert.deepEqual((await snap(null)).body.batches, []);
   assert.equal((await h.call('GET', '/api/token/live-session/ops?id=' + u, tok)).body.status, 'expired');
 });
+
+test('an undo the phone did not take is not said to be waiting when it is asked again', async t => {
+  const h = await start(t);
+  const tok = bearer(await h.token('u_one', ALL));
+  const snap = (s, acks) => h.call('PUT', '/api/live-session', one, { device: 'phone-0001', sessionId: 's1', session: s, acks });
+  await snap({ entries: [1] });
+  const { id } = (await h.call('POST', '/api/token/live-session/ops', tok, { ops: [{ op: 'finish' }], summary: 'x' })).body;
+  await snap({ entries: [2] }, [{ id, status: 'applied', inverse: [{ op: 'set_update', eid: 'e', sid: 's', weight: 55 }], sessionId: 's1' }]);
+  const undo = async () => { const r = await h.call('POST', '/api/token/changes/undo', tok, { change: { via: 'mcp', idem: { key: 'K', hash: 'h' } } }); return [r.status, r.body.status, r.body.queued]; };
+  assert.deepEqual(await undo(), [202, 'queued', true]);
+  assert.deepEqual(await undo(), [202, 'queued', true]);
+  const [b] = (await snap({ entries: [2] })).body.batches;
+  await snap({ entries: [2] }, [{ id: b.id, status: 'rejected', parts: [{ status: 'rejected', reason: 'kept_user_value' }] }]);
+  assert.deepEqual(await undo(), [202, 'rejected', false]);
+});
