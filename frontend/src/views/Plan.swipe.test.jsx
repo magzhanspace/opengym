@@ -227,6 +227,17 @@ describe('the loop', () => {
     expect(S().rotation.sequence).toEqual(['a', 'b', 'c'])
   })
 
+  it('Undo also gives a date that held several routines its routine back, unless it was planned again', () => {
+    const dayPlan = { '2099-01-01': ['b', 'c'], '2099-01-02': ['a', 'b'] }
+    mount('schedule', { ...clone(loop), dayPlan })
+    act(() => { takeOutOfLoop('b', setSeq, ['a', 'b', 'c'], 'My loop') })
+    expect(S().dayPlan).toEqual({ '2099-01-01': 'c', '2099-01-02': 'a' })
+    const pending = useUI.getState().toastAction
+    act(() => useStore.getState().update(s => { s.dayPlan['2099-01-02'] = 'rest' }))
+    act(() => pending.run())
+    expect(S().dayPlan).toEqual({ '2099-01-01': ['b', 'c'], '2099-01-02': 'rest' })
+  })
+
   it('the same after taking out the last routine, where the loop itself did not change', () => {
     mount('schedule', { ...clone(loop), rotation: { ...loop.rotation, sequence: ['a'] }, queue: { ...loop.queue, ids: ['a'] } })
     act(() => { takeOutOfLoop('a', setSeq, ['a'], 'My loop') })
