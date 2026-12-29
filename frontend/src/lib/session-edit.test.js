@@ -47,10 +47,24 @@ describe('saved workout editing', () => {
     saveWorkoutEdit(state)
     // The kept 40 came from this very session, and the edit took it away.
     expect(state.exWeights['0025']).toEqual({ w: 30, d: '2026-09-02' })
-    // Still the first 20 ever. The later 30 never had a badge, and a session that was not
-    // edited is never handed one (the rule a date move follows too, lib/workout-date.js).
+    // Still the first 20 ever. The later 30 used to stay without a badge, as after a date move.
+    // Changed on purpose: a correction now acts as a delete does. The 40 held the badge and stood
+    // in front of the 30, which is the record it always was once the 40 turns out to be a typo.
     expect(state.workouts[0].prs).toEqual(['0025'])
-    expect(state.workouts[1].prs).toEqual([])
+    expect(state.workouts[1].prs).toEqual(['0025'])
+  })
+
+  it('hands no badge on when the corrected session held none, as in imported history', () => {
+    const state = fixture()
+    state.workouts[0].prs = []
+    state.workouts.unshift({ id: 'before', d: '2026-08-30', start: 10, end: 20, entries: [entry(25)], prs: [] })
+    state.workouts.push({ id: 'later', d: '2026-09-02', start: 3000, end: 4000, entries: [entry(30)], prs: [] })
+    const later = state.workouts[2]
+    editCompletedSession(state, 'workout')
+    state.active.entries[0].sets[0].w = 20
+    saveWorkoutEdit(state)
+    expect(state.workouts.map(w => w.prs)).toEqual([[], [], []])
+    expect(state.workouts[2]).toBe(later)
   })
 
   it('takes a badge from a later session the edit raised the bar above, and leaves a kept load from elsewhere', () => {

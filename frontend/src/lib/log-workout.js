@@ -17,7 +17,8 @@ import { bestWeightFor, bestWeightForEntry, workoutVolume, EFFORT } from './hist
 import { buildCompletedWorkout } from './finish-workout.js'
 import { withMeaning, entryDbLoad } from './dumbbells.js'
 import { isWarmupRow } from './workout-model.js'
-import { insertChronological, backfillStart } from './backfill.js'
+import { insertChronological } from './backfill.js'
+import { zoneOf, wallOf, momentOf } from './wall-clock.js'
 import { rebuildPrHistory } from './workout-date.js'
 import { stampWorkout } from './sync-merge.js'
 import { exerciseMuscleSnapshot } from './muscles.js'
@@ -36,10 +37,6 @@ export const BODY_PARTS = ['back', 'cardio', 'chest', 'lower arms', 'lower legs'
 const MIN_ROOM_MS = 5 * 60000
 const ISO = /^\d{4}-\d{2}-\d{2}$/
 const HHMM = /^([01]\d|2[0-3]):([0-5]\d)$/
-const localIso = t => {
-  const d = new Date(t)
-  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0')
-}
 const nameKey = n => String(n || '').toLowerCase().replace(/\s+/g, ' ').trim()
 // Enough to tell candidates apart when the user is asked: the catalogue spells some names twice.
 const candidateOf = id => ({ id, name: EXIDX[id].n, equipment: EXIDX[id].eq || null, bodyPart: EXIDX[id].bp || null })
@@ -179,12 +176,17 @@ function cardioRows(sets, at, ex, speedUnit, problems) {
  * dumbbell weight means (exercise id → 'as' | 'each' | 'total'). The caller fixes both once per
  * request, from the profile as it first read it: another device switching kg ↔ lb, or a
  * dumbbell default from each to total, between two attempts must not change what the same 20 is.
+ *
+ * `tz` is the person's time zone (IANA, 'Asia/Almaty'): which day is today, the clock of `start` and
+ * the 18:00 that stands in for a missing one are read in it. Without one, or with one this runtime
+ * does not know, they are read in the process's own. It is no part of the workout's id.
  */
-export function buildLoggedWorkout(S, input, { now = Date.now(), unit: fallbackUnit, meanings } = {}) {
+export function buildLoggedWorkout(S, input, { now = Date.now(), unit: fallbackUnit, meanings, tz } = {}) {
   const problems = []
-  const today = localIso(now)
+  const zone = zoneOf(tz)
+  const today = wallOf(now, zone).d
   const date = input?.date
-  if (typeof date !== 'string' || !ISO.test(date) || localIso(new Date(date + 'T12:00:00')) !== date) {
+  if (typeof date !== 'string' || !ISO.test(date) || wallOf(new Date(date + 'T12:00:00').getTime()).d !== date) {
     problems.push({ field: 'date', problem: 'must be a real YYYY-MM-DD date' })
   } else if (date > today) problems.push({ field: 'date', problem: 'is in the future' })
   if (input?.start != null && !HHMM.test(String(input.start))) problems.push({ field: 'start', problem: 'must be HH:MM (24 h)' })
@@ -296,15 +298,15 @@ export function buildLoggedWorkout(S, input, { now = Date.now(), unit: fallbackU
   // lands after the session just logged in the app rather than overlapping it.
   let start, end
   if (input.start != null) {
-    start = new Date(`${date}T${input.start}:00`).getTime()
+    start = momentOf(date, input.start, zone)
     end = start + (dur ?? fallMin) * 60000
     if (dur == null && !past) end = Math.max(start, Math.min(end, now))
   } else if (past) {
-    start = backfillStart(date)
+    start = momentOf(date, '18:00', zone)
     end = start + (dur ?? fallMin) * 60000
   } else {
     end = now
-    const midnight = new Date(date + 'T00:00:00').getTime()
+    const midnight = momentOf(date, '00:00', zone)
     if (dur != null) {
       start = end - dur * 60000
       if (start < midnight) return { problems: [{ field: 'durationMin', problem: 'a session that long ending now began yesterday: give the date and start it began on' }] }
