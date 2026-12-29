@@ -5,6 +5,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { applyExerciseMerges } from '../../frontend/src/lib/exercise-merge.js'
+import { basesInUnit } from '../../frontend/src/lib/units.js'
 
 const DATA_DIR = process.env.OPENGYM_DATA || path.join(process.cwd(), 'data')
 // Whether a data directory was asked for, as opposed to the ./data guess.
@@ -214,7 +215,8 @@ export function _seedStateForTests(state) {
 function shaped(stored) {
   const st = Object.assign({}, defaultsShape(), stored)
   try { applyExerciseMerges(st) } catch { /* the copy as stored, then */ }
-  return st
+  // The bar or machine of a session whose unit an older app switched without it.
+  return basesInUnit(st)
 }
 
 function defaultsShape() {

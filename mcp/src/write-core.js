@@ -16,6 +16,7 @@ import { localUid, invalidate, currentProfile } from './state.js'
 import { apiConfig, apiFetch, profilePaths } from './api-client.js'
 import { missingOf, scopeError } from './access.js'
 import { STAMPED_MAPS } from '../../frontend/src/lib/sync-merge.js'
+import { basesInUnit } from '../../frontend/src/lib/units.js'
 
 // Two writers racing the same profile resolve in a round or two; past that something keeps
 // writing, and the user is better told than retried at.
@@ -199,7 +200,8 @@ export async function writeProfile({ tool, params = {}, env = process.env, fetch
 
   let got = await apiFetch(cfg, paths.data, opts)
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-    const doc = got.body?.state
+    // With the bar or machine of a session in the profile's unit, where an older app left it (units.js).
+    const doc = basesInUnit(got.body?.state)
     if (!doc || typeof doc !== 'object') throw fail('ENOSTATE', 'this profile has no synced data on the server yet: open openGym and sign in on a device once, then try again')
     const rev = got.body.rev ?? 0
     if (exact != null && rev !== exact) {

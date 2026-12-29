@@ -89,6 +89,23 @@ describe.skipIf(!HAVE_API)('the exercise fields of a routine', () => {
     expect(JSON.stringify(await ai('update_routine', { routine_id: 'r1', edit_exercises: [{ position: 1, tempo: null }], expected_revision: rev - 1 }))).toMatch(/conflict/)
     expect(srv.stored(UID)._rev).toBe(rev)
     await ai('update_routine', { routine_id: 'r1', edit_exercises: [{ position: 1, tempo: null, target_rir: null, warmup_sets: null }], expected_revision: rev })
-    expect(srv.stored(UID).routines[0].ex[0]).toEqual(DOC().routines[0].ex[0])
+    expect(srv.stored(UID).routines[0].ex[0]).toEqual({ ...DOC().routines[0].ex[0], tempo: null, tRir: null, warmup: null, warmupRows: null })
+  })
+
+  test('get_routine straight into update_routine, whole or one by one: a long circuit stays as it is', async () => {
+    const made = await ai('create_routine', { name: 'Long', verbose: true, exercises: [
+      { id: CAT_COW, seconds: 30, side: true, group: { id: 'a', type: 'circuit', rounds: 30, rest_sec: 60 } }, { id: PLANK, seconds: 30, group: { id: 'a' } }, { id: SQUAT, weight: 60, warmup_sets: [{ weight: 42.5, reps: 10 }], target_rpe: 8 },
+    ] })
+    expect(made.saved, JSON.stringify(made)).toBe(true)
+    const mine = () => srv.stored(UID).routines.find(r => /^Long/.test(r.name)), was = mine()
+    expect(was.ex.map(e => e.sets)).toEqual([30, 30, 3])
+    const { exercises } = await ai('get_routine', { routine_id: was.id })
+    for (const list of [{ exercises }, { edit_exercises: exercises }]) {
+      const r = await ai('update_routine', { routine_id: was.id, ...list })
+      expect(r, JSON.stringify(r)).toMatchObject({ unchanged: true, changed: [] })
+      const renamed = await ai('update_routine', { routine_id: was.id, name: 'Long ' + Object.keys(list)[0], ...list })
+      expect(renamed.saved, JSON.stringify(renamed)).toBe(true)
+      expect(mine().ex).toEqual(was.ex)
+    }
   })
 })

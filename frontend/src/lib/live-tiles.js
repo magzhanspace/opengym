@@ -23,7 +23,7 @@ import { bodyKgFor, MET } from './active-energy.js'
 import { TILES } from './live-layout.js'
 import { recordBaseline, recordHint, recordHintText, recordHintsOn } from './set-records.js'
 import { sessionHistory } from './backfill.js'
-import { entryDbLoad } from './dumbbells.js'
+import { entryReading } from './dumbbells.js'
 import { formulaOf } from './onerm.js'
 import { setBandsOf, bandText, bandsOf } from './bands.js'
 
@@ -112,7 +112,7 @@ export function recordLine (S, e, s) {
   const cfg = { ...(e.target || {}), id: e.id }
   if (modeOf(cfg) !== 'reps') return ''
   const f = formulaOf(S)
-  const base = recordBaseline(sessionHistory(S), e.id, { as: entryDbLoad(e), formula: f })
+  const base = recordBaseline(sessionHistory(S), e.id, { as: entryReading(e), formula: f })
   const row = s.sides ? (!s.sides.L?.done ? s.sides.L : s.sides.R) : s
   return recordHintText(recordHint({ w: row?.w, r: row?.r }, base, f)) || ''
 }

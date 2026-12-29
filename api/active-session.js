@@ -49,13 +49,14 @@ export const OPS = new Set([
 // Each changes what a workout is, so nothing else may ride in the same batch.
 const ALONE = new Set(['start', 'finish', 'discard']);
 const ACKS = new Set(['delivered', 'applied', 'partial', 'rejected', 'expired']);
-const DONE = new Set(['applied', 'partial', 'rejected', 'expired']);
+export const DONE = new Set(['applied', 'partial', 'rejected', 'expired']);
 export const DEVICE_RE = /^[A-Za-z0-9_-]{8,64}$/;
 const ID_RE = /^[A-Za-z0-9._:|~-]{1,80}$/;
 // Never stored, whatever a client sends: pictures, recordings and keys have no use here, and the
 // notes that belong to an exercise, a gym or a day are the profile's, behind their own right.
 // What was typed about this workout (its `note`, an entry's or a set's, pinned or not) stays, as it
 // does in a finished one.
+// `media: true` is no picture, only word that there is one on the phone.
 const PRIVATE_RE = /^media$|^(ex|gym|day)Notes$|photo|video|avatar|voice|audio|clip|secret|token|password/i;
 
 const isMap = v => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -259,7 +260,7 @@ export function createActiveStore({ fileOf, write, onResult = () => {}, eraOf = 
     if (acks != null && !Array.isArray(acks)) return refuse(400, 'acks', 'acks has to be a list');
     let text = null;
     if (says && body.session) {
-      try { text = JSON.stringify(body.session, (k, v) => (PRIVATE_RE.test(k) ? undefined : v)); }
+      try { text = JSON.stringify(body.session, (k, v) => (PRIVATE_RE.test(k) && !(k === 'media' && v === true) ? undefined : v)); }
       catch { return refuse(400, 'session', 'invalid session'); }
       if (Buffer.byteLength(text) > MAX_SESSION) return refuse(413, 'too-large', 'session too large');
     }
@@ -334,7 +335,10 @@ export function createActiveStore({ fileOf, write, onResult = () => {}, eraOf = 
 
   /** The answer to a request made before with the same key by "who", or null. */
   function replay(uid, idem, who) {
-    const b = idem && load(uid).batches.find(x => x.idem?.key === idem.key && x.idem.by === who);
+    if (!idem) return null;
+    const d = load(uid);
+    prune(uid, d);
+    const b = d.batches.find(x => x.idem?.key === idem.key && x.idem.by === who);
     if (!b) return null;
     if (b.idem.hash !== idem.hash) return refuse(422, 'idempotency-mismatch', 'this idempotency key was used for another request');
     return { status: 202, body: { id: b.id, status: b.status, replayed: true, ...(b.undoes ? { undoes: b.undoes } : {}) } };

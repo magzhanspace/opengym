@@ -96,7 +96,14 @@ export const undoLastChange = {
     if (!b.replayed) spend.take()
     // A change to the workout in progress goes back through the phone.
     if (b.queued || r.status === 202) {
-      return { saved: false, queued: true, applied_on_phone: false, operation_id: b.id ?? null, undoes: b.undoes ?? p.change_id ?? null, ...(b.replayed ? { replayed: true } : {}), ...(b.warning ? { warning: b.warning } : {}), note: 'The phone takes this one back: it is undone once get_active_session {operation_id} says "applied".' }
+      const status = b.status || 'queued', undoes = b.undoes ?? p.change_id ?? null
+      const op = { status, applied_on_phone: status === 'applied' || status === 'partial', operation_id: b.id ?? null, undoes, ...(b.replayed ? { replayed: true } : {}), ...(b.warning ? { warning: b.warning } : {}) }
+      // Only a repeat comes back answered already.
+      if (op.applied_on_phone) return { saved: true, undone: undoes, ...op, message: status === 'partial' ? 'The phone took back a part of it. get_active_session {operation_id} says what it left alone.' : 'The phone took it back.' }
+      if (status === 'rejected' || status === 'expired') {
+        return { saved: false, ...op, message: `${status === 'rejected' ? 'The phone did not take it back; get_active_session {operation_id} says why.' : 'The phone never took this one, and it is no longer waiting.'} It is not undone. If the user still wants it, ask again with a new idempotency_key.` }
+      }
+      return { saved: false, queued: true, ...op, note: 'The phone takes this one back: it is undone once get_active_session {operation_id} says "applied".' }
     }
     invalidate()
     return {

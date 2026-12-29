@@ -12,7 +12,7 @@ import { isCardio, isHold, isDistanceEx, isOneLimb, isBodyweightEq, isAssisted, 
 import { barWeightFor } from './bar.js'
 import { phaseForSet, modeForSet, modeForEntry, isWarmupRow, isFailureSet, isDropSet, isRestPauseSet, normalizeMode, completedVolumeOf, hasCompletedWork, nextDropWeight, splitBurstReps, splitClusterReps, makeSideSet, isSideSet, syncSideAggregate, WEIGHT_ORIGIN_MANUAL, dropsOf, clustersOf } from './workout-model.js'
 import { backoffAt, backoffStepOf, backoffWeights } from './backoff.js'
-import { bellsIn, dbLoadFor, loadedWeight, meaningOf, volumeFactor, historyAs, ownedFloor } from './dumbbells.js'
+import { bellsIn, dbLoadFor, loadedWeight, meaningOf, volumeFactor, historyAs, readingOf, ownedFloor } from './dumbbells.js'
 import { isRungRow, rungWeight } from './warmup-snap.js'
 import { bodyLoadOf, bodyweightFor, countsBodyweight } from './bw-load.js'
 const objectOf = value => value && typeof value === 'object' && !Array.isArray(value) ? value : {}
@@ -553,7 +553,7 @@ export function freestyleConfig(S, cfg) {
   if (!last) return { ...cfg }
   // What a dumbbell weight meant last time is that session's stamp, not a choice to copy: a
   // freestyle add follows the exercise's own setting as it is now (lib/dumbbells.js).
-  const { dbLoad: _meant, loadType: _type, loadBase: _base, ...lastTarget } = last.target || {}
+  const { dbLoad: _meant, loadType: _type, loadBase: _base, loadUnit: _unit, ...lastTarget } = last.target || {}
   return {
     ...cfg,
     ...lastTarget,
@@ -563,9 +563,9 @@ export function freestyleConfig(S, cfg) {
 }
 export function bestWeightFor(S, exId, as) {
   // `as`: the meaning of a dumbbell weight to compare in (lib/dumbbells.js) — the session's own
-  // when a set is judged as a record — so a past "40 total" is the 20 each it was. Without one,
-  // every weight counts as logged, as it always did.
-  const H = as ? historyAs(S, exId, as) : S
+  // when a set is judged as a record (entryReading) — so a past "40 total" is the 20 each it was.
+  // Without one, the exercise's own as it is now.
+  const H = historyAs(S, exId, readingOf(S, exId, as))
   // 0 means "nothing logged with a load yet" and must not win a min() for an assisted machine.
   let best = 0
   H.workouts.forEach(w => w.entries.forEach(e => {

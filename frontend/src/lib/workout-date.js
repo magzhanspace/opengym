@@ -10,6 +10,7 @@
 import { insertChronological, backfillStart } from './backfill.js'
 import { bestWeightForEntry } from './history.js'
 import { beatsWeight } from './exercises.js'
+import { entryAs, entryReading } from './dumbbells.js'
 import { stampWorkout } from './sync-merge.js'
 
 // Before ids existed a workout was keyed for sync by its day and start time
@@ -70,15 +71,18 @@ export function retimeWorkout(w, iso, time) {
 // With `now`, a session whose badges changed is stamped as edited then (stampWorkout), or a device
 // with an older copy and a newer change of its own would bring its old badges back in a merge.
 //
+// Loads are held against each other the way finishing a workout does (finish-workout.js isWeightPr):
+// what came before is read in what this session's weight means, on its bar or machine.
+//
 // Only `exerciseIds` are reconsidered — every other badge in history is left exactly as it was.
 export function rebuildPrHistory(workouts, exerciseIds, moved = null, { before = null, gone = null, now = null } = {}) {
   const ids = new Set(exerciseIds || [])
   if (!ids.size) return workouts
   const led = before ? leadersOf(before, ids) : null
   const freed = new Set(gone?.prs || [])
-  const earns = (id, top) => !led || !gone || !led.get(gone)?.has(id) ||
-    !(gone.entries || []).some(e => e.id === id && !beatsWeight(id, top, bestWeightForEntry(e)))
-  const best = new Map()
+  const earns = x => !led || !gone || !led.get(gone)?.has(x.id) ||
+    !(gone.entries || []).some(e => e.id === x.id && !beatsWeight(x.id, bestWeightForEntry(x), bestWeightForEntry(entryAs(e, entryReading(x)))))
+  const leadsAll = runningBest()
   return workouts.map(w => {
     const had = w.prs || []
     const kept = []
@@ -86,15 +90,13 @@ export function rebuildPrHistory(workouts, exerciseIds, moved = null, { before =
     for (const e of w.entries || []) {
       if (!ids.has(e.id)) continue
       trains = true
-      const top = bestWeightForEntry(e)
       // Leads everything dated before it. The running best grows whether or not a badge is
       // written, so a session that cannot gain one still raises the bar for the next. "Leads"
       // is the finish sheet's own test (beatsWeight): on an assistance machine the record is the
       // least help, so there a lighter load leads (issue #232).
-      const leads = beatsWeight(e.id, top, best.get(e.id) || 0)
-      if (leads) best.set(e.id, top)
+      const leads = leadsAll(e)
       const was = led?.get(w)
-      if (leads && ((w === moved && earns(e.id, top)) || had.includes(e.id) || (was && freed.has(e.id) && !was.has(e.id)))) kept.push(e.id)
+      if (leads && ((w === moved && earns(e)) || had.includes(e.id) || (was && freed.has(e.id) && !was.has(e.id)))) kept.push(e.id)
       else if (!leads && was && !was.has(e.id) && had.includes(e.id)) kept.push(e.id)
     }
     if (!trains) return w
@@ -105,15 +107,30 @@ export function rebuildPrHistory(workouts, exerciseIds, moved = null, { before =
   })
 }
 
+// Asks entry after entry, in order, whether each one's load beats every one asked before it. One best
+// is kept per reading (dumbbells.js entryReading): nearly always a single one per exercise.
+function runningBest() {
+  const seen = new Map()
+  return e => {
+    let ex = seen.get(e.id)
+    if (!ex) seen.set(e.id, ex = { entries: [], bests: new Map() })
+    const reading = entryReading(e), key = reading.as + '|' + reading.base
+    const better = (r, best, x) => { const w = bestWeightForEntry(entryAs(x, r)); return beatsWeight(e.id, w, best) ? w : best }
+    if (!ex.bests.has(key)) ex.bests.set(key, { reading, best: ex.entries.reduce((b, x) => better(reading, b, x), 0) })
+    const leads = beatsWeight(e.id, bestWeightForEntry(e), ex.bests.get(key).best)
+    ex.entries.push(e)
+    for (const b of ex.bests.values()) b.best = better(b.reading, b.best, e)
+    return leads
+  }
+}
+
 // Which sessions lead at which of `ids`, by the rule above: session → the exercises it leads at.
 function leadersOf(workouts, ids) {
-  const best = new Map()
+  const leadsAll = runningBest()
   return new Map(workouts.map(w => {
     const leads = new Set()
     for (const e of w.entries || []) {
-      if (!ids.has(e.id)) continue
-      const top = bestWeightForEntry(e)
-      if (beatsWeight(e.id, top, best.get(e.id) || 0)) { best.set(e.id, top); leads.add(e.id) }
+      if (ids.has(e.id) && leadsAll(e)) leads.add(e.id)
     }
     return [w, leads]
   }))

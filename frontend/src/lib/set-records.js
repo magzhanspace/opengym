@@ -9,7 +9,7 @@
 //           or less). Only once there is something at that weight to beat: a weight never lifted
 //           before is a weight record, not a rep record.
 //   e1rm    the best estimated 1RM, with the profile's formula (lib/onerm.js).
-//   volume  the biggest single set, weight × reps.
+//   volume  the biggest single set, weight × reps (per side: the whole load, bar or machine included).
 // A set is held against the history before its session plus the sets before it in that session,
 // so set 3 can beat set 2 and both keep the trophy they earned. An exercise logged for the first
 // time sets no records: everything would be one, which says nothing.
@@ -19,8 +19,8 @@
 import { isWarmupRow, isSideSet } from './workout-model.js'
 import { metricRowsForEntry, workoutAt, bestWeightFor } from './history.js'
 import { isAssisted, beatsWeight } from './exercises.js'
-import { estimate1RM, best1RM, weightedEstimate, FORMULAS, DEFAULT_FORMULA, REP_CAP } from './onerm.js'
-import { historyAs, loadBaseOf } from './dumbbells.js'
+import { estimateLoad, best1RM, weightedEstimate, FORMULAS, DEFAULT_FORMULA, REP_CAP } from './onerm.js'
+import { historyAs, loadParts, readingOf } from './dumbbells.js'
 import { t, tn } from './i18n-core.js'
 
 export const RECORD_KINDS = ['weight', 'reps', 'e1rm', 'volume']
@@ -52,34 +52,39 @@ const cache = new WeakMap()
 /**
  * What the history `H` holds for `exId`: `{ any, weight, e1rm, volume, points }`. `points` is
  * every done work set as `{ w, r }`; `weight` and `e1rm` come from the same readers as the finish
- * summary (bestWeightFor, best1RM), so a live trophy and the summary agree.
+ * summary (bestWeightFor, best1RM), so a live trophy and the summary agree. `as` is what the weights
+ * are read in: a meaning, or the reading of the entry held against it (dumbbells.js entryReading).
  */
 export function recordBaseline(H, exId, { as = 'as', formula = DEFAULT_FORMULA } = {}) {
   const ws = H?.workouts
   if (!Array.isArray(ws) || exId == null) return emptyBaseline(exId)
   let byKey = cache.get(ws)
   if (!byKey) { byKey = new Map(); cache.set(ws, byKey) }
-  // Per side, a load logged as a total is read less the base, so the base is part of the question.
-  const key = exId + '|' + as + '|' + formula + (as === 'per_side' ? '|' + loadBaseOf(H, exId) : '')
+  // Per side, a load is read on one bar or machine, so its weight is part of the question.
+  const reading = readingOf(H, exId, as)
+  const key = exId + '|' + reading.as + '|' + formula + '|' + reading.base
   if (byKey.has(key)) return byKey.get(key)
-  const view = historyAs(H, exId, as)
+  const view = historyAs(H, exId, reading)
+  const parts = partsOf(exId, reading)
   const points = []
   for (const w of view.workouts || []) {
     for (const en of w.entries || []) if (en?.id === exId) points.push(...doneSets(en))
   }
   const assisted = isAssisted(exId)
   const base = {
-    exId, assisted,
+    exId, assisted, parts,
     any: points.length > 0,
-    weight: bestWeightFor(H, exId, as),
-    e1rm: assisted ? 0 : (best1RM(H, exId, formula, as)?.est || 0),
-    volume: assisted ? 0 : Math.max(0, ...points.map(p => p.w * p.r)),
+    weight: bestWeightFor(H, exId, reading),
+    e1rm: assisted ? 0 : (best1RM(H, exId, formula, reading)?.est || 0),
+    volume: assisted ? 0 : Math.max(0, ...points.map(p => setLoad(parts, p.w) * p.r)),
     points,
   }
   byKey.set(key, base)
   return base
 }
 
+const partsOf = (exId, { as, base }) => (as === 'per_side' ? loadParts({ id: exId, loadType: as, loadBase: base }) : null)
+const setLoad = (parts, w) => (parts && w > 0 ? parts.whole(w) : w)
 const emptyBaseline = exId => ({ exId, assisted: isAssisted(exId), any: false, weight: 0, e1rm: 0, volume: 0, points: [] })
 
 // At this load or a harder one: heavier, or on an assistance machine less help.
@@ -112,9 +117,9 @@ export function recordKindsOf(set, base, formula = DEFAULT_FORMULA) {
   const rec = repsRecordAt(base, w)
   if (rec != null && r > rec) kinds.push('reps')
   if (!base.assisted && w > 0) {
-    const est = estimate1RM(w, r, formula, set.rir ?? null)
+    const est = estimateLoad(w, r, formula, set.rir ?? null, base.parts)
     if (est != null && base.e1rm > 0 && est > base.e1rm + EPS) kinds.push('e1rm')
-    if (base.volume > 0 && w * r > base.volume + EPS) kinds.push('volume')
+    if (base.volume > 0 && setLoad(base.parts, w) * r > base.volume + EPS) kinds.push('volume')
   }
   return kinds
 }
@@ -123,13 +128,13 @@ export function recordKindsOf(set, base, formula = DEFAULT_FORMULA) {
 function fold(base, set, formula) {
   const w = num(set.w), r = Math.round(num(set.r))
   if (!(r > 0)) return base
-  const est = !base.assisted && w > 0 ? estimate1RM(w, r, formula, set.rir ?? null) : null
+  const est = !base.assisted && w > 0 ? estimateLoad(w, r, formula, set.rir ?? null, base.parts) : null
   const better = w > 0 && (base.weight <= 0 || (base.assisted ? w < base.weight : w > base.weight))
   return {
     ...base,
     weight: better ? w : base.weight,
     e1rm: est != null && est > base.e1rm ? est : base.e1rm,
-    volume: !base.assisted && w * r > base.volume ? w * r : base.volume,
+    volume: base.assisted ? base.volume : Math.max(base.volume, setLoad(base.parts, w) * r),
     points: [...base.points, { w, r }],
   }
 }
@@ -196,7 +201,7 @@ export function recordHint(set, base, formula = DEFAULT_FORMULA) {
   const w = num(set.w), r = Math.round(num(set.r))
   if (!(r > 0)) return null
   const record = recordKindsOf(set, base, formula)
-  const est = !base.assisted && w > 0 ? estimate1RM(w, r, formula, set.rir ?? null) : null
+  const est = !base.assisted && w > 0 ? estimateLoad(w, r, formula, set.rir ?? null, base.parts) : null
   const pct = est != null && base.e1rm > 0 ? Math.round(est / base.e1rm * 100) : null
   const rec = repsRecordAt(base, w)
   const moreReps = rec != null && r <= rec ? rec + 1 - r : null
@@ -224,7 +229,9 @@ export function repFactor(r, formula = DEFAULT_FORMULA) {
  * nothing is "possible" (it has no 1RM).
  */
 export function repRecordTable(S, exId, { as = 'as', formula = DEFAULT_FORMULA, max = REP_CAP } = {}) {
-  const view = historyAs(S, exId, as)
+  const reading = readingOf(S, exId, as)
+  const view = historyAs(S, exId, reading)
+  const parts = partsOf(exId, reading)
   const assisted = isAssisted(exId)
   const sets = []
   for (const w of view?.workouts || []) {
@@ -234,7 +241,7 @@ export function repRecordTable(S, exId, { as = 'as', formula = DEFAULT_FORMULA, 
     }
   }
   if (!sets.length) return []
-  const e1rm = assisted ? 0 : (best1RM(S, exId, formula, as)?.est || 0)
+  const e1rm = assisted ? 0 : (best1RM(S, exId, formula, reading)?.est || 0)
   const rows = []
   for (let r = 1; r <= max; r++) {
     let best = null
@@ -244,7 +251,8 @@ export function repRecordTable(S, exId, { as = 'as', formula = DEFAULT_FORMULA, 
       if (better) best = s
     }
     const f = e1rm > 0 ? repFactor(r, formula) : null
-    const possible = f ? Math.round(e1rm / f * 2) / 2 : null
+    const at = f ? (parts ? Math.max(0, parts.part(parts.whole(e1rm) / f)) : e1rm / f) : null
+    const possible = f ? Math.round(at * 2) / 2 : null
     rows.push({ r, best: best && { w: best.w, r: best.r, d: best.d }, possible })
   }
   return rows

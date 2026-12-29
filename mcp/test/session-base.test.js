@@ -54,6 +54,22 @@ test('sets in another order are a change', () => {
   expect(sessionChanges(s, session(), S)).toEqual([])
 })
 
+test('a change of one side is a change, also while the other side is done', () => {
+  const at = (L, R) => { const s = session(); s.entries[0].sets[1] = { sid: 'b', w: 12, r: 20, sides: { L: { w: 12, r: 10, done: true, ...L }, R: { w: 12, r: 10, ...R } } }; return s }
+  const said = (L, R) => sessionChanges(at(), at(L, R), S)
+  expect(said({}, {})).toEqual([])
+  expect(said({}, { w: 14, r: 12 })).toEqual([{ what: expect.stringMatching(/: set 2$/), eid: 'e1', sid: 'b', before: 'L 12×10, done · R 12×10', after: 'L 12×10, done · R 14×12' }])
+  expect(said({}, { rir: 0 })[0].after).toBe('L 12×10, done · R 12×10 (RIR 0)')
+  // The harder side alone says nothing of the other one.
+  expect(sessionChanges(at({ rir: 1 }, { rir: 2 }), at({ rir: 1 }, { rir: 3 }), S)).toHaveLength(1)
+  for (const R of [{ done: true }, { rpe: 9 }, { w: 0 }]) expect(said({}, R)).toHaveLength(1)
+})
+
+test('what the words round away is a change all the same', () => {
+  const at = speed => ({ id: 's1', cur: 0, entries: [{ eid: 'e1', id: '0025', target: { mode: 'cardio' }, sets: [{ sid: 'a', min: 10, speed }] }] })
+  expect(sessionChanges(at(8), at(8.04), S)).toHaveLength(1)
+})
+
 test('done sets are counted as the phone counts them: each side of a set per side', () => {
   const s = session()
   s.entries[0].sets[1] = { sid: 'b', sides: { L: { w: 20, r: 8, done: true }, R: { w: 20, r: 8, done: true } }, done: true }
@@ -151,6 +167,24 @@ describe('the phone, given what this side saw', () => {
     expect(applySessionBatch(structuredClone(P), { id: 'b1', ops, sessionId: 's1' }).status).toBe('applied')
     P.active.entries[0].sets[0].done = true
     expect(applySessionBatch(P, { id: 'b2', ops, sessionId: 's1' }).parts[0]).toMatchObject({ status: 'skipped', reason: 'kept_user_value' })
+  })
+  test('a video the user attached meanwhile keeps the set and the exercise, and one that was seen is asked about', () => {
+    const VIDEO = [{ hash: 'c'.repeat(64), mime: 'video/mp4', kind: 'video' }]
+    for (const op of [{ op: 'set_remove', eid: 'e1', sid: 'y' }, { op: 'set_count', eid: 'e1', count: 1 }, { op: 'exercise_remove', eid: 'e1' }, { op: 'exercise_replace', eid: 'e1', exercise: '0289' }]) {
+      const P = phone(reps, [{ sid: 'x', w: 20, r: 8 }, { sid: 'y', w: 20, r: 8 }]), run = ops => applySessionBatch(structuredClone(P), { id: 'b', ops, sessionId: 's1' }).parts[0]
+      const before = withBase(sessionSnapshot(P), [{ ...op, allow_done: true }], S)
+      expect(run(before).status).toBe('applied')
+      P.active.entries[0].sets[1].media = VIDEO
+      expect(run(before).reason).toBe('kept_user_value')
+      expect(run(withBase(sessionSnapshot(P), [op], S)).reason).toBe('has_media')
+      expect(run(withBase(sessionSnapshot(P), [{ ...op, allow_done: true }], S))).toMatchObject({ status: 'applied', media_lost: true })
+      if (op.op.startsWith('exercise')) {
+        delete P.active.entries[0].sets[1].media
+        P.active.entries[0].media = [{ hash: 'd'.repeat(64), mime: 'image/webp', kind: 'image' }]
+        expect(run(before).reason).toBe('kept_user_value')
+        expect(run(withBase(sessionSnapshot(P), [op], S)).reason).toBe('has_media')
+      }
+    }
   })
   test('an empty note, tag or list of bands is none: neither there nor added is it a change', () => {
     const empty = { note: '', tag: '', bands: [], drops: [], clusters: [], failure: false, level: 0 }, plain = { sid: 'x', w: 20, r: 8 }

@@ -349,6 +349,41 @@ describe('start, finish and discard', () => {
     expect(await result(back)).toMatchObject({ status: 'applied' })
     expect(a.S().active.entries[0]).toMatchObject({ eid: 'eb', media: [{ hash: 'x' }], sets: [{ done: true }, {}, {}] })
   })
+  it('takes a start back only while the workout is as it was started', async () => {
+    for (const touched of [false, true]) {
+      const results = []
+      server = createActiveStore({ fileOf: () => path.join(os.tmpdir(), 'no-such-live-session-file'), write: () => {}, onResult: (uid, r) => results.push(r) })
+      const a = app({ active: null }).start()
+      await settle()
+      const r = ops({ op: 'start', routineIds: ['r1'] })
+      await settle(100)
+      expect(await result(r)).toMatchObject({ status: 'applied' })
+      if (touched) a.useStore.getState().update(s => { s.active.entries[1].note = 'elbows in' })
+      const back = server.enqueue(UID, { ops: results[0].inverse }, { by: { kind: 'mcp' }, inverse: true })
+      await settle(100)
+      expect(await result(back)).toMatchObject(touched ? { status: 'rejected', parts: [{ reason: 'kept_user_value' }] } : { status: 'applied' })
+      expect(a.actions.discard).toHaveBeenCalledTimes(touched ? 0 : 1)
+      a.stop()
+    }
+  })
+  it('a start whose answer was lost is taken back by what was started, not by what is there now', async () => {
+    const results = []
+    server = createActiveStore({ fileOf: () => path.join(os.tmpdir(), 'no-such-live-session-file'), write: () => {}, onResult: (uid, r) => results.push(r) })
+    const a = app({ active: null }).start()
+    await settle()
+    net.lose = put => put
+    ops({ op: 'start', routineIds: ['r1'] })
+    await settle(100)
+    a.stop()
+    net.lose = null
+    a.useStore.getState().update(s => { s.active.entries[1].note = 'elbows in' })
+    const b = app({ active: a.S().active, storage: mapStorage() }).start()
+    await settle(15000)
+    const back = server.enqueue(UID, { ops: results[0].inverse }, { by: { kind: 'mcp' }, inverse: true })
+    await settle(100)
+    expect(await result(back)).toMatchObject({ status: 'rejected', parts: [{ reason: 'kept_user_value' }] })
+    expect(b.actions.discard).not.toHaveBeenCalled()
+  })
   it('undoes a change through the inverse it gave', async () => {
     const results = []
     server = createActiveStore({ fileOf: () => path.join(os.tmpdir(), 'no-such-live-session-file'), write: () => {}, onResult: (uid, r) => results.push(r) })
