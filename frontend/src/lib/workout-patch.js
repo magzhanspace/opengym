@@ -28,8 +28,18 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
 // The key the sync names a workout by; one from before ids has its day and start.
 const keyOf = w => (w?.id != null ? String(w.id) : legacySyncKey(w))
 const findWorkout = (S, id) => (id == null ? null : list(S?.workouts).find(w => w && keyOf(w) === String(id)) || null)
+/** The workouts `id` names, one as a rule. Two from before ids can share their day and start, and then
+ *  nothing says which is meant: all of them. Copies that have ids are one record, as for the sync. */
+export const workoutsNamed = (workouts, id) => {
+  const hits = id == null ? [] : list(workouts).filter(w => w && keyOf(w) === String(id))
+  return hits.some(w => w.id == null) ? hits : hits.slice(0, 1)
+}
 const nameOf = (S, id) => list(S?.customEx).find(c => c?.id === id)?.n || EXIDX[id]?.n || String(id)
 const exerciseIds = w => [...new Set(list(w?.entries).map(e => e?.id).filter(id => id != null))]
+const several = hits => ({ problems: [{
+  code: 'ambiguous', field: 'id', problem: `${hits.length} workouts from before workouts had ids share this day and start`,
+  candidates: hits.map(w => ({ name: w.name || null, exercises: list(w.entries).length })),
+}] })
 const gone = id => ({ problems: [{ code: 'not-found', field: 'id', problem: `no workout with the id ${JSON.stringify(id ?? null)}`, hint: 'list the workouts again; it may have been deleted' }] })
 
 /**
@@ -45,8 +55,9 @@ const gone = id => ({ problems: [{ code: 'not-found', field: 'id', problem: `no 
  * nothing returns the record untouched, unstamped, with no changes.
  */
 export function patchWorkout(S, id, patch, { now = Date.now(), unit, speedUnit, tz } = {}) {
-  const current = findWorkout(S, id)
+  const hits = workoutsNamed(S?.workouts, id), current = hits[0]
   if (!current) return gone(id)
+  if (hits.length > 1) return several(hits)
   const p = patch && typeof patch === 'object' ? patch : {}
   const has = k => p[k] !== undefined
   const zone = zoneOf(tz)
@@ -188,7 +199,8 @@ const touch = (S, now) => { S._ts = Math.max(now, (Number(S._ts) || 0) + 1) }
  * Takes a workout out of the history: the Delete of the app's detail sheet and of the MCP server.
  * The kept weights that came from it go with it (lib/session-edit.js lowerKeptWeights), and a record
  * it held goes to the session that leads now (rebuildPrHistory). `ref` is the workout or its id; a
- * record from before ids is matched by its day and start, as sameWorkout does.
+ * record from before ids is matched by its day and start, as sameWorkout does; a bare id that names two
+ * of those is refused.
  *
  * Returns { workout, exWeights }: the record, and the kept weights as they were before for the
  * exercises whose weight went with it, which putWorkoutBack takes. { problems } when there is no
@@ -198,6 +210,8 @@ export function removeWorkout(S, ref, { now = Date.now() } = {}) {
   const id = ref && typeof ref === 'object' ? keyOf(ref) : ref
   const workout = findWorkout(S, id)
   if (!workout) return gone(id)
+  const hits = workoutsNamed(S.workouts, id)
+  if (id === ref && hits.length > 1) return several(hits)
   const was = { ...(S.exWeights || {}) }
   const before = list(S.workouts)
   // Every copy under that key, as the sync sees one record in them.

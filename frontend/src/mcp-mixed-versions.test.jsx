@@ -18,7 +18,7 @@ import { useUI } from './store/useUI.js'
 import { liveSessionActions } from './sheets.jsx'
 import { isoOf } from './lib/format.js'
 import { setLoadType } from './lib/load-type.js'
-import { act, HAVE_SERVERS, net, openApp, until, usePageNetwork } from './mcp-e2e.js'
+import { act, HAVE_SERVERS, net, openApp, plainFetch, until, usePageNetwork } from './mcp-e2e.js'
 
 const OLD = '933fb38f9b8a1b20cef65d7aa3107ac5d772e3b9'
 const FRONTEND = path.resolve(import.meta.dirname, '..'), REPO = path.dirname(FRONTEND)
@@ -133,6 +133,30 @@ describe.skipIf(!HAVE_SERVERS || !has)('two versions around one profile, end to 
     expect(u, JSON.stringify(u)).toMatchObject({ saved: true })
     expect(stored().workouts[0].entries[0].id).toBe(ROW)
     expect(stored()).toMatchObject({ restSec: 78, dayPlan: { [TOMORROW]: plan }, bodyweight: [{ w: 81 }] })
+  }, 40000)
+
+  it('the server is rolled back while a workout is being deleted: the answer says no copy is kept, and holds the workout to log it again', async () => {
+    await serve()
+    const { token } = await srv.token('me', ALL)
+    const before = await startServer(null, {}, { api: oldApi, dir: srv.dir })
+    try {
+      const { deleteWorkout } = await import('../../mcp/src/workout-tools.js')
+      const was = stored().workouts[0]
+      // Everything is read from the new server; the save lands on the old one, which knows no journal.
+      const r = await deleteWorkout.handler({ workout_id: 'w1', confirm: true }, {
+        env: { OPENGYM_URL: srv.base, OPENGYM_TOKEN: token },
+        fetchImpl: (url, o) => plainFetch(o?.method === 'PUT' ? String(url).replace(srv.base, before.base) : url, o),
+      })
+      expect(r).toMatchObject({ saved: true, change_id: null, undoable: false, warning: expect.stringMatching(/no copy/), deleted_workout: { id: 'w1', entries: [{ id: ROW }] } })
+      expect(r.restore).toBeUndefined()
+      expect(stored().workouts).toEqual([])
+      ai = await before.assistant(token)
+      const again = await ai('log_workout', r.log_again)
+      expect(again.saved, JSON.stringify(again)).toBe(true)
+      const [now] = stored().workouts
+      expect([now.d, now.name, now.end - now.start, now.vol, now.entries.map(e => [e.id, e.sets.map(s => [s.w, s.r])])])
+        .toEqual([was.d, was.name, Math.round((was.end - was.start) / 6e4) * 6e4, was.vol, [[ROW, [[55, 5], [55, 8], [55, 4]]]]])
+    } finally { await before.stop({ keep: true }) }
   }, 40000)
 
   it('the app of before on the new server, next to an assistant: its saves keep what the assistant wrote, its workout is not called absent', async () => {

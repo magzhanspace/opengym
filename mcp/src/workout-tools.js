@@ -3,19 +3,30 @@
    volume, confirmed weights, the sync stamp); the save is write-core.js. */
 import { z } from 'zod'
 import { isoDate, workoutView, withCustomsIndexed } from './tools.js'
-import { userToday } from './clock.js'
+import { userToday, hhmm } from './clock.js'
 import { apiConfig, apiFetch, profilePaths } from './api-client.js'
 import { writeProfile, writeFields, needConfirm, problemsAnswer, fail } from './write-core.js'
 import { workoutOps, OPS_TEXT } from './op-schema.js'
-import { patchWorkout, removeWorkout, putWorkoutBack } from '../../frontend/src/lib/workout-patch.js'
+import { patchWorkout, removeWorkout, putWorkoutBack, workoutsNamed } from '../../frontend/src/lib/workout-patch.js'
 import { syncKeyOf } from '../../frontend/src/lib/workout-date.js'
 import { withIds } from '../../frontend/src/lib/session-ids.js'
 import { resolveExercise } from '../../frontend/src/lib/log-workout.js'
 
 const workoutId = z.string().min(1).max(80).describe('The id from list_workouts or get_workout.')
 // A workout from before workouts had ids goes by the key the sync gives it, its day and start.
-const find = (S, id) => (S.workouts || []).find(w => w && syncKeyOf(w) === id)
-const currentWorkout = id => S => { const w = find(S, id); return w ? { workout: workoutView(w, S) } : null }
+// Two of them can share it, and then nothing is written: no call can say which one is meant.
+function pick(S, id, deleted = []) {
+  const hits = workoutsNamed([...(S.workouts || []), ...deleted], id)
+  if (!hits.length) return noWorkout(id)
+  if (hits.length === 1) return { workout: hits[0] }
+  return { problems: [{
+    code: 'ambiguous', field: 'workout_id', problem: `${hits.length} workouts from before workouts had ids share this day and start${deleted.length ? ', deleted ones among them' : ''}; this workout_id names them all`,
+    hint: 'Tell the user: they cannot be corrected, deleted or restored one by one from here.',
+    candidates: hits.map(w => { const v = workoutView(w, S); return { date: v.date, start: v.start, name: v.routine_name, duration: v.duration, ...(deleted.includes(w) ? { deleted: true } : {}), exercises: v.entries.map(lineOf) } }),
+  }] }
+}
+const lineOf = e => `${e.name}: ${e.sets.map(s => s.label).join(', ')}`
+const currentWorkout = id => S => { const { workout } = pick(S, id); return workout ? { workout: workoutView(workout, S) } : null }
 const titleOf = w => `"${w.name || 'Workout'}" of ${w.d}`
 const PATCH = ['date', 'start', 'duration_min', 'name', 'note', 'bodyweight', 'gym', 'operations']
 
@@ -23,7 +34,9 @@ function patch(tool, params, { env, fetchImpl, id, fieldsOf, summary }) {
   return writeProfile({
     tool, params, env, fetchImpl, current: currentWorkout(id),
     change: (S, { now }) => {
-      const fields = fieldsOf(S)
+      const named = pick(S, id)
+      if (named.problems) return named
+      const fields = fieldsOf(S, named.workout)
       if (fields.problems) return fields
       const { zone, note } = userToday(S, now)
       // Only a clock time needs the zone: a day moves by whole days without one.
@@ -87,12 +100,10 @@ export const replaceExercise = {
   },
   handler: async (p, { env = process.env, fetchImpl } = {}) => patch('replace_exercise', p, {
     env, fetchImpl, id: p.workout_id, summary: w => `Replaced an exercise in ${titleOf(w)}`,
-    fieldsOf: S => {
+    fieldsOf: (S, w) => {
       let eid = p.eid
       if (!eid) {
         if (!p.from) return { problems: [{ code: 'missing', field: 'eid', problem: 'say which exercise: eid, or from' }] }
-        const w = find(S, p.workout_id)
-        if (!w) return noWorkout(p.workout_id)
         const id = w.entries?.some(e => e.id === p.from) ? p.from : resolveExercise(S, p.from).id
         const hits = withIds(w).entries.filter(e => e.id === id)
         if (hits.length !== 1) {
@@ -118,32 +129,51 @@ export const deleteWorkout = {
     return writeProfile({
       tool: 'delete_workout', params: p, env, fetchImpl, journal: 'required', current: currentWorkout(p.workout_id),
       change: (S, { now }) => {
-        const w = find(S, p.workout_id)
-        if (!w) return noWorkout(p.workout_id)
+        const { workout: w, problems } = pick(S, p.workout_id)
+        if (problems) return { problems }
         const view = workoutView(w, S)
         const r = withCustomsIndexed(S, () => removeWorkout(S, p.workout_id, { now }))
         if (r.problems) return r
         return {
           summary: `Deleted the workout ${titleOf(w)}`,
-          changed: [{ what: `workout ${w.d}`, before: view.entries.map(e => `${e.name}: ${e.sets.map(s => s.label).join(', ')}`), after: null }],
+          changed: [{ what: `workout ${w.d}`, before: view.entries.map(lineOf), after: null }],
           shown: { workout_id: p.workout_id, restore: 'restore_workout with this workout_id' }, full: { workout: view }, trail: `(workout ${p.workout_id} deleted)`,
+          lost: {
+            restore: undefined, deleted_workout: view, log_again: logAgain(w, view, S),
+            warning: 'The workout is deleted and this openGym server kept no copy of it: restore_workout and undo_last_change cannot bring it back. Tell the user now and offer to log it again: log_workout with `log_again` writes the exercises, sets, effort and notes. What it cannot take (reps per side, drops, tags) is in `deleted_workout`.',
+          },
         }
       },
     })
   },
 }
 
-/** The deleted workout as the server's journal kept it, { value, exWeights?, unit? }, or null. `exWeights`
+// The arguments log_workout writes a deleted workout again with, where no copy of it was kept.
+function logAgain(w, view, S) {
+  const minutes = Math.round((w.end - w.start) / 60000)
+  const sets = e => (e.sets || []).filter(s => s.done || Object.values(s.sides || {}).some(x => x?.done)).map(s => ({
+    ...(s.min > 0 ? { minutes: Math.max(1, Math.round(s.min)), ...(s.speed > 0 ? { speed: s.speed } : {}), ...(s.incline > 0 ? { incline: s.incline } : {}) }
+      : { ...(s.sec > 0 ? { seconds: s.sec } : { reps: Math.round(s.r) || 0 }), ...(s.w > 0 ? { weight: s.w } : {}), ...(s.phase === 'warmup' ? { warmup: true } : {}), ...(s.failure ? { failure: true } : {}) }),
+    ...(s.rpe != null ? { rpe: s.rpe } : s.rir != null && !(s.min > 0) ? { rir: s.rir } : {}),
+  })).filter(s => s.minutes || s.seconds || s.reps)
+  return {
+    date: w.d, unit: S.unit === 'lb' ? 'lb' : 'kg', speed_unit: 'kmh',
+    ...(w.start ? { start: hhmm(w.start, userToday(S).tz) } : {}), ...(minutes >= 1 ? { duration_min: minutes } : {}),
+    ...(w.name ? { name: w.name.slice(0, 80) } : {}), ...(w.note ? { note: w.note.slice(0, 500) } : {}), ...(w.bw > 0 ? { bodyweight: w.bw } : {}), ...(view.gym ? { gym: view.gym } : {}),
+    exercises: (w.entries || []).map(e => ({ exercise: e.id, ...(e.note ? { note: e.note.slice(0, 280) } : {}), sets: sets(e) })).filter(e => e.sets.length),
+  }
+}
+
+/** The deleted workouts under this id as the server's journal kept them, [{ value, exWeights?, unit? }], newest first. `exWeights`
     are the kept weights that went with it; without them putWorkoutBack takes the workout's own records.
     `unit` is the profile's of that day. */
-async function deletedWorkout(cfg, id, opts) {
+async function deletedWorkouts(cfg, id, opts) {
   let r
   try { r = await apiFetch(cfg, `${profilePaths(cfg).changes}?deleted=1&limit=200`, opts) } catch (e) {
     if (e.status === 404) throw fail('EUNSUPPORTED', 'this openGym server keeps no journal of deleted workouts yet: update it, or restore from a backup in the app')
     throw e
   }
-  // Newest first: a workout deleted twice comes back as it was the last time.
-  return (r.body?.deleted || []).find(d => d.key === 'workouts' && d.value && syncKeyOf(d.value) === id) || null
+  return (r.body?.deleted || []).filter(d => d.key === 'workouts' && d.value && syncKeyOf(d.value) === id)
 }
 
 export const restoreWorkout = {
@@ -155,17 +185,21 @@ export const restoreWorkout = {
     return writeProfile({
       tool: 'restore_workout', params: p, env, fetchImpl, current: currentWorkout(p.workout_id), restores: { type: 'workout', id: p.workout_id },
       change: async (S, { now }) => {
-        const here = find(S, p.workout_id)
-        if (here) return { summary: '', changed: [], unchanged: true, shown: { workout_id: p.workout_id, date: here.d } }
+        const { workout: here } = pick(S, p.workout_id)
         // Read for every attempt: a reset of the profile in between empties the trash, and what was in it stays gone.
-        const kept = await deletedWorkout(apiConfig(env), p.workout_id, fetchImpl ? { fetchImpl } : {})
+        const trash = await deletedWorkouts(apiConfig(env), p.workout_id, fetchImpl ? { fetchImpl } : {}).catch(e => { if (here) return []; throw e })
+        const named = pick(S, p.workout_id, trash.map(d => d.value))
+        if (named.problems?.[0].code === 'ambiguous') return named
+        if (here) return { summary: '', changed: [], unchanged: true, shown: { workout_id: p.workout_id, date: here.d } }
+        // A workout deleted twice comes back as it was the last time.
+        const [kept] = trash
         if (!kept) return notKept
         const r = withCustomsIndexed(S, () => putWorkoutBack(S, structuredClone(kept.value), { now, exWeights: kept.exWeights, unit: kept.unit }))
         if (r.problems) return r
         const view = workoutView(r.workout, S)
         return {
           summary: `Restored the workout ${titleOf(r.workout)}`,
-          changed: [{ what: `workout ${r.workout.d}`, before: null, after: view.entries.map(e => `${e.name}: ${e.sets.map(s => s.label).join(', ')}`) }],
+          changed: [{ what: `workout ${r.workout.d}`, before: null, after: view.entries.map(lineOf) }],
           shown: { workout_id: p.workout_id, date: r.workout.d }, full: { workout: view }, trail: `(workout ${p.workout_id} restored)`,
         }
       },

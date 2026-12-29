@@ -120,7 +120,8 @@ describe('telling the server', () => {
     await settle()
     expect(await result(r)).toMatchObject({ status: 'rejected', parts: [{ reason: 'editing' }] })
     expect(JSON.stringify(a.S().active)).toBe(was)
-    expect(JSON.stringify(calls)).not.toContain('w7')
+    // In quotes: a batch's random id may hold these letters.
+    for (const id of ['"edit:w7"', '"w7"']) expect(JSON.stringify(calls)).not.toContain(id)
   })
   it('sends the workout again to a server that lost it', async () => {
     app().start()

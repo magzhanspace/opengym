@@ -471,6 +471,19 @@ describe('delete and put back', () => {
     expect(S.workouts.map(w => w.d)).toEqual(['2026-12-10', '2026-12-14', '2026-12-16', '2026-12-18'])
   })
 
+  it('an id that two workouts from before ids share picks neither; the record itself still says which day goes', () => {
+    const S = typo()
+    for (const w of S.workouts) delete w.id
+    S.workouts.splice(2, 0, { ...clone(S.workouts[1]), name: 'Other' })
+    const was = clone(S), key = `${S.workouts[1].d}|${S.workouts[1].start}`
+    for (const r of [removeWorkout(S, key, { now: NOW }), patchWorkout(S, key, { note: 'x' }, { now: NOW })]) {
+      expect(r).toMatchObject({ problems: [{ code: 'ambiguous', candidates: [{}, { name: 'Other' }] }] })
+    }
+    expect(S).toEqual(was)
+    removeWorkout(S, clone(S.workouts[1]), { now: NOW })
+    expect(S.workouts).toHaveLength(was.workouts.length - 2)
+  })
+
   it('without the weights, the records say what to put back', () => {
     const S = profile(), was = clone(S)
     const gone = removeWorkout(S, 'w3', { now: NOW })

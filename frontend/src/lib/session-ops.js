@@ -28,7 +28,7 @@ const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v)
 
 // Only the training itself. Named one by one, so a field added to a set later stays on the phone
 // until somebody decides otherwise: no picture, form video, recording, heart rate or key.
-const SET_KEYS = ['sid', 'side', 'phase', 'warmup', 'w', 'r', 'sec', 'min', 'speed', 'incline', 'level', 'm', 'km', 'done', 'at', 'rir', 'rpe', 'failure', 'max', 'tag', 'bands', 'note', 'restSec', 'planSec', 'weightOrigin', 'edited', 'drops', 'clusters', 'cluster', 'sides']
+const SET_KEYS = ['sid', 'side', 'type', 'phase', 'warmup', 'w', 'r', 'sec', 'min', 'speed', 'incline', 'level', 'm', 'km', 'done', 'at', 'rir', 'rpe', 'failure', 'max', 'tag', 'bands', 'note', 'restSec', 'tempo', 'planSec', 'weightOrigin', 'edited', 'drops', 'clusters', 'cluster', 'sides']
 const ENTRY_KEYS = ['eid', 'id', 'sg', 'rid', 'noProg', 'note', 'notePin', 'target', 'planned', 'plan', 'carried', 'topW', 'addedInSession', 'brand', 'sets']
 const SESSION_KEYS = ['id', 'name', 'note', 'd', 'start', 'pausedAt', 'pausedMs', 'pauses', 'bw', 'cur', 'routineIds', 'workoutView', 'groupMeta', 'autoHoldsOff', 'entries']
 const PRIVATE = /^media$|photo|video|avatar|voice|audio|clip|secret|token|password/i
@@ -94,7 +94,10 @@ export const lifecycleOf = batch => list(batch?.ops).map(o => o?.op).find(op => 
 const rowDone = (row, side) => (isSideSet(row) ? (side ? row.sides[side]?.done === true : row.sides.L?.done === true || row.sides.R?.done === true) : row.done === true)
 const doneRows = e => list(e.sets).filter(s => rowDone(s)).length
 const typing = (focus, eid, sid) => focus.some(f => f && f.eid === eid && (sid == null || f.sid == null || f.sid === sid))
-const same = (a, b) => (typeof a === 'number' || typeof b === 'number' ? Math.abs((Number(a) || 0) - (Number(b) || 0)) < 0.051 : (a ?? null) === (b ?? null))
+// Nothing given is not a 0: RIR 0 is a set taken to the end, and 0 reps is a try that failed.
+const same = (a, b) => (typeof a === 'number' && typeof b === 'number' ? Math.abs(a - b) < 0.051 : (a ?? null) === (b ?? null))
+// A grade of 0 is the one that is no grade; the row has none then.
+const sameValue = (f, a, b) => (f === 'incline' ? same(a || 0, b || 0) : same(a, b))
 
 // Whether the person changed one of `fields` since `base` was read. A field base does not name is
 // not judged; per side, base may name the side ({ L: { weight } }) or give one value for both.
@@ -102,15 +105,19 @@ function movedOn(ctx, entry, row, base, fields, side) {
   if (!isObj(base)) return false
   const now = readSet(ctx.S, entry, row, ctx)
   const views = now.L ? (side ? [side] : ['L', 'R']).map(sd => [now[sd], isObj(base[sd]) ? base[sd] : base]) : [[now, base]]
-  return fields.some(f => views.some(([v, b]) => (f === 'type' ? b.type !== undefined && b.type !== now.type : b[f] !== undefined && !same(v[f], b[f]))))
+  return fields.some(f => views.some(([v, b]) => (f === 'type' ? b.type !== undefined && b.type !== now.type : b[f] !== undefined && !sameValue(f, v[f], b[f]))))
 }
 const SET_VALUES = ['weight', 'reps', 'seconds', 'minutes', 'speed', 'incline', 'rir', 'rpe', 'type']
 
 // What the person hangs on a set besides its numbers, as it stands in the snapshot. It goes when the
-// set goes, so `base` may name it too: null for none, and one it does not name is not judged.
-const SET_MARKS = ['note', 'tag', 'bands']
-const markOf = v => (v == null || v.length === 0 ? null : JSON.stringify(v))
-const marksMoved = (row, base) => isObj(base) && SET_MARKS.some(k => base[k] !== undefined && markOf(base[k]) !== markOf(row[k]))
+// set goes, so `base` may name it too: null for none, and one it does not name is not judged. A set per
+// side has its drops and bursts on the sides.
+const SIDE_MARKS = ['drops', 'clusters']
+const SET_MARKS = ['note', 'tag', 'bands', 'failure', 'level', 'restSec', 'tempo', ...SIDE_MARKS]
+// A rest of 0 is "No timer" and no rest of its own is the default; a level of 0 is no level.
+const markOf = (k, v) => (v == null || v === false || v.length === 0 || (k === 'level' && !Number(v)) ? null : JSON.stringify(v))
+const marksDiffer = (keys, now, base) => isObj(base) && keys.some(k => base[k] !== undefined && markOf(k, base[k]) !== markOf(k, now[k]))
+const marksMoved = (row, base) => marksDiffer(SET_MARKS, row, base) || (isObj(base) && isSideSet(row) && ['L', 'R'].some(sd => marksDiffer(SIDE_MARKS, row.sides[sd], base[sd])))
 
 // Why an operation on one set has to be left out, or null.
 function setGuard(ctx, op, entry, row, fields) {
@@ -150,13 +157,19 @@ function setsMoved(ctx, op, entry, all = false, only = null) {
   const first = ctx.first && findEntry(ctx.first, entry.eid)
   return moved(entry) && !(first && first.id === entry.id && !moved(first))
 }
-// A set, and the sets of an exercise, for the `base` of a way back. An effort nobody gave is named too.
-const NO_EFFORT = { rir: null, rpe: null }
-function seenSet(ctx, e, row) {
+/**
+ * A set, and the sets of an exercise, as their author saw them: the `base` of an operation (the MCP
+ * server's withBase) and of a way back. Only what is named is compared, so an effort, a grade or a mark
+ * nobody gave is named too: one the person adds meanwhile is then their change. ctx: { S, unit?, speedUnit? }.
+ */
+const NOT_GIVEN = { rir: null, rpe: null, incline: null }
+const marksOf = (keys, o) => Object.fromEntries(keys.map(k => [k, clone(o[k]) ?? null]))
+export function seenSet(ctx, e, row) {
   const v = readSet(ctx.S, e, row, ctx)
-  return { ...(v.L ? { ...v, L: { ...NO_EFFORT, ...v.L }, R: { ...NO_EFFORT, ...v.R } } : { ...NO_EFFORT, ...v }), ...Object.fromEntries(SET_MARKS.map(k => [k, clone(row[k]) ?? null])) }
+  const side = sd => ({ ...NOT_GIVEN, ...v[sd], ...marksOf(SIDE_MARKS, row.sides[sd]) })
+  return { ...(v.L ? { ...v, L: side('L'), R: side('R') } : { ...NOT_GIVEN, ...v }), ...marksOf(SET_MARKS, row) }
 }
-const seenSets = (ctx, e, rows = list(e.sets)) => rows.map(row => ({ sid: row.sid, ...seenSet(ctx, e, row) }))
+export const seenSets = (ctx, e, rows = list(e.sets)) => rows.map(row => ({ sid: row.sid, ...seenSet(ctx, e, row) }))
 
 const isWork = s => !isWarmupRow(s)
 // Working sets the way the person counts them: a hold per side is two rows and one set.
@@ -207,7 +220,8 @@ const RUN = {
     // One effort scale per set: a new RIR takes the RPE out, and a warm-up has neither. So both are held
     // against what was seen, and the way back names both.
     const both = fields.includes('rir') || fields.includes('rpe') || op.type === 'warmup' ? [...new Set([...fields, 'rir', 'rpe'])] : fields
-    const no = setGuard(ctx, op, e, row, both)
+    // A warm-up is a weight and reps: what was hung on the working set goes.
+    const no = setGuard(ctx, op, e, row, both) || (op.type === 'warmup' && !isWarmupRow(row) && marksMoved(row, op.base) ? KEPT : null)
     if (no) return skip(no)
     // The kind of a hold per side is that of both its rows, so the other one is asked about too.
     const mate = op.type !== undefined ? rowsOfSet(e, op.sid).find(r => r !== row) : null
@@ -222,9 +236,9 @@ const RUN = {
     const effort = a => (both === fields ? {} : { rir: a.rir ?? null, rpe: a.rpe ?? null })
     const back = (b, a, side) => {
       const was = Object.fromEntries(both.filter(k => (b[k] == null) !== (a[k] == null) || !same(b[k], a[k])).map(k => [k, b[k] ?? null]))
-      // A set that takes no effort any more, or one that had none, is cleared with null; the rest had a value.
-      for (const k of Object.keys(was)) if (was[k] === null && k !== 'rir' && k !== 'rpe') delete was[k]
-      return Object.keys(was).length ? [{ op: 'set_update', eid: op.eid, sid: op.sid, ...(side ? { side } : {}), ...was, base: { ...pick(a, fields), ...effort(a), done: a.done }, ...(a.done ? { allow_done: true } : {}) }] : []
+      // An effort or a grade that was not there is cleared with null; the rest had a value.
+      for (const k of Object.keys(was)) if (was[k] === null && !(k in NOT_GIVEN)) delete was[k]
+      return Object.keys(was).length ? [{ op: 'set_update', eid: op.eid, sid: op.sid, ...(side ? { side } : {}), ...was, base: { ...pick(a, fields), ...effort(a), ...(fields.includes('incline') ? { incline: a.incline ?? null } : {}), done: a.done }, ...(a.done ? { allow_done: true } : {}) }] : []
     }
     const inverse = before.L
       ? [...['L', 'R'].filter(sd => !op.side || sd === op.side).flatMap(sd => back({ ...before[sd], type: undefined }, { ...after[sd], type: undefined }, sd)),
@@ -270,11 +284,16 @@ const RUN = {
   set_move(ctx, op) {
     const e = findEntry(ctx.A, op.eid), row = findSet(e, op.sid)
     if (!row) return missing(ctx, op)
-    const no = setGuard(ctx, { ...op, base: isObj(op.base) ? { done: op.base.done } : null }, e, row, [])
-    if (no) return skip(no)
-    const from = e.sets.indexOf(row)
+    // Both rows of a hold per side go, whichever one is named, so both are asked about.
+    const rows = rowsOfSet(e, op.sid), seen = isObj(op.base) ? list(op.base.sets) : []
+    const wasDone = r => (r === row && isObj(op.base) ? op.base.done : seen.find(b => b?.sid === r.sid)?.done)
+    if (rows.some(r => typing(ctx.focus, op.eid, r.sid) || (rowDone(r) && wasDone(r) === false))) return skip(KEPT)
+    const logged = rows.some(r => rowDone(r))
+    if (logged && op.allow_done !== true) return skip('set_done')
+    const from = e.sets.indexOf(rows[0])
     const done = entryOps(ctx, [op])
-    return done.skipped ? done : { ...done, inverse: [{ op: 'set_move', eid: op.eid, sid: op.sid, to: from }] }
+    if (done.skipped) return done
+    return { ...done, inverse: done.changes.length ? [{ op: 'set_move', eid: op.eid, sid: op.sid, to: from, base: { done: rowDone(row), sets: rows.map(r => ({ sid: r.sid, done: rowDone(r) })) }, ...(logged ? { allow_done: true } : {}) }] : [] }
   },
 
   exercise_replace(ctx, op) {
@@ -295,7 +314,7 @@ const RUN = {
     // and what the routine asked of it). One built for the slot has its own.
     if (logged && !added) for (const k of ['plan', 'planned', 'carried']) delete now[k]
     return { ...done, inverse: added
-      ? [{ op: 'exercise_remove', eid: added.eid, base: { exercise: added.id, done: 0, sets: seenSets(ctx, added) } }]
+      ? [exerciseBack(ctx, added)]
       : [{ op: 'entry_put', eid: op.eid, entry: was, base: { exercise: now.id, done: doneRows(now), sets: seenSets(ctx, now) } }] }
   },
 
@@ -304,7 +323,7 @@ const RUN = {
     const done = entryOps(ctx, [op])
     if (done.skipped) return done
     const added = ctx.A.entries.find(x => !had.has(x.eid))
-    return { ...done, eid: added?.eid, inverse: added ? [{ op: 'exercise_remove', eid: added.eid, base: { exercise: added.id, done: 0, sets: seenSets(ctx, added) } }] : [] }
+    return { ...done, eid: added?.eid, inverse: added ? [exerciseBack(ctx, added)] : [] }
   },
 
   exercise_remove(ctx, op) {
@@ -418,7 +437,7 @@ const RUN = {
     e.sets.splice(op.after != null && after < 0 ? e.sets.length : after + 1, 0, ...rows)
     ensureIds(ctx.A)
     e.topW = bestWeightForEntry(e) || null
-    return { changes: rows.map(r => ({ op: op.op, eid: op.eid, sid: r.sid, what: 'set back', before: null, after: readSet(ctx.S, e, r, ctx) })), inverse: [{ op: 'set_remove', eid: op.eid, sid: rows[0].sid, base: { ...seenSet(ctx, e, rows[0]), done: rowDone(rows[0]), sets: seenSets(ctx, e, rows) }, ...(rows.some(r => rowDone(r)) ? { allow_done: true } : {}) }] }
+    return { changes: rows.map(r => ({ op: op.op, eid: op.eid, sid: r.sid, what: 'set back', before: null, after: readSet(ctx.S, e, r, ctx) })), inverse: [setBack(ctx, e, rows)] }
   },
   entry_put(ctx, op) {
     if (!isObj(op.entry) || !Array.isArray(op.entry.sets) || !op.entry.sets.length || op.entry.id == null) return skip('invalid', { problem: 'no exercise to put back' })
@@ -443,7 +462,7 @@ const RUN = {
     })
     if (mates.length) for (const m of mates) { if (!m.sg) m.sg = put.sg } else delete put.sg
     ensureIds(A)
-    return { changes: [{ op: op.op, eid: put.eid, what: 'exercise', before: null, after: { id: put.id } }], inverse: [{ op: 'exercise_remove', eid: put.eid, base: { exercise: put.id, done: doneRows(put), sets: seenSets(ctx, put) }, ...(doneRows(put) ? { allow_done: true } : {}) }] }
+    return { changes: [{ op: op.op, eid: put.eid, what: 'exercise', before: null, after: { id: put.id } }], inverse: [exerciseBack(ctx, put)] }
   },
 }
 
@@ -452,12 +471,12 @@ function takenOut(e, i) {
   const [start, count] = setSpanAt(e.sets, i)
   return { op: 'sets_put', eid: e.eid, after: afterOf(e, start), rows: e.sets.slice(start, start + count).map(setOut) }
 }
-// The way back of sets put in: each comes out again unless it was done or changed since.
-function addedBack(ctx, e, had) {
-  const out = []
-  e.sets.forEach((s, i) => { if (!had.has(s.sid) && setSpanAt(e.sets, i)[0] === i) out.push({ op: 'set_remove', eid: e.eid, sid: s.sid, base: { ...seenSet(ctx, e, s), done: false, sets: seenSets(ctx, e, rowsOfSet(e, s.sid)) } }) })
-  return out
-}
+// The way back of a set put in (a hold per side is two `rows`), and of an exercise: it comes out again
+// unless it was done or changed since. One that came in done goes with a yes to that.
+const yesIf = done => (done ? { allow_done: true } : {})
+const setBack = (ctx, e, rows) => ({ op: 'set_remove', eid: e.eid, sid: rows[0].sid, base: { ...seenSet(ctx, e, rows[0]), done: rowDone(rows[0]), sets: seenSets(ctx, e, rows) }, ...yesIf(rows.some(r => rowDone(r))) })
+const exerciseBack = (ctx, e) => ({ op: 'exercise_remove', eid: e.eid, base: { exercise: e.id, done: doneRows(e), sets: seenSets(ctx, e) }, ...yesIf(doneRows(e)) })
+const addedBack = (ctx, e, had) => e.sets.filter((s, i) => !had.has(s.sid) && setSpanAt(e.sets, i)[0] === i).map(s => setBack(ctx, e, rowsOfSet(e, s.sid)))
 
 /**
  * Applies one batch to the workout in progress. `S` is a copy the caller owns; S.active is changed
