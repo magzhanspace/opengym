@@ -455,6 +455,38 @@ describe('an exercise whose sets the person changed since they were read', () =>
     // Changed before by the same batch: not the person's.
     expect(run(two(), [{ op: 'set_update', eid: 'e~1', sid: 's~1.1', weight: 35, base: { weight: 30 } }, op]).status).toBe('applied')
   })
+  it('a swap with a yes to the done sets leaves nothing of the old exercise\'s plan on the card', () => {
+    const S = two()
+    Object.assign(S.active.entries[0], { plan: { kind: 'up', weight: 60 }, planned: { id: BENCH, weight: 60 }, carried: true })
+    const res = run(S, { op: 'exercise_replace', eid: 'e~0', exercise: PRESS, allow_done: true })
+    expect(res.status).toBe('applied')
+    expect(S.active.entries[0]).toMatchObject({ id: PRESS, sets: [{ w: 60, done: true }, {}, {}] })
+    for (const k of ['plan', 'planned', 'carried']) expect(S.active.entries[0]).not.toHaveProperty(k)
+    run(S, res.inverse)
+    expect(S.active.entries[0]).toMatchObject({ id: BENCH, plan: { weight: 60 }, planned: { id: BENCH }, carried: true })
+  })
+  it('a hold per side becomes a warm-up with both its rows, or not at all when the other side is done', () => {
+    const make = (extra = {}) => state([{ id: PLANK, target: { mode: 'time', sets: 2, sec: 30, perSide: true }, sets: ['L', 'R', 'L', 'R'].map((side, i) => ({ sec: 30, w: 0, done: false, side, ...(i === 3 ? extra : {}) })) }])
+    const op = { op: 'set_update', eid: 'e~0', sid: 's~0.2', type: 'warmup', base: { type: 'work', done: false } }
+    const order = S => sets(S).map(s => [s.sid, s.side, !!s.warmup])
+    const S = make(), res = run(S, op)
+    expect(order(S)).toEqual([['s~0.2', 'L', true], ['s~0.3', 'R', true], ['s~0.0', 'L', false], ['s~0.1', 'R', false]])
+    expect(run(S, res.inverse).status).toBe('applied')
+    expect(order(S)).toEqual(order(make()))
+    const P = state([{ id: CURL, target: { ...target(1, 8, 12), perSide: true }, sets: [makeSideSet(row(12, 8)), makeSideSet(row(12, 8))] }])
+    sets(P)[0].sides.L.rir = 3
+    expect(run(P, run(P, { op: 'set_update', eid: 'e~0', sid: 's~0.0', type: 'warmup' }).inverse).status).toBe('applied')
+    expect([sets(P)[0].sid, sets(P)[0].sides.L.rir, !!sets(P)[0].warmup]).toEqual(['s~0.0', 3, false])
+    // The effort of a set made a warm-up, and its place, come back with it.
+    const W = two()
+    sets(W, 1)[1].rir = 2
+    const back = run(W, { op: 'set_update', eid: 'e~1', sid: 's~1.1', type: 'warmup', base: { type: 'work', rir: 2, rpe: null, done: false } }).inverse
+    expect(sets(W, 1).map(s => s.sid)).toEqual(['s~1.1', 's~1.0'])
+    expect(run(W, back).status).toBe('applied')
+    expect(sets(W, 1).map(s => [s.sid, s.rir, !!s.warmup])).toEqual([['s~1.0', undefined, false], ['s~1.1', 2, false]])
+    expect(run(make({ done: true }), op).parts[0].reason).toBe('set_done')
+    expect(run(make(), op, { focus: [{ eid: 'e~0', sid: 's~0.3' }] }).parts[0].reason).toBe(KEPT)
+  })
   it('names what set_count would take, from the end, both rows of a hold per side', () => {
     const S = state([{ id: PLANK, target: { mode: 'time', sets: 2, sec: 30, perSide: true }, sets: ['L', 'R', 'L', 'R'].map(side => ({ sec: 30, w: 0, done: false, side })) }])
     expect(rowsOverCount(S.active.entries[0], 1).map(r => r.sid)).toEqual(['s~0.2', 's~0.3'])

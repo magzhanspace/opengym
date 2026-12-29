@@ -101,6 +101,24 @@ describe('the app and an assistant on the running workout', () => {
     expect(S().active.entries[0].sets[0].done).toBe(true)
     expect(host.textContent).toContain('Assistant made 2 changes.')
   })
+  it('a change of the workout alone is saved here at once and sends no profile; a change of the profile still goes', async () => {
+    await mount()
+    await settle(3000)
+    const sent = [], api = net.api
+    net.api = (p, o = {}) => { if (p.startsWith('/api/data') && o.method === 'PUT') sent.push(o.body); return api(p, o) }
+    const { id } = ops({ op: 'set_update', eid: 'e1', sid: 'b2', weight: 65, base: { weight: 60, done: false } })
+    await settle(1000)
+    expect((await answer(id)).status).toBe('applied')
+    expect(JSON.parse(localStorage.getItem('gym_state_v1')).active.entries[0].sets[1].w).toBe(65)
+    await settle(5000)
+    expect(sent).toHaveLength(0)
+    // The person's own change waits for its push, and a batch in between does not call that off.
+    act(() => useStore.getState().update(s => { s.restSec = 75 }))
+    ops({ op: 'set_update', eid: 'e1', sid: 'b3', weight: 65, base: { weight: 60, done: false } })
+    await settle(5000)
+    expect(sent).toHaveLength(1)
+    expect(sent[0]).toContain('"restSec":75')
+  })
   it('waits for the store: nothing is asked before it is ready', async () => {
     useStore.setState({ ready: false })
     await mount()

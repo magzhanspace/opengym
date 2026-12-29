@@ -204,12 +204,18 @@ const RUN = {
     const e = findEntry(ctx.A, op.eid), row = findSet(e, op.sid)
     if (!row) return missing(ctx, op)
     const fields = [...SET_VALUES, 'done'].filter(k => op[k] !== undefined)
-    // One effort scale per set: a new RIR takes the RPE out. So both are held against what was seen,
-    // and the way back names both.
-    const both = fields.includes('rir') || fields.includes('rpe') ? [...new Set([...fields, 'rir', 'rpe'])] : fields
+    // One effort scale per set: a new RIR takes the RPE out, and a warm-up has neither. So both are held
+    // against what was seen, and the way back names both.
+    const both = fields.includes('rir') || fields.includes('rpe') || op.type === 'warmup' ? [...new Set([...fields, 'rir', 'rpe'])] : fields
     const no = setGuard(ctx, op, e, row, both)
     if (no) return skip(no)
-    const before = readSet(ctx.S, e, row, ctx)
+    // The kind of a hold per side is that of both its rows, so the other one is asked about too.
+    const mate = op.type !== undefined ? rowsOfSet(e, op.sid).find(r => r !== row) : null
+    if (mate) {
+      if (typing(ctx.focus, op.eid, mate.sid) || setsMoved(ctx, op, e, true, rowsOfSet(e, op.sid))) return skip(KEPT)
+      if (rowDone(mate) && op.allow_done !== true) return skip('set_done')
+    }
+    const before = readSet(ctx.S, e, row, ctx), from = setSpanAt(e.sets, e.sets.indexOf(row))[0]
     const done = entryOps(ctx, [op])
     if (done.skipped) return done
     const row2 = findSet(findEntry(ctx.A, op.eid), op.sid), after = readSet(ctx.S, findEntry(ctx.A, op.eid), row2, ctx)
@@ -224,6 +230,15 @@ const RUN = {
       ? [...['L', 'R'].filter(sd => !op.side || sd === op.side).flatMap(sd => back({ ...before[sd], type: undefined }, { ...after[sd], type: undefined }, sd)),
         ...(before.type !== after.type ? [{ op: 'set_update', eid: op.eid, sid: op.sid, type: before.type, base: { type: after.type, done: after.done }, ...(after.done ? { allow_done: true } : {}) }] : [])]
       : back(before, after)
+    // A set that changed its kind went to the edge of the warm-ups: back to its place too. One that is a
+    // warm-up now is a working set again first, since only that takes an effort.
+    if (before.type !== after.type) {
+      if (after.type === 'warmup') inverse.sort((a, b) => (b.type !== undefined) - (a.type !== undefined))
+      const yes = after.done || (mate && rowDone(mate)) ? { allow_done: true } : {}
+      for (const o of inverse) if (o.type !== undefined) Object.assign(o, yes)
+      const e2 = findEntry(ctx.A, op.eid)
+      if (setSpanAt(e2.sets, e2.sets.indexOf(row2))[0] !== from) inverse.push({ op: 'set_move', eid: op.eid, sid: op.sid, to: from, ...yes })
+    }
     return { ...done, inverse, set: true }
   },
 
@@ -276,6 +291,9 @@ const RUN = {
     const now = added || findEntry(ctx.A, op.eid)
     // A new exercise in the slot has sets of its own, so none of them may keep an old set's name.
     if (now.id === was.id) return { ...done, inverse: [] }
+    // The done sets went over to it: what the old exercise was to do today did not (its hint on the card,
+    // and what the routine asked of it). One built for the slot has its own.
+    if (logged && !added) for (const k of ['plan', 'planned', 'carried']) delete now[k]
     return { ...done, inverse: added
       ? [{ op: 'exercise_remove', eid: added.eid, base: { exercise: added.id, done: 0, sets: seenSets(ctx, added) } }]
       : [{ op: 'entry_put', eid: op.eid, entry: was, base: { exercise: now.id, done: doneRows(now), sets: seenSets(ctx, now) } }] }

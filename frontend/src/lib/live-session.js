@@ -339,7 +339,9 @@ export function startLiveSession({
       } else {
         next.active.applied = kept([...list(before.active.applied), { id: b.id, at: now(), status: res.status, parts: res.parts, inverse: res.inverse }])
         const place = remapPlaces(before.active.entries, next.active.entries)
-        useStore.getState().update(s => { s.active = next.active }, true)
+        // Saved on this device at once, the phone's file too, but no push: the running workout is not in
+        // the profile's document, and what tells the server is the channel's own message.
+        useStore.getState().update(s => { s.active = next.active }, false)
         ui.moveOwners?.(place)
         for (const a of effects.timer) runTimer(a)
         settle(b.id, ack)
