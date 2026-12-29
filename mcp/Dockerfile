@@ -33,6 +33,10 @@ RUN npm ci --omit=dev && npm cache clean --force \
 # beside its package.json so node reads them as the ES modules they are.
 COPY frontend/package.json /app/frontend/package.json
 COPY frontend/src/lib/ /app/frontend/src/lib/
+# The Russian names the search knows, and the descriptions and steps get_exercise answers with.
+COPY frontend/src/exercise-names/ /app/frontend/src/exercise-names/
+COPY frontend/src/exercise-desc/ /app/frontend/src/exercise-desc/
+COPY frontend/src/instr/ /app/frontend/src/instr/
 COPY api/package.json /app/api/package.json
 COPY api/shared/ /app/api/shared/
 COPY mcp/src/ ./src/

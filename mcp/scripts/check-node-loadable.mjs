@@ -26,7 +26,7 @@ const MODULES = [
   'import-csv.js', 'log-workout.js', 'finish-workout.js', 'dumbbells.js', 'backfill.js', 'workout-date.js', 'sync-merge.js',
   'routine-write.js', 'routines.js', 'routine-from-session.js',
   'session-ids.js', 'entry-ops.js', 'workout-patch.js', 'session-ops.js', 'day-plan.js',
-  'load-type.js', 'exercise-aliases.js', 'favourites.js'
+  'load-type.js', 'search-words-ru.js', 'favourites.js', 'exercise-aliases.js'
 ]
 
 let failed = 0
@@ -40,9 +40,22 @@ for (const m of MODULES) {
   }
 }
 
+// Read by get_exercise when it is first asked, so nothing above imports them: missing from the image
+// they would only fail then (mcp/Dockerfile copies these three folders).
+for (const f of ['exercise-names/ru.js', 'exercise-desc/en.js', 'exercise-desc/ru.js', 'instr/en.js', 'instr/ru.js']) {
+  try {
+    const m = await import(new URL('../' + f, LIB))
+    if (!Object.keys(m.default || {}).length) throw new Error('is empty')
+    console.log(`  ok    ${f}`)
+  } catch (e) {
+    failed++
+    console.error(`  FAIL  ${f} — ${e.message}`)
+  }
+}
+
 // The real assertion: the server's own entry points, which pull the whole graph transitively.
 // A module added to the graph later is covered by this even if the list above never learns it.
-for (const entry of ['../src/state.js', '../src/tools.js', '../src/write-tools.js', '../src/routine-tools.js', '../src/workout-tools.js',
+for (const entry of ['../src/state.js', '../src/tools.js', '../src/exercise-names.js', '../src/exercise-read.js', '../src/write-tools.js', '../src/routine-tools.js', '../src/workout-tools.js',
   '../src/session-tools.js', '../src/plan-tools.js', '../src/change-tools.js', '../src/server.js', '../src/remote.js', '../src/http.js']) {
   try {
     await import(new URL(entry, import.meta.url))

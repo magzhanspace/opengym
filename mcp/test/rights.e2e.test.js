@@ -17,7 +17,7 @@ const DOC = () => ({
   workouts: [{ id: 'w1', d: '2026-10-20', start: at, end: at + 36e5, name: 'Push', prs: [], vol: 500, entries: [{ id: '0025', topW: 100, target: { id: '0025' }, sets: [{ w: 100, r: 5, done: true }] }] }],
 })
 const ARGS = rev => ({
-  get_routine: { routine_id: 'r1' }, preview_session: { routine_id: 'r1' }, get_workout: { workout_id: 'w1' }, estimate_1rm: { exercise_id: '0025' }, muscle_balance: { period: 'all' }, search_exercises: { query: 'bench press' },
+  get_routine: { routine_id: 'r1' }, preview_session: { routine_id: 'r1' }, get_workout: { workout_id: 'w1' }, estimate_1rm: { exercise_id: '0025' }, muscle_balance: { period: 'all' }, search_exercises: { query: 'bench press' }, get_exercise: { exercise_id: '0025' }, get_exercise_history: { exercise_id: '0025' },
   log_workout: { date: '2026-10-21', exercises: [{ exercise: '0025', sets: [{ reps: 5, weight: 50 }] }] },
   update_workout: { workout_id: 'w1', name: 'X' }, replace_exercise: { workout_id: 'w1', from: '0025', exercise: '0289' }, delete_workout: { workout_id: 'w1', confirm: true }, restore_workout: { workout_id: 'w1' },
   create_routine: { name: 'New', exercises: [{ exercise: '0025', sets: 3, reps: 5 }] }, update_routine: { routine_id: 'r1', name: 'X' }, delete_routine: { routine_id: 'r2', confirm: true, expected_revision: rev },

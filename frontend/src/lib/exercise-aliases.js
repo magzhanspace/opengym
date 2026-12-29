@@ -16,9 +16,9 @@ const asMap = m => (m && typeof m === 'object' && !Array.isArray(m) ? m : {})
 // Register every adopted/restored state, including an empty map when switching profiles. The
 // second map is S.exShownName (#903): the other name an exercise is shown by.
 export const registerExerciseAliases = (map, shownMap) => { overrides = asMap(map); shown = asMap(shownMap) }
-export const aliasSnapshot = () => overrides
-export const exerciseAliases = (ex, map = overrides) => normalizeAliases(
-  map && Object.hasOwn(map, ex?.id) ? map[ex.id] : ex?.aliases)
+/** An exercise's other names as stored: the same value until someone changes them (the search's cache). */
+export const aliasSourceOf = (ex, map = overrides) => (map && Object.hasOwn(map, ex?.id) ? map[ex.id] : ex?.aliases)
+export const exerciseAliases = (ex, map = overrides) => normalizeAliases(aliasSourceOf(ex, map))
 
 /**
  * The other name this exercise is shown by everywhere (#903), as it was typed, or null for its own
