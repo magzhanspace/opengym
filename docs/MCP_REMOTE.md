@@ -6,8 +6,8 @@ The local stdio server ([mcp/README.md](../mcp/README.md)) keeps working as befo
 
 It is an optional fourth container. It holds no data and no secret: it does not mount `./data`.
 Every request carries a [scoped token](API_TOKENS.md), and every read and write goes through the
-api with that token, which hands it only its categories. The tools a token cannot use are not
-even listed.
+api with that token, which hands it only its categories. Every tool is listed; one the token does
+not cover answers `ESCOPE`, so the assistant can say what to allow and where.
 
 ## Turn it on
 
@@ -127,12 +127,32 @@ preview writes with `dry_run`, save after the user agrees.
 | list_workouts, get_workout, estimate_1rm, muscle_balance | Workouts: See |
 | search_exercises | Workouts or Plans: See (the library, not your data) |
 | get_bodyweight | Body weight: See |
-| log_workout | Workouts: Change directly |
-| create_routine, update_routine, delete_routine | Plans: Change directly |
+| log_workout, update_workout, replace_exercise, restore_workout | Workouts: Change directly |
+| delete_workout | Workouts and Deleting: Change directly |
+| create_routine, update_routine | Plans: Change directly |
+| set_day_plan, pin_session, skip_session, move_day_plan, update_week_plan | Plans: Change directly |
+| delete_routine | Plans and Deleting: Change directly |
+| get_active_session | Workout in progress: See |
+| update_active_session, start_session, finish_session, discard_session | Workout in progress: Change directly (`save_to_routine` also Plans) |
+| list_changes | See, in the categories whose changes it shows |
+| undo_last_change | Change directly, in the categories the change touched |
 
 `update_routine` with `expected_revision` and `delete_routine` (which needs it, and
 `confirm: true`) write over exactly the revision the user saw, or not at all: a profile that moved
-comes back as a conflict to read again, never a retry against data nobody looked at.
+comes back as a conflict to read again, never a retry against data nobody looked at. Every write
+takes `dry_run`, `expected_revision`, `idempotency_key` and `verbose` and answers with what
+changed, before and after ([mcp/README.md](../mcp/README.md#how-the-writing-tools-answer)).
+
+### Allowing more later
+
+A refused call says which category it needs. Raise it in **Settings → Integrations → API tokens**:
+
+- **A token you pasted** (`ogt_…`): the new rights count from its next request. Nothing to copy again.
+- **An assistant that signed in** (Claude, ChatGPT, Gemini): the rights belong to the connection on
+  your server, so they count from the next request too, and a renewed access token keeps them. The
+  assistant may still go by the tool list or the permissions it remembered when it connected. If it
+  keeps saying it may not, refresh the connector's tools in the assistant's settings, or disconnect
+  and connect openGym there again.
 
 ## Security notes
 
