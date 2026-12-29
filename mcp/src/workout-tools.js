@@ -10,7 +10,9 @@ import { workoutOps, OPS_TEXT } from './op-schema.js'
 import { patchWorkout, removeWorkout, putWorkoutBack, workoutsNamed } from '../../frontend/src/lib/workout-patch.js'
 import { syncKeyOf } from '../../frontend/src/lib/workout-date.js'
 import { withIds } from '../../frontend/src/lib/session-ids.js'
-import { resolveExercise } from '../../frontend/src/lib/log-workout.js'
+import { resolveExercise, buildLoggedWorkout } from '../../frontend/src/lib/log-workout.js'
+import { isWarmupRow, isSideSet } from '../../frontend/src/lib/workout-model.js'
+import { entryDbLoad } from '../../frontend/src/lib/dumbbells.js'
 
 const workoutId = z.string().min(1).max(80).describe('The id from list_workouts or get_workout.')
 // A workout from before workouts had ids goes by the key the sync gives it, its day and start.
@@ -134,35 +136,89 @@ export const deleteWorkout = {
         const view = workoutView(w, S)
         const r = withCustomsIndexed(S, () => removeWorkout(S, p.workout_id, { now }))
         if (r.problems) return r
+        const again = logAgain(w, S, now)
         return {
           summary: `Deleted the workout ${titleOf(w)}`,
           changed: [{ what: `workout ${w.d}`, before: view.entries.map(lineOf), after: null }],
           shown: { workout_id: p.workout_id, restore: 'restore_workout with this workout_id' }, full: { workout: view }, trail: `(workout ${p.workout_id} deleted)`,
-          lost: {
-            restore: undefined, deleted_workout: view, log_again: logAgain(w, view, S),
-            warning: 'The workout is deleted and this openGym server kept no copy of it: restore_workout and undo_last_change cannot bring it back. Tell the user now and offer to log it again: log_workout with `log_again` writes the exercises, sets, effort and notes. What it cannot take (reps per side, drops, tags) is in `deleted_workout`.',
-          },
+          lost: { restore: undefined, unit: S.unit === 'lb' ? 'lb' : 'kg', deleted_workout: withoutMedia(w), ...again, warning: `The workout is deleted and this openGym server kept no copy of it: restore_workout and undo_last_change cannot bring it back. Tell the user now. ${again.log_again
+            ? 'Offer to log it again: log_workout with `log_again` writes the same exercises, sets, effort and notes; only its link to the routine does not come back.'
+            : `log_workout cannot write it as it was (${again.cannot_log_again.join('; ')}), so do not log it again from here: \`deleted_workout\` is the whole record, show it to the user.`}` },
         }
       },
     })
   },
 }
 
-// The arguments log_workout writes a deleted workout again with, where no copy of it was kept.
-function logAgain(w, view, S) {
-  const minutes = Math.round((w.end - w.start) / 60000)
-  const sets = e => (e.sets || []).filter(s => s.done || Object.values(s.sides || {}).some(x => x?.done)).map(s => ({
-    ...(s.min > 0 ? { minutes: Math.max(1, Math.round(s.min)), ...(s.speed > 0 ? { speed: s.speed } : {}), ...(s.incline > 0 ? { incline: s.incline } : {}) }
-      : { ...(s.sec > 0 ? { seconds: s.sec } : { reps: Math.round(s.r) || 0 }), ...(s.w > 0 ? { weight: s.w } : {}), ...(s.phase === 'warmup' ? { warmup: true } : {}), ...(s.failure ? { failure: true } : {}) }),
-    ...(s.rpe != null ? { rpe: s.rpe } : s.rir != null && !(s.min > 0) ? { rir: s.rir } : {}),
-  })).filter(s => s.minutes || s.seconds || s.reps)
-  return {
-    date: w.d, unit: S.unit === 'lb' ? 'lb' : 'kg', speed_unit: 'kmh',
-    ...(w.start ? { start: hhmm(w.start, userToday(S).tz) } : {}), ...(minutes >= 1 ? { duration_min: minutes } : {}),
-    ...(w.name ? { name: w.name.slice(0, 80) } : {}), ...(w.note ? { note: w.note.slice(0, 500) } : {}), ...(w.bw > 0 ? { bodyweight: w.bw } : {}), ...(view.gym ? { gym: view.gym } : {}),
-    exercises: (w.entries || []).map(e => ({ exercise: e.id, ...(e.note ? { note: e.note.slice(0, 280) } : {}), sets: sets(e) })).filter(e => e.sets.length),
-  }
+/* A deleted workout no copy was kept of. The record itself goes into the answer whole, and the call that
+   writes it again only where log_workout makes the same workout of it: what it has no word for, and
+   what would come out different, is named instead. The unknown counts as such too, so a field the app
+   gets later is never dropped in silence. */
+const SAYS = {
+  sides: 'reps per side', drops: 'drop sets and rest-pause', type: 'drop sets and rest-pause', clusters: 'drop sets and rest-pause', cluster: 'drop sets and rest-pause',
+  tempo: 'tempo', restSec: 'rest per set', note: 'notes on a set', tag: 'tags on a set', media: 'photos and videos', bands: 'bands', level: 'machine level',
+  sg: 'supersets', noProg: 'not counted for progression', excludeFromProgression: 'not counted for progression', notePin: 'a pinned note', hr: 'heart rate', circuits: 'circuits',
 }
+// What log_workout takes, what it works out itself, and what only the running session or the sync needed.
+const CARRIED = {
+  set: new Set(['w', 'r', 'sec', 'min', 'speed', 'incline', 'km', 'rir', 'rpe', 'failure', 'done', 'sid', 'at', 'eat', 'weightOrigin']),
+  entry: new Set(['id', 'sets', 'note', 'brand', 'topW', 'target', 'eid', 'rid', 'planned', 'muscleSnapshot']),
+  workout: new Set(['id', 'd', 'start', 'end', 'name', 'note', 'bw', 'gym', 'entries', 'vol', 'prs', 'routineId', 'routineIds', 'edited', 'autoEnded', '_ts', '_f', '_u']),
+}
+const PLAIN = { type: 'straight', phase: 'work' }
+const extras = (x, known) => Object.keys(x).filter(k => !known.has(k) && x[k] != null && x[k] !== false && x[k] !== '' && x[k] !== PLAIN[k] && !(Array.isArray(x[k]) && !x[k].length)).map(k => SAYS[k] || k)
+
+function logAgain(w, S, now) {
+  const why = new Set(extras(w, CARRIED.workout))
+  for (const e of w.entries || []) {
+    for (const x of extras(e, CARRIED.entry)) why.add(x)
+    for (const s of e.sets || []) {
+      const warm = isWarmupRow(s)
+      if (warm) why.add('warm-up sets')
+      if (isSideSet(s)) why.add(SAYS.sides)
+      else if (!s.done) why.add('sets that were not done')
+      for (const x of extras(s, CARRIED.set)) if (!warm || !['warmup', 'phase', 'edited'].includes(x)) why.add(x)
+    }
+  }
+  if (why.size) return { cannot_log_again: [...why] }
+
+  const { tz, zone } = userToday(S, now)
+  const { durationMin, speedUnit, ...rest } = {
+    date: w.d, unit: S.unit === 'lb' ? 'lb' : 'kg', speedUnit: 'kmh', durationMin: Math.round((w.end - w.start) / 60000) || undefined,
+    ...(w.start ? { start: hhmm(w.start, tz) } : {}), ...(w.name ? { name: w.name } : {}), ...(w.note ? { note: w.note } : {}),
+    ...(w.bw > 0 ? { bodyweight: w.bw } : {}), ...(w.gym ? { gym: String(w.gym.id) } : {}),
+    exercises: (w.entries || []).map(e => ({ exercise: e.id, ...(e.note ? { note: e.note } : {}), sets: (e.sets || []).map(s => ({
+      ...(s.min > 0 ? { minutes: s.min, ...(s.km > 0 ? { distance: s.km } : s.speed > 0 ? { speed: s.speed } : {}), ...(s.incline > 0 ? { incline: s.incline } : {}) }
+        : { ...(s.sec > 0 ? { seconds: s.sec } : { reps: s.r }), ...(s.w > 0 ? { weight: s.w } : {}), ...(s.failure ? { failure: true } : {}) }),
+      ...(s.rir != null ? { rir: s.rir } : {}), ...(s.rpe != null ? { rpe: s.rpe } : {}),
+    })) })),
+  }
+  const made = withCustomsIndexed(S, () => buildLoggedWorkout(S, { ...rest, durationMin, speedUnit }, { now, tz: zone }))
+  if (made.problems) return { cannot_log_again: made.problems.map(p => `${p.field}: ${p.problem}`) }
+  const differs = withCustomsIndexed(S, () => differences(w, made.workout))
+  if (differs.length) return { cannot_log_again: differs }
+  return { log_again: { ...rest, speed_unit: speedUnit, duration_min: durationMin } }
+}
+
+/** What of the workout "w" log_workout would write down differently, as "x". */
+function differences(w, x) {
+  const same = (a, b, keys) => keys.every(k => (a[k] || 0) === (b[k] || 0))
+  const near = Math.abs(w.start - x.start) < 60000 && Math.abs((w.end - w.start) - (x.end - x.start)) <= 30000
+  const pairs = w.entries.map((e, i) => [e, x.entries[i]])
+  const rows = pairs.flatMap(([e, y]) => e.sets.map((s, i) => [s, y.sets[i]]))
+  return [
+    [near, 'when it was and how long it took'],
+    [(w.name || 'Workout') === x.name && (w.note || '') === (x.note || '') && same(w, x, ['bw']), 'its name, note or body weight'],
+    [(w.gym?.id ?? null) === (x.gym?.id ?? null) && pairs.every(([e, y]) => (e.brand || '') === (y.brand || '')), 'the gym or the machine'],
+    [pairs.every(([e, y]) => e.id === y.id), 'an exercise'],
+    [pairs.every(([e, y]) => (e.note || '') === (y.note || '')), 'the note of an exercise'],
+    [pairs.every(([e, y]) => entryDbLoad(e) === entryDbLoad(y)), 'what a dumbbell weight means'],
+    [rows.every(([s, y]) => same(s, y, ['w', 'r', 'sec', 'min', 'speed', 'incline', 'failure']) && (s.rir ?? null) === (y.rir ?? null) && (s.rpe ?? null) === (y.rpe ?? null) && (!s.km || s.km === y.km)), 'the numbers of a set'],
+  ].filter(([ok]) => !ok).map(([, what]) => what)
+}
+
+// A picture or a video is never handed to an assistant, not even its name.
+const withoutMedia = w => JSON.parse(JSON.stringify(w, (k, v) => (/^media$|photo|video/i.test(k) ? undefined : v)))
 
 /** The deleted workouts under this id as the server's journal kept them, [{ value, exWeights?, unit? }], newest first. `exWeights`
     are the kept weights that went with it; without them putWorkoutBack takes the workout's own records.
