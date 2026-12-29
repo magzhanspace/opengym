@@ -1,0 +1,456 @@
+// The workout in progress, seen from outside: what of it leaves the phone (sessionSnapshot), and how
+// a batch of changes an assistant queued is put into it (applySessionBatch). The phone runs this on
+// its own session (lib/live-session.js); the MCP server runs the very same on a copy for a dry run.
+//
+// The person at the bar always wins. An operation carries `base`, the values its author saw. A set
+// that holds something else by now, was ticked since, or has the keyboard in it keeps what it has,
+// that one operation is skipped with the reason 'kept_user_value', and the others still apply.
+//
+// What an operation writes is lib/entry-ops.js, the same for a workout that is over. Here is only
+// what a running one adds: the conflicts, the rest, the number of sets, and the way back (inverse).
+import { applyEntryOps, readSet, ENTRY_OPS } from './entry-ops.js'
+import { ensureIds, withIds, findEntry, findSet } from './session-ids.js'
+import { bestWeightForEntry, setSpanAt, setsDoneActive } from './history.js'
+import { isSideSet, isWarmupRow } from './workout-model.js'
+import { ownExerciseRest } from './supersetFlow.js'
+import { REST_MAX } from './session-targets.js'
+
+export const SESSION_OPS = [...ENTRY_OPS, 'rest_set', 'set_count', 'timer', 'start', 'finish', 'discard']
+export const TIMER_ACTIONS = ['start', 'stop', 'skip', 'pause', 'resume', 'add']
+/** The change was not made because the person did something there meanwhile. */
+export const KEPT = 'kept_user_value'
+
+const clone = v => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)))
+const list = v => (Array.isArray(v) ? v : [])
+const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v)
+
+/* ---------- what leaves the phone ---------- */
+
+// Only the training itself. Named one by one, so a field added to a set later stays on the phone
+// until somebody decides otherwise: no picture, form video, recording, heart rate or key.
+const SET_KEYS = ['sid', 'side', 'phase', 'warmup', 'w', 'r', 'sec', 'min', 'speed', 'incline', 'level', 'm', 'km', 'done', 'at', 'rir', 'rpe', 'failure', 'max', 'tag', 'bands', 'note', 'restSec', 'planSec', 'weightOrigin', 'edited', 'drops', 'clusters', 'cluster', 'sides']
+const ENTRY_KEYS = ['eid', 'id', 'sg', 'rid', 'noProg', 'note', 'notePin', 'target', 'planned', 'plan', 'carried', 'topW', 'addedInSession', 'brand', 'sets']
+const SESSION_KEYS = ['id', 'name', 'note', 'd', 'start', 'pausedAt', 'pausedMs', 'pauses', 'bw', 'cur', 'routineIds', 'workoutView', 'groupMeta', 'autoHoldsOff', 'entries']
+const PRIVATE = /^media$|photo|video|avatar|voice|audio|clip|secret|token|password/i
+
+const pick = (o, keys) => Object.fromEntries(keys.filter(k => o[k] !== undefined).map(k => [k, o[k]]))
+const clean = v => JSON.parse(JSON.stringify(v, (k, x) => (PRIVATE.test(k) ? undefined : x)))
+const setOut = row => clean(pick(row, SET_KEYS))
+const entryOut = e => ({ ...clean(pick(e, ENTRY_KEYS.filter(k => k !== 'sets'))), sets: list(e.sets).filter(isObj).map(setOut) })
+
+/**
+ * The running workout as the server and the MCP server may see it, or null when there is none. The
+ * editor of a saved workout uses the same place (S.active) and is none: it is never sent.
+ */
+export function sessionSnapshot(S) {
+  const A = S?.active
+  if (!A || A.editingWorkoutId) return null
+  const own = withIds(A)
+  return {
+    ...clean(pick(own, SESSION_KEYS.filter(k => k !== 'entries'))),
+    unit: S.unit === 'lb' ? 'lb' : 'kg',
+    ...(A.backfill ? { backfill: true } : {}),
+    ...(isObj(A.gym) && A.gym.name ? { gym: { id: A.gym.id ?? null, name: String(A.gym.name) } } : {}),
+    entries: own.entries.filter(isObj).map(entryOut),
+  }
+}
+
+/* ---------- places ---------- */
+
+/**
+ * Where a set stood before and stands now, by id: ({ idx, i }) => { idx, i }, null when it is gone.
+ * What points at a set by its place (the rest that is running) follows it with this.
+ */
+export function remapPlaces(prev, next) {
+  const was = withIds({ entries: list(prev) }).entries, now = withIds({ entries: list(next) }).entries
+  return ({ idx, i } = {}) => {
+    const e = was[idx]
+    const to = e ? now.findIndex(x => x.eid === e.eid) : -1
+    if (to < 0) return null
+    if (i == null) return { idx: to }
+    const at = list(now[to].sets).findIndex(s => s.sid === list(e.sets)[i]?.sid)
+    return at < 0 ? null : { idx: to, i: at }
+  }
+}
+
+/** Whether a batch may change which exercise or set stands where. */
+const PLAIN = new Set(['set_update', 'rest_set', 'timer'])
+export const changesPlaces = batch => list(batch?.ops).some(op => !PLAIN.has(op?.op))
+/** 'start', 'finish' or 'discard' for the batch that is one of them. */
+export const lifecycleOf = batch => list(batch?.ops).map(o => o?.op).find(op => op === 'start' || op === 'finish' || op === 'discard') || null
+
+/* ---------- the conflicts ---------- */
+
+const rowDone = (row, side) => (isSideSet(row) ? (side ? row.sides[side]?.done === true : row.sides.L?.done === true || row.sides.R?.done === true) : row.done === true)
+const doneRows = e => list(e.sets).filter(s => rowDone(s)).length
+const typing = (focus, eid, sid) => focus.some(f => f && f.eid === eid && (sid == null || f.sid == null || f.sid === sid))
+const same = (a, b) => (typeof a === 'number' || typeof b === 'number' ? Math.abs((Number(a) || 0) - (Number(b) || 0)) < 0.051 : (a ?? null) === (b ?? null))
+
+// Whether the person changed one of `fields` since `base` was read. A field base does not name is
+// not judged; per side, base may name the side ({ L: { weight } }) or give one value for both.
+function movedOn(ctx, entry, row, base, fields, side) {
+  if (!isObj(base)) return false
+  const now = readSet(ctx.S, entry, row, ctx)
+  const views = now.L ? (side ? [side] : ['L', 'R']).map(sd => [now[sd], isObj(base[sd]) ? base[sd] : base]) : [[now, base]]
+  return fields.some(f => views.some(([v, b]) => (f === 'type' ? b.type !== undefined && b.type !== now.type : b[f] !== undefined && !same(v[f], b[f]))))
+}
+const SET_VALUES = ['weight', 'reps', 'seconds', 'minutes', 'speed', 'incline', 'rir', 'rpe', 'type']
+
+// Why an operation on one set has to be left out, or null.
+function setGuard(ctx, op, entry, row, fields) {
+  if (typing(ctx.focus, entry.eid, row.sid)) return KEPT
+  if (rowDone(row, op.side)) {
+    // Ticked since: the person did that set. Ticked before: only with a yes to change done work.
+    if (isObj(op.base) && op.base.done === false) return KEPT
+    if (op.allow_done !== true) return 'set_done'
+  } else if (isObj(op.base) && op.base.done === true && op.done !== undefined) return KEPT
+  return movedOn(ctx, entry, row, op.base, fields, op.side) ? KEPT : null
+}
+
+const isWork = s => !isWarmupRow(s)
+// Working sets the way the person counts them: a hold per side is two rows and one set.
+const workSpans = e => {
+  const out = []
+  for (let i = 0; i < e.sets.length; i++) {
+    const [start, count] = setSpanAt(e.sets, i)
+    if (start === i && isWork(e.sets[i])) out.push([start, count])
+  }
+  return out
+}
+/** How many working sets an exercise of the session has (what set_count counts, and its base). */
+export const workSetCount = entry => workSpans(entry).length
+
+/* ---------- applying ---------- */
+
+const skip = (reason, extra = {}) => ({ skipped: reason, ...extra })
+const problemOf = p => ({ reason: p.code, problem: p.problem, ...(p.hint ? { hint: p.hint } : {}), ...(p.candidates ? { candidates: p.candidates } : {}) })
+// Entry operations on the running session: { changes } or a skip that says what was wrong.
+function entryOps(ctx, ops, more = {}) {
+  const { changes, problems } = applyEntryOps(ctx.S, ctx.A, ops, { unit: ctx.unit, ...(ctx.speedUnit ? { speedUnit: ctx.speedUnit } : {}), now: ctx.now, past: false, ...more })
+  return problems.length ? skip(problems[0].code, problemOf(problems[0])) : { changes }
+}
+const missing = (ctx, op) => skip('not_found', { problem: findEntry(ctx.A, op.eid) ? 'this set is not in the workout any more' : 'this exercise is not in the workout any more' })
+const afterOf = (entry, i) => (i > 0 ? entry.sets[i - 1].sid : null)
+// The marker (whose turn it is) stays on its exercise through a change of the list.
+function keepMarker(A, fn) {
+  const at = A.entries[A.cur]
+  fn()
+  const to = A.entries.indexOf(at)
+  A.cur = Math.max(0, Math.min(to >= 0 ? to : A.cur || 0, A.entries.length - 1))
+}
+
+const RUN = {
+  set_update(ctx, op) {
+    const e = findEntry(ctx.A, op.eid), row = findSet(e, op.sid)
+    if (!row) return missing(ctx, op)
+    const fields = [...SET_VALUES, 'done'].filter(k => op[k] !== undefined)
+    // One effort scale per set: a new RIR takes the RPE out, so the way back has to name both.
+    const both = fields.includes('rir') || fields.includes('rpe') ? [...new Set([...fields, 'rir', 'rpe'])] : fields
+    const no = setGuard(ctx, op, e, row, fields)
+    if (no) return skip(no)
+    const before = readSet(ctx.S, e, row, ctx)
+    const done = entryOps(ctx, [op])
+    if (done.skipped) return done
+    const row2 = findSet(findEntry(ctx.A, op.eid), op.sid), after = readSet(ctx.S, findEntry(ctx.A, op.eid), row2, ctx)
+    const back = (b, a, side) => {
+      const was = Object.fromEntries(both.filter(k => (b[k] == null) !== (a[k] == null) || !same(b[k], a[k])).map(k => [k, b[k] ?? null]))
+      // A set that takes no effort any more, or one that had none, is cleared with null; the rest had a value.
+      for (const k of Object.keys(was)) if (was[k] === null && k !== 'rir' && k !== 'rpe') delete was[k]
+      return Object.keys(was).length ? [{ op: 'set_update', eid: op.eid, sid: op.sid, ...(side ? { side } : {}), ...was, base: { ...pick(a, fields), done: a.done }, ...(a.done ? { allow_done: true } : {}) }] : []
+    }
+    const inverse = before.L
+      ? [...['L', 'R'].filter(sd => !op.side || sd === op.side).flatMap(sd => back({ ...before[sd], type: undefined }, { ...after[sd], type: undefined }, sd)),
+        ...(before.type !== after.type ? [{ op: 'set_update', eid: op.eid, sid: op.sid, type: before.type, base: { type: after.type, done: after.done }, ...(after.done ? { allow_done: true } : {}) }] : [])]
+      : back(before, after)
+    return { ...done, inverse, set: true }
+  },
+
+  set_add(ctx, op) {
+    const e = findEntry(ctx.A, op.eid)
+    if (!e || (op.after != null && !findSet(e, op.after))) return missing(ctx, op)
+    // The person added (or took out) a set meanwhile: the fourth set is there already.
+    if (Number.isInteger(op.base?.count) && op.base.count !== workSetCount(e)) return skip(KEPT)
+    const had = new Set(e.sets.map(s => s.sid))
+    const done = entryOps(ctx, [op])
+    if (done.skipped) return done
+    return { ...done, inverse: addedBack(ctx, findEntry(ctx.A, op.eid), had) }
+  },
+
+  set_remove(ctx, op) {
+    const e = findEntry(ctx.A, op.eid), row = findSet(e, op.sid)
+    if (!row) return missing(ctx, op)
+    const no = setGuard(ctx, op, e, row, SET_VALUES)
+    if (no) return skip(no)
+    const inverse = [takenOut(e, e.sets.indexOf(row))]
+    const done = entryOps(ctx, [op])
+    return done.skipped ? done : { ...done, inverse }
+  },
+
+  set_move(ctx, op) {
+    const e = findEntry(ctx.A, op.eid), row = findSet(e, op.sid)
+    if (!row) return missing(ctx, op)
+    const no = setGuard(ctx, { ...op, base: isObj(op.base) ? { done: op.base.done } : null }, e, row, [])
+    if (no) return skip(no)
+    const from = e.sets.indexOf(row)
+    const done = entryOps(ctx, [op])
+    return done.skipped ? done : { ...done, inverse: [{ op: 'set_move', eid: op.eid, sid: op.sid, to: from }] }
+  },
+
+  exercise_replace(ctx, op) {
+    const e = findEntry(ctx.A, op.eid)
+    if (!e) return missing(ctx, op)
+    if (typing(ctx.focus, op.eid) || (op.base?.exercise != null && op.base.exercise !== e.id)) return skip(KEPT)
+    const was = entryOut(e), had = new Set(ctx.A.entries.map(x => x.eid)), logged = doneRows(e) > 0
+    // With a yes to change done work the sets that are done go over to the other exercise ("that was
+    // the seated machine"). Without it they stay, and the other exercise comes in next to them.
+    const done = entryOps(ctx, [op], logged && op.allow_done === true ? { past: true } : {})
+    if (done.skipped) return done
+    const added = ctx.A.entries.find(x => !had.has(x.eid))
+    const now = added || findEntry(ctx.A, op.eid)
+    // A new exercise in the slot has sets of its own, so none of them may keep an old set's name.
+    if (now.id === was.id) return { ...done, inverse: [] }
+    return { ...done, inverse: added
+      ? [{ op: 'exercise_remove', eid: added.eid, base: { exercise: added.id, done: 0 } }]
+      : [{ op: 'entry_put', eid: op.eid, entry: was, base: { exercise: now.id, done: doneRows(now) } }] }
+  },
+
+  exercise_add(ctx, op) {
+    const had = new Set(ctx.A.entries.map(x => x.eid))
+    const done = entryOps(ctx, [op])
+    if (done.skipped) return done
+    const added = ctx.A.entries.find(x => !had.has(x.eid))
+    return { ...done, eid: added?.eid, inverse: added ? [{ op: 'exercise_remove', eid: added.eid, base: { exercise: added.id, done: 0 } }] : [] }
+  },
+
+  exercise_remove(ctx, op) {
+    const e = findEntry(ctx.A, op.eid)
+    if (!e) return missing(ctx, op)
+    if (typing(ctx.focus, op.eid) || (op.base?.exercise != null && op.base.exercise !== e.id)) return skip(KEPT)
+    const n = doneRows(e)
+    if (n && (op.allow_done !== true || (Number.isInteger(op.base?.done) && op.base.done < n))) return skip(Number.isInteger(op.base?.done) && op.base.done < n ? KEPT : 'set_done')
+    const at = ctx.A.entries.indexOf(e)
+    // A superset of two is none without one of them (history.js cleanupSg): who else was in it.
+    const mates = e.sg ? ctx.A.entries.filter(x => x !== e && x.sg === e.sg).map(x => x.eid) : []
+    const back = { op: 'entry_put', entry: entryOut(e), after: at > 0 ? ctx.A.entries[at - 1].eid : null, ...(mates.length ? { mates } : {}) }
+    const done = entryOps(ctx, [op])
+    return done.skipped ? done : { ...done, exercise: back.entry.id, inverse: [back] }
+  },
+
+  exercise_move(ctx, op) {
+    const e = findEntry(ctx.A, op.eid)
+    if (!e) return missing(ctx, op)
+    const from = ctx.A.entries.indexOf(e)
+    const done = entryOps(ctx, [op])
+    if (done.skipped) return done
+    return { ...done, inverse: done.changes.length ? [{ op: 'exercise_move', eid: op.eid, to: from }] : [] }
+  },
+
+  exercise_update(ctx, op) {
+    const e = findEntry(ctx.A, op.eid)
+    if (!e) return missing(ctx, op)
+    const was = (e.note || '').trim()
+    if (op.note !== undefined && op.base?.note !== undefined && (op.base.note || '').trim() !== was) return skip(KEPT)
+    const done = entryOps(ctx, [op])
+    if (done.skipped) return done
+    return { ...done, inverse: done.changes.length ? [{ op: 'exercise_update', eid: op.eid, note: was || null, base: { note: op.note } }] : [] }
+  },
+
+  // The exercise's own rest for this session: seconds, 0 for no timer, null for the default. The
+  // same three answers as "Rest for this exercise" on the workout screen.
+  rest_set(ctx, op) {
+    const e = findEntry(ctx.A, op.eid)
+    if (!e) return missing(ctx, op)
+    const sec = op.seconds
+    if (sec !== null && !(Number.isInteger(sec) && sec >= 0 && sec <= REST_MAX)) return skip('invalid', { problem: `seconds must be 0 to ${REST_MAX}, or null for the default` })
+    const was = ownExerciseRest(e.target)
+    if (op.base && op.base.seconds !== undefined && (op.base.seconds ?? null) !== was) return skip(KEPT)
+    const { restSec: _sec, restOff: _off, ...target } = e.target || {}
+    e.target = sec === null ? target : sec > 0 ? { ...target, restSec: sec } : { ...target, restOff: true }
+    return { changes: was === sec ? [] : [{ op: op.op, eid: op.eid, what: 'rest', before: was, after: sec }], inverse: was === sec ? [] : [{ op: 'rest_set', eid: op.eid, seconds: was, base: { seconds: sec } }] }
+  },
+
+  // How many working sets: more like the last one, or fewer, from the end. A set that is done, or
+  // has the keyboard in it, is never the one to go.
+  set_count(ctx, op) {
+    let e = findEntry(ctx.A, op.eid)
+    if (!e) return missing(ctx, op)
+    if (!Number.isInteger(op.count) || op.count < 1 || op.count > 50) return skip('invalid', { problem: 'count must be a whole number from 1 to 50' })
+    const n = workSetCount(e)
+    if (Number.isInteger(op.base?.count) && op.base.count !== n) return skip(KEPT)
+    if (n === op.count) return { changes: [], inverse: [] }
+    const inverse = []
+    let changes
+    if (op.count > n) {
+      const had = new Set(e.sets.map(s => s.sid))
+      const done = entryOps(ctx, Array.from({ length: op.count - n }, () => ({ op: 'set_add', eid: op.eid, type: 'work' })))
+      if (done.skipped) return done
+      e = findEntry(ctx.A, op.eid)
+      inverse.push(...addedBack(ctx, e, had))
+    } else {
+      const drop = workSpans(e).slice(op.count)
+      if (drop.some(([s, c]) => e.sets.slice(s, s + c).some(r => rowDone(r) || typing(ctx.focus, op.eid, r.sid)))) return skip(KEPT)
+      for (const [s, c] of drop.reverse()) { inverse.unshift(takenOut(e, s)); e.sets.splice(s, c) }
+      e.topW = bestWeightForEntry(e) || null
+    }
+    changes = [{ op: op.op, eid: op.eid, what: 'sets', before: n, after: op.count }]
+    return { changes, inverse }
+  },
+
+  // The rest on the phone's screen. Nothing of it is in the session, so the phone does it
+  // (effects.timer); whether one runs is known only there (ctx.timer).
+  timer(ctx, op) {
+    if (!TIMER_ACTIONS.includes(op.action)) return skip('invalid', { problem: `action must be one of ${TIMER_ACTIONS.join(', ')}` })
+    const sec = op.seconds
+    const needs = op.action === 'add'
+    if ((needs || sec !== undefined) && !(Number.isInteger(sec) && Math.abs(sec) <= REST_MAX && (needs ? sec !== 0 : sec > 0))) return skip('invalid', { problem: 'seconds must be a whole number' })
+    if (ctx.timer === null && op.action !== 'start') return skip('no_timer', { problem: 'no rest is running on the phone' })
+    ctx.effects.timer.push({ action: op.action, ...(sec !== undefined ? { seconds: sec } : {}), ...(op.eid != null ? { eid: op.eid } : {}) })
+    return { changes: [{ op: op.op, what: 'rest timer', before: null, after: op.action }], inverse: [] }
+  },
+
+  finish(ctx, op) {
+    const done = setsDoneActive(ctx.A)
+    if (!done && op.allow_empty !== true) return skip('nothing_logged', { problem: 'no set is done yet', hint: 'pass allow_empty: true to save it anyway, or discard' })
+    ctx.effects.finish = true
+    return { changes: [{ op: op.op, what: 'workout', before: 'in progress', after: 'finished' }], inverse: [] }
+  },
+
+  discard(ctx, op) {
+    const done = setsDoneActive(ctx.A)
+    if (Number.isInteger(op.base?.done) && op.base.done < done) return skip(KEPT)
+    ctx.effects.discard = true
+    return { changes: [{ op: op.op, what: 'workout', before: 'in progress', after: 'discarded' }], inverse: [{ op: 'start', session: sessionSnapshot(ctx.S) }] }
+  },
+
+  /* The two ways back that no operation of the contract describes. Only an inverse has them. */
+  sets_put(ctx, op) {
+    const e = findEntry(ctx.A, op.eid)
+    if (!e) return missing(ctx, op)
+    const rows = list(op.rows).filter(r => isObj(r) && !findSet(e, r.sid)).map(setOut)
+    if (!rows.length) return skip(KEPT)
+    const after = op.after == null ? -1 : e.sets.findIndex(s => s.sid === op.after)
+    e.sets.splice(op.after != null && after < 0 ? e.sets.length : after + 1, 0, ...rows)
+    ensureIds(ctx.A)
+    e.topW = bestWeightForEntry(e) || null
+    return { changes: rows.map(r => ({ op: op.op, eid: op.eid, sid: r.sid, what: 'set back', before: null, after: readSet(ctx.S, e, r, ctx) })), inverse: rows.slice(0, 1).map(r => ({ op: 'set_remove', eid: op.eid, sid: r.sid, base: readSet(ctx.S, e, r, ctx), ...(rowDone(r) ? { allow_done: true } : {}) })) }
+  },
+  entry_put(ctx, op) {
+    if (!isObj(op.entry) || !Array.isArray(op.entry.sets) || !op.entry.sets.length || op.entry.id == null) return skip('invalid', { problem: 'no exercise to put back' })
+    const put = entryOut(op.entry), A = ctx.A
+    if (op.eid != null) {
+      const e = findEntry(A, op.eid)
+      if (!e) return missing(ctx, op)
+      if (typing(ctx.focus, op.eid) || (op.base?.exercise != null && op.base.exercise !== e.id) || doneRows(e) > (op.base?.done || 0)) return skip(KEPT)
+      const was = entryOut(e)
+      // Its place and its superset are what they are now.
+      const { sg: _sg, ...own } = put
+      for (const k of Object.keys(e)) if (k !== 'sg' && k !== 'media') delete e[k]
+      Object.assign(e, own, { eid: op.eid })
+      ensureIds(A)
+      return { changes: [{ op: op.op, eid: op.eid, what: 'exercise', before: { id: was.id }, after: { id: e.id } }], inverse: [{ op: 'entry_put', eid: op.eid, entry: was, base: { exercise: e.id, done: doneRows(e) } }] }
+    }
+    if (findEntry(A, put.eid)) return skip(KEPT)
+    const mates = put.sg ? list(op.mates).map(id => findEntry(A, id)).filter(Boolean) : []
+    keepMarker(A, () => {
+      const after = op.after == null ? -1 : A.entries.findIndex(x => x.eid === op.after)
+      A.entries.splice(op.after != null && after < 0 ? A.entries.length : after + 1, 0, put)
+    })
+    if (mates.length) for (const m of mates) { if (!m.sg) m.sg = put.sg } else delete put.sg
+    ensureIds(A)
+    return { changes: [{ op: op.op, eid: put.eid, what: 'exercise', before: null, after: { id: put.id } }], inverse: [{ op: 'exercise_remove', eid: put.eid, base: { exercise: put.id, done: doneRows(put) }, ...(doneRows(put) ? { allow_done: true } : {}) }] }
+  },
+}
+RUN.sets_put.own = RUN.entry_put.own = true
+
+// The way back of a set taken out, its rows as they were.
+function takenOut(e, i) {
+  const [start, count] = setSpanAt(e.sets, i)
+  return { op: 'sets_put', eid: e.eid, after: afterOf(e, start), rows: e.sets.slice(start, start + count).map(setOut) }
+}
+// The way back of sets put in: each comes out again unless it was done or changed since.
+function addedBack(ctx, e, had) {
+  const out = []
+  e.sets.forEach((s, i) => { if (!had.has(s.sid) && setSpanAt(e.sets, i)[0] === i) out.push({ op: 'set_remove', eid: e.eid, sid: s.sid, base: { ...readSet(ctx.S, e, s, ctx), done: false } }) })
+  return out
+}
+
+/**
+ * Applies one batch to the workout in progress. `S` is a copy the caller owns; S.active is changed
+ * in place. Pure otherwise: starting, finishing, discarding and the rest timer are returned in
+ * `effects` for the phone to do with the functions behind its own buttons.
+ *
+ * batch: { id, ops, sessionId, exp }. ctx: `focus` ([{ eid, sid }], what has the keyboard), `unit`
+ * ('kg' | 'lb', of the weights in ops and base; the profile's when absent), `speedUnit`, `now`,
+ * `timer` (null when no rest runs, leave it out when that is not known).
+ *
+ * → { status: 'applied' | 'partial' | 'rejected' | 'expired', parts, inverse, sessionId, effects }
+ * A part: { i, op, eid?, sid?, exercise?, status: 'applied' | 'skipped', reason?, changes? }.
+ * `inverse`: operations that take the applied parts back, for a batch of their own.
+ */
+export function applySessionBatch(S, batch, { focus = [], unit, speedUnit, now = Date.now(), timer } = {}) {
+  const ops = list(batch?.ops)
+  const A = S?.active || null
+  const effects = { timer: [] }
+  const refuse = (reason, extra = {}, status = 'rejected') => ({
+    status, inverse: [], effects, sessionId: A && !A.editingWorkoutId ? A.id : null,
+    parts: ops.map((op, i) => ({ i, op: op?.op ?? null, ...(op?.eid != null ? { eid: op.eid } : {}), ...(op?.sid != null ? { sid: op.sid } : {}), status: 'skipped', reason, ...extra })),
+  })
+  if (batch?.exp && now > batch.exp) return refuse('expired', {}, 'expired')
+  if (!ops.length) return refuse('invalid')
+  if (ops.some(o => o?.op === 'start')) {
+    const op = ops[0]
+    if (ops.length > 1) return refuse('invalid', { problem: 'start goes alone' })
+    // Whatever is open there stays: a running workout is never replaced, nor the editor of a past one.
+    if (A) return refuse(A.editingWorkoutId ? 'editing' : 'session_active', { problem: A.editingWorkoutId ? 'a past workout is open for editing on the phone' : 'a workout is already in progress on the phone' })
+    if (isObj(op.session)) {
+      if (!Array.isArray(op.session.entries) || !op.session.id) return refuse('invalid')
+      if (op.session.unit && op.session.unit !== (S.unit === 'lb' ? 'lb' : 'kg')) return refuse('unit_changed', { problem: 'the profile changed between kg and lb since this workout was discarded' })
+      if (list(S.workouts).some(w => w?.id === op.session.id)) return refuse('session_finished', { problem: 'this workout is saved already' })
+      effects.restore = op.session
+      return { status: 'applied', parts: [{ i: 0, op: 'start', status: 'applied', changes: [{ op: 'start', what: 'workout', before: null, after: 'back in progress' }] }], inverse: [{ op: 'discard', base: { done: setsDoneActive(op.session) } }], effects, sessionId: op.session.id }
+    }
+    const ids = [].concat(op.routineIds ?? []).filter(id => id != null)
+    const gone = ids.filter(id => !list(S.routines).some(r => r?.id === id))
+    if (gone.length) return refuse('not_found', { problem: `no routine with the id ${JSON.stringify(gone[0])}` })
+    effects.start = { routineIds: ids }
+    return { status: 'applied', parts: [{ i: 0, op: 'start', status: 'applied', changes: [{ op: 'start', what: 'workout', before: null, after: list(S.routines).filter(r => ids.includes(r.id)).map(r => r.name).join(' + ') || null }] }], inverse: [{ op: 'discard', base: { done: 0 } }], effects, sessionId: batch.id ?? null }
+  }
+  if (!A) return refuse('no_session', { problem: 'no workout is in progress on the phone' })
+  if (A.editingWorkoutId) return refuse('editing', { problem: 'a past workout is open for editing on the phone' })
+  if (batch.sessionId != null && batch.sessionId !== A.id) return refuse('another_session', { problem: 'that workout is over; another one is in progress' })
+  if (ops.length > 1 && ops.some(o => o?.op === 'finish' || o?.op === 'discard')) return refuse('invalid', { problem: 'finish and discard go alone' })
+
+  ensureIds(A, { derived: true })
+  const ctx = { S, A, focus: [].concat(focus || []), now, effects, timer, unit: unit || batch.unit || S.unit, speedUnit: speedUnit || batch.speedUnit }
+  const inverse = []
+  const parts = ops.map((op, i) => {
+    const name = op?.op
+    const run = isObj(op) && Object.hasOwn(RUN, name) ? RUN[name] : null
+    const entry = op?.eid != null ? findEntry(A, op.eid) : null
+    const head = { i, op: name ?? null, ...(op?.eid != null ? { eid: op.eid } : {}), ...(op?.sid != null ? { sid: op.sid } : {}), ...(entry ? { exercise: entry.id } : {}) }
+    if (!run) return { ...head, status: 'skipped', reason: 'invalid', problem: 'unknown operation' }
+    // Named before it may be taken out: which set of the exercise this was, for the notice.
+    const n = entry && op.sid != null ? setNo(entry, op.sid) : null
+    if (n) Object.assign(head, n)
+    const r = run(ctx, op)
+    if (r.skipped) { const { skipped, ...why } = r; return { ...head, status: 'skipped', ...why, reason: skipped } }
+    inverse.unshift(...(r.inverse || []))
+    const after = (r.eid || op.eid) != null ? findEntry(A, r.eid || op.eid) : null
+    return { ...head, ...(r.eid ? { eid: r.eid } : {}), ...(after || r.exercise ? { exercise: r.exercise || after.id } : {}), status: 'applied', changes: r.changes }
+  })
+  const ok = parts.filter(p => p.status === 'applied').length
+  return { status: ok === parts.length ? 'applied' : ok ? 'partial' : 'rejected', parts, inverse, effects, sessionId: A.id }
+}
+
+// "set 3" or "warm-up 1" of its exercise, the number the row shows.
+function setNo(entry, sid) {
+  const i = list(entry.sets).findIndex(s => s?.sid === sid)
+  if (i < 0) return null
+  const [start] = setSpanAt(entry.sets, i), warm = isWarmupRow(entry.sets[i])
+  let n = 0
+  for (let j = 0; j <= start; j++) if (setSpanAt(entry.sets, j)[0] === j && isWarmupRow(entry.sets[j]) === warm) n++
+  return { set: n, ...(warm ? { warmup: true } : {}) }
+}
+
+/** A copy of `S` whose running workout may be changed, sharing the rest. */
+export const withOwnActive = S => ({ ...S, active: clone(S?.active ?? null) })

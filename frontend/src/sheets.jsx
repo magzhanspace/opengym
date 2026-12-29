@@ -23,6 +23,8 @@ import { beep, vibrate } from './lib/sound.js'
 import { t, tn, dateLocale, instrFor, instrTranslated, descFor, exerciseNameFor, exerciseNameClass, getLang, useLang } from './lib/i18n.js'
 import { nameIn, said } from './lib/a11y-name.js'
 import { nav, closeThenNav, navToWorkout } from './lib/nav.js'
+import { discardRunning } from './lib/live-session.js'
+import { markDiscarded } from './lib/watch-sync.js'
 import { buildStarterPlan, starterPlanDays, starterPlanOptions, AWAY_PLANS } from './lib/starter.js'
 import OwnExerciseMedia from './components/OwnExerciseMedia.jsx'
 import Media, { Thumb } from './components/Media.jsx'
@@ -4783,6 +4785,25 @@ export function finishWorkoutSheet({ onDiscard } = {}) {
 // `end` and `auto` (lib/forgotten-workout.js): a workout that ended by itself is saved ending at
 // its last set plus the usual rest, marked as such, and can be reopened for 24 hours.
 export const finishWorkoutNow = (opts) => doFinishWorkout(opts && typeof opts === 'object' && !opts.nativeEvent ? opts : undefined)
+// Discard once it is decided, from anywhere: the workout screen's own (views/Workout.jsx) leads home,
+// and so does this while that screen is open.
+export const discardWorkoutNow = () => discardRunning({
+  useStore, useUI, markDiscarded,
+  leave: () => { if (String(window.location.hash || '').startsWith('#/workout')) nav('/home') },
+})
+// What an assistant may do to a workout as a whole (lib/live-session.js): the functions behind the
+// buttons. A start asks no weigh-in and takes the batch's id for the workout's, so the same start
+// arriving again is known. Restore brings back a workout discarded that way.
+export const liveSessionActions = {
+  start: (routineIds, { id }) => { if (!S().active) beginWorkout(routineIds, null, { id }) },
+  finish: () => finishWorkoutNow(),
+  discard: () => discardWorkoutNow(),
+  restore: session => {
+    if (S().active) return
+    update(s => { s.active = session })
+    navToWorkout()
+  },
+}
 function doFinishWorkout({ end: endAt, auto } = {}) {
   // A circuit's clock still running (store/useCircuit.js) stops first, so its result is saved too.
   useCircuit.getState().wrapUp()

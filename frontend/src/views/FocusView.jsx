@@ -141,8 +141,16 @@ export default function FocusView({
   // of letting a moved, removed, or newly inserted entry inherit one.
   const [pointerState, setPointerState] = useState(() => ({ epoch: pointerEpoch, pointers: new Map() }))
   const pointers = pointerState.epoch === pointerEpoch ? pointerState.pointers : new Map()
-  const stored = pointers.get(entryIdx)
-  const setIdx = clampSet(entry, Number.isInteger(stored) ? stored : firstIncomplete(entry))
+  // A pointer names its exercise and its set by id (lib/session-ids.js), so a set added or an
+  // exercise moved from outside (lib/live-session.js) leaves it on the set it was put on.
+  const keyAt = idx => S.active.entries[idx]?.eid || 'e~' + idx
+  const sidAt = (idx, i) => S.active.entries[idx]?.sets?.[i]?.sid || 's~' + idx + '.' + i
+  const placeOf = p => { const at = entry.sets.findIndex((_, i) => sidAt(entryIdx, i) === p.sid); return clampSet(entry, at >= 0 ? at : p.i) }
+  // The set with the keyboard in it stays on screen whatever is put in front of it meanwhile.
+  const [typing, setTyping] = useState(null)
+  const typed = typing ? entry.sets.findIndex((row, i) => !row.done && sidAt(entryIdx, i) === typing) : -1
+  const stored = pointers.get(keyAt(entryIdx))
+  const setIdx = typed >= 0 ? typed : stored ? placeOf(stored) : firstIncomplete(entry)
   const set = entry.sets[setIdx]
   const firstOpenSet = firstIncomplete(entry)
   const locked = !set.done && setIdx > firstOpenSet
@@ -158,7 +166,8 @@ export default function FocusView({
   const stepLoad = owned ? (v, _step, dir) => stepOwned(owned, v, dir) : stepWeight
   const selectSet = index => setPointerState(current => {
     const next = new Map(current.epoch === pointerEpoch ? current.pointers : [])
-    next.set(entryIdx, clampSet(entry, index))
+    const i = clampSet(entry, index)
+    next.set(keyAt(entryIdx), { sid: sidAt(entryIdx, i), i })
     return { epoch: pointerEpoch, pointers: next }
   })
   // Holds that run themselves (lib/auto-holds.js): the set on screen follows the one the chain is
@@ -172,9 +181,9 @@ export default function FocusView({
   const sequenceIdx = sequence.findIndex(item => item.entryIdx === entryIdx && item.setIdx === setIdx)
   const clearPointer = index => setPointerState(current => {
     if (current.epoch !== pointerEpoch) return { epoch: pointerEpoch, pointers: new Map() }
-    if (!current.pointers.has(index)) return current
+    if (!current.pointers.has(keyAt(index))) return current
     const next = new Map(current.pointers)
-    next.delete(index)
+    next.delete(keyAt(index))
     return { epoch: pointerEpoch, pointers: next }
   })
   const selectSequence = index => {
@@ -182,7 +191,7 @@ export default function FocusView({
     if (!item) return
     setPointerState(current => {
       const next = new Map(current.epoch === pointerEpoch ? current.pointers : [])
-      next.set(item.entryIdx, item.setIdx)
+      next.set(keyAt(item.entryIdx), { sid: sidAt(item.entryIdx, item.setIdx), i: item.setIdx })
       return { epoch: pointerEpoch, pointers: next }
     })
     onSelectEntry(item.entryIdx)
@@ -346,7 +355,8 @@ export default function FocusView({
       </Prescription>
       {locked && <p className="focus-lock-note" role="status">{t('Complete set {0} to edit this one.', firstOpenSet + 1)}</p>}
 
-      <div data-testid="focus-set" data-tour="set" className={'focus-set' + (set.done ? ' complete' : '') + (locked ? ' locked' : '')}>
+      <div data-testid="focus-set" data-tour="set" data-eid={keyAt(entryIdx)} data-sid={sidAt(entryIdx, setIdx)}
+        onFocus={e => { if (e.target.tagName === 'INPUT') setTyping(sidAt(entryIdx, setIdx)) }} onBlur={() => setTyping(null)} className={'focus-set' + (set.done ? ' complete' : '') + (locked ? ' locked' : '')}>
         {isSideSet(set) ? <div className="focus-sides">{sideFields('L')}{sideFields('R')}</div> : <>
           {mode === 'cardio' ? <>
             <Stepper label={t('Duration (min)')} ariaLabel="duration" value={set.min || 0} step={1} decimal={false} disabled={readOnly}
