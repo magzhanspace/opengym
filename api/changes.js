@@ -5,8 +5,9 @@
  *
  * Kept beside the document in DATA_DIR/changes-<uid>.json, by the server alone. commitState notes
  * every write here before it writes the document, so an entry is on disk whenever its write is.
- * The file also holds what that last step replaced (`prev`): when its write never came (a crash in
- * between) the document is at an earlier revision, and the journal is read back as it stood then.
+ * The file also holds what that last step replaced (`prev`) and which write it went with, by revision
+ * and write id (`_wid`): when that write never came (a crash in between) the journal is read back as
+ * it stood before, also once another write has taken the same revision.
  * A journal that cannot be written costs its entry, never the write itself, unless the writer asked
  * for the entry (`require_journal`): then nothing is written at all.
  *
@@ -156,7 +157,8 @@ function weightsWith(items, workout, several) {
   return Object.keys(out).length ? out : null;
 }
 
-/** "fileOf(uid)" names the file, "write(file, text)" writes it durably. */
+/** "fileOf(uid)" names the file, "write(file, text)" writes it durably. What reads or adds takes the
+ *  profile's document "S" (or "cur") as it is stored, null when there is none. */
 export function createJournal({ fileOf, write, now = Date.now }) {
   const books = new Map();                     // uid -> { changes, trash }, each row with its own text
   const row = v => ({ v, s: JSON.stringify(v) });
@@ -173,16 +175,30 @@ export function createJournal({ fileOf, write, now = Date.now }) {
     return out;
   };
 
-  /* "rev" is the document's: what the file says about later ones never happened (see the top). */
-  function load(uid, rev) {
+  /* Whether the write that step "prev" went with is part of the history of the document "S". It is one
+     of the write ids S names, unless it lies further back than S remembers. */
+  const happened = (prev, S) => {
+    const past = (S?._rev || 0) - prev.rev, ids = [...list(S?._wids), S?._wid].filter(Boolean);
+    return past >= 0 && (typeof prev.wid !== 'string' || ids.includes(prev.wid) || past >= ids.length);
+  };
+  /* "S" is the document as it is stored: what the file says beyond it never happened (see the top). */
+  function load(uid, S) {
     let b = books.get(uid);
     if (b) { books.delete(uid); books.set(uid, b); return b; }
     let d = null;
     try { d = JSON.parse(fs.readFileSync(fileOf(uid), 'utf8')); } catch { /* none yet, or unreadable: starts over */ }
+    const rev = S?._rev || 0;
     const ok = x => isMap(x) && (x.rev == null || x.rev <= rev);
     let changes = list(d?.changes), trash = list(d?.trash);
-    if (d?.prev?.rev > rev) { changes = stepBack(changes, d.prev.changes); trash = stepBack(trash, d.prev.trash); }
-    b = { changes: changes.filter(x => ok(x) && Array.isArray(x.items)).map(row), trash: trash.filter(ok).map(row) };
+    const undone = isMap(d?.prev) && !happened(d.prev, S);
+    if (undone) { changes = stepBack(changes, d.prev.changes); trash = stepBack(trash, d.prev.trash); }
+    // "stale": the file still says what did not happen, and is put right before the next write.
+    const said = changes.length + trash.length;
+    changes = changes.filter(x => ok(x) && Array.isArray(x.items));
+    trash = trash.filter(ok);
+    b = { changes: changes.map(row), trash: trash.map(row), stale: undone || changes.length + trash.length < said };
+    // Without a document to hold it against (one that cannot be read just now) nothing is kept of this.
+    if (!S && d) return b;
     books.set(uid, b);
     while (books.size > 50) books.delete(books.keys().next().value);
     return b;
@@ -214,26 +230,30 @@ export function createJournal({ fileOf, write, now = Date.now }) {
   const delta = ({ fresh, lost }) => '{"fresh":' + JSON.stringify(fresh) + ',"lost":[' + lost.map(([i, r]) => '[' + i + ',' + r.s + ']').join(',') + ']}';
   const text = (b, prev = '') => '{"v":1,"changes":' + joined(b.changes) + ',"trash":' + joined(b.trash) + prev + '}';
 
-  /* Makes "next" of the book and saves it, with the way back from revision "rev" beside it (null: a
-     line that goes with no write of the document). → { kept: on disk or not, rollback, commit }. */
-  function save(uid, b, next, rev = null) {
+  /* Makes "next" of the book and saves it, with the way back from the document "doc" beside it (null: a
+     line that goes with no write of one). → { kept: on disk or not, rollback, commit }. */
+  function save(uid, b, next, doc = null) {
     const was = { changes: b.changes, trash: b.trash };
     Object.assign(b, next);
     trim(b);
-    const prev = rev == null ? '' : ',"prev":{"rev":' + rev + ',"changes":' + delta(lostBy(was.changes, b.changes)) + ',"trash":' + delta(lostBy(was.trash, b.trash)) + '}';
+    const prev = !doc ? '' : ',"prev":{"rev":' + doc._rev + ',"wid":' + JSON.stringify(doc._wid ?? null) + ',"changes":' + delta(lostBy(was.changes, b.changes)) + ',"trash":' + delta(lostBy(was.trash, b.trash)) + '}';
     let kept = true;
-    try { write(fileOf(uid), text(b, prev)); }
+    try { write(fileOf(uid), text(b, prev)); b.stale = false; }
     catch (e) { kept = false; console.error('journal: could not be written', e.message); }
     return {
       kept,
       rollback() {
         Object.assign(b, was);
-        if (kept) try { write(fileOf(uid), text(b)); } catch { /* read back by revision, see the top */ }
+        if (kept) { b.stale = true; tidy(uid, b); }
       },
       // The document is written: the way back goes with the next save, or now where it holds what
       // was meant to be gone.
       commit(now = false) { if (now && kept) try { write(fileOf(uid), text(b)); } catch { /* with the next */ } },
     };
+  }
+  /* Puts right a file that says what did not happen. Where that fails it is read back by its write, see the top. */
+  function tidy(uid, b) {
+    if (b.stale) try { write(fileOf(uid), text(b)); b.stale = false; } catch (e) { console.error('journal: could not be written', e.message); }
   }
   /* The lines with "v" in at its time, and what it undid marked. */
   function withLine(changes, v) {
@@ -257,10 +277,11 @@ export function createJournal({ fileOf, write, now = Date.now }) {
    * copy of everything taken out. "by" { kind, name, id }, "change" what the writer says of it.
    */
   function record(uid, cur, next, { by, change = null, undoes = null } = {}) {
-    const b = load(uid, cur?._rev || 0);
+    const b = load(uid, cur);
     const reset = (Number(next.resetAt) || 0) > (Number(cur?.resetAt) || 0);
     let items = reset ? [] : diffState(cur, next);
-    if (!items.length && !reset && !change?.idem) return null;
+    // The write takes the revision of the one that never came, so nothing may speak of that any more.
+    if (!items.length && !reset && !change?.idem) { tidy(uid, b); return null; }
     const removedElse = items.some(i => i.what === 'removed' && !TRASHED.has(i.key));
     const id = newId(), t = now();
     let v = { id, at: t, rev: next._rev, by: { kind: by.kind, name: by.name || '', id: by.id || null }, unit: unitOf(cur) };
@@ -293,7 +314,7 @@ export function createJournal({ fileOf, write, now = Date.now }) {
     if (JSON.stringify(v).length > MAX_ENTRY) v = lose(v);
     if (change?.idem) { v.idem = change.idem; if (change.result !== undefined) v.result = change.result; }
     const taken = trash.map(row);
-    const saved = save(uid, b, { changes: withLine(reset ? [] : b.changes, v), trash: [...held, ...taken] }, next._rev);
+    const saved = save(uid, b, { changes: withLine(reset ? [] : b.changes, v), trash: [...held, ...taken] }, next);
     // Removed workouts and routines have their copy in the bin, anything else only in the line.
     const line = b.changes.find(r => r.v.id === id);
     const copied = taken.every(r => b.trash.includes(r)) && !!line && (!line.v.lost || !removedElse);
@@ -302,8 +323,8 @@ export function createJournal({ fileOf, write, now = Date.now }) {
 
   /** What a phone made of a batch (active-session.js), as a line of its own; undone through it too.
    *  Told twice it is one line. Throws when it cannot be kept, to be told again later. */
-  function recordSession(uid, rev, r) {
-    const b = load(uid, rev);
+  function recordSession(uid, S, r) {
+    const b = load(uid, S);
     const known = b.changes.find(x => x.v.batch === r.id);
     if (known) return known.v.id;
     // The key an undo was asked with stays with it: a repeat finds it here, whatever came since.
@@ -342,8 +363,8 @@ export function createJournal({ fileOf, write, now = Date.now }) {
   }
 
   /** GET .../changes, newest first, as far as "scopes" see (null: the owner's session). */
-  function read(uid, rev, { limit = 20, idem = null, deleted = false, scopes = null, who = null } = {}) {
-    const b = load(uid, rev);
+  function read(uid, S, { limit = 20, idem = null, deleted = false, scopes = null, who = null } = {}) {
+    const b = load(uid, S);
     trim(b);
     const n = Math.min(KEEP, Math.max(1, Math.floor(+limit) || 20));
     let rows = b.changes.map(r => r.v).reverse();
@@ -359,9 +380,9 @@ export function createJournal({ fileOf, write, now = Date.now }) {
   }
 
   /** A request already answered: null, { mismatch } or { entry }. "who" is the credential it came with. */
-  function replay(uid, rev, idem, who) {
+  function replay(uid, S, idem, who) {
     if (!idem) return null;
-    const v = find(load(uid, rev), x => x.idem?.key === idem.key && x.by.id === who);
+    const v = find(load(uid, S), x => x.idem?.key === idem.key && x.by.id === who);
     if (!v) return null;
     return v.idem.hash === idem.hash ? { entry: v } : { mismatch: true };
   }
@@ -370,9 +391,9 @@ export function createJournal({ fileOf, write, now = Date.now }) {
    * The entry an undo is about, checked: { entry } or { refuse: { status, body } }. Without an id,
    * the last change by MCP that still stands.
    */
-  function target(uid, rev, { id = null, scopes = null } = {}) {
+  function target(uid, S, { id = null, scopes = null } = {}) {
     const no = (status, code, error, extra) => ({ refuse: { status, body: { error, code, ...extra } } });
-    const v = find(load(uid, rev), x => (id != null ? x.id === id : x.by.kind === 'mcp' && !x.undone && !x.undoes));
+    const v = find(load(uid, S), x => (id != null ? x.id === id : x.by.kind === 'mcp' && !x.undone && !x.undoes));
     if (!v || (id != null && scopes && !visible(v, scopes).items.length && v.items.length)) return id != null ? no(404, 'unknown-change', 'no such change') : no(404, 'nothing-to-undo', 'there is no change by an assistant to undo');
     const miss = lacking(v, scopes);
     if (miss) return { miss, entry: v };
@@ -381,10 +402,10 @@ export function createJournal({ fileOf, write, now = Date.now }) {
     return { entry: v };
   }
 
-  /** Whether { type, id } still lies in the bin at revision "rev", as far as "scopes" see it. */
-  function holds(uid, rev, { type, id }, scopes = null) {
+  /** Whether { type, id } still lies in the bin beside the document "S", as far as "scopes" see it. */
+  function holds(uid, S, { type, id }, scopes = null) {
     const t = now(), key = TYPES[type];
-    return seen(key, scopes) && load(uid, rev).trash.some(r => r.v.key === key && r.v.id === id && t - r.v.at < TRASH_MS);
+    return seen(key, scopes) && load(uid, S).trash.some(r => r.v.key === key && r.v.id === id && t - r.v.at < TRASH_MS);
   }
 
   function drop(uid) {
